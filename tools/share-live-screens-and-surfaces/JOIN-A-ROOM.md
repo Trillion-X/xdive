@@ -214,3 +214,11 @@ today. Don't send pictures or sound on it.
 ## 8. Leave
 
 Close every connection and the event stream. Nothing else is needed.
+
+### Computer sound
+
+A receiver that can play computer sound sends `{"type":"xdive-computer-pcm24-v1"}` as a sealed control message when the control channel opens. This advertises support only. It never starts capture.
+
+When someone explicitly shares sound, their Mac opens a separate WebRTC data channel with that label on each checked connection that advertised support. It is ordered with zero retransmissions. Each binary message is 20 ms of mono PCM at 24 kHz, exactly 480 signed little-endian 16-bit samples. The signed WebRTC connection protects the channel in transit. Discard other lengths and data from people who may only watch. Stop playback when the channel closes or the person leaves. The microphone stays on its own audio track.
+
+The sender checks newly opened applications against the same exclusions before adding their sound. Hiding a window keeps its entire app out of the audio. Changing the exclusions stops sound immediately. The mic, xDive playback, password managers and local voice helpers stay out of the computer sound stream.

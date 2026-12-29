@@ -4056,3 +4056,64 @@ test('Three peers through relay renewal', {
     assert.ok(!client(c.id) && !await hasCursor(), 'C did not reappear during retries');
   });
 });
+
+// A synthetic sender uses the Mac's channel format. No microphone, screen or speaker is opened.
+test('computer sound reaches the room player and stops on channel close and loss of room events', { timeout: 60000, skip: SKIP }, async t => {
+  const relay = await startRelay();
+  t.after(() => relay.close());
+  const args = LAUNCH_ARGS.filter(arg => !arg.includes('auto-select-desktop') && !arg.includes('fake-ui'));
+  const browser = await chromium.launch({ headless: true, args: [...args, '--mute-audio'] });
+  try {
+    const room = await openRoom(relay, { hostName: 'Sender' });
+    const host = await newPerson(browser, relay, 'sender', DESKTOP);
+    const guest = await newPerson(browser, relay, 'listener', DESKTOP);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible' });
+    const link = await inviteByHost(host, 'Listener');
+    await guest.page.goto(link);
+    await guest.page.waitForFunction(() => document.querySelector('#statusBadge').textContent.trim() === 'Live');
+    await host.page.waitForFunction(() => window.__pcs.some(pc => pc.connectionState === 'connected'));
+    for (const stop of ['close', 'stream']) {
+      await host.page.evaluate(() => {
+        const pc = window.__pcs.find(pc => pc.connectionState === 'connected');
+        const dc = pc.createDataChannel('xdive-computer-pcm24-v1', { ordered: true, maxRetransmits: 0 });
+        window.__pcm = dc;
+        const samples = new DataView(new ArrayBuffer(960));
+        for (let i = 0; i < 480; i++) samples.setInt16(2 * i, 12000 * Math.sin(2 * Math.PI * i / 24), true);
+        const timer = setInterval(() => { if (dc.readyState === 'open') dc.send(samples.buffer); }, 20);
+        dc.onclose = () => clearInterval(timer);
+      });
+      // Measure the actual stream feeding the page's audio element, including sample rate and byte order.
+      await guest.page.waitForFunction(() => {
+        const player = [...document.querySelectorAll('audio')].find(el => el.srcObject && !el.paused && el.currentTime > 0);
+        if (!player) return false;
+        if (window.__measured?.player !== player) {
+          const analyser = window.__keepAudio.createAnalyser();
+          window.__keepAudio.createMediaStreamSource(player.srcObject).connect(analyser);
+          window.__measured = { player, track: player.srcObject.getAudioTracks()[0], analyser };
+        }
+        const { analyser } = window.__measured;
+        const bins = new Float32Array(analyser.frequencyBinCount);
+        analyser.getFloatFrequencyData(bins);
+        const peak = Math.max(...bins);
+        const hz = bins.indexOf(peak) * analyser.context.sampleRate / analyser.fftSize;
+        return peak > -30 && Math.abs(hz - 1000) < 30;
+      }, null, { timeout: 12000 });
+      if (stop === 'close') await host.page.evaluate(() => window.__pcm.close());
+      else {
+        await guest.context.route('**/events', route => route.abort('failed'));
+        const client = [...relay.signal.sseClients.get(room.roomId)].find(c => c.actor_id === actorOfLink(link));
+        client.res.end();
+      }
+      await guest.page.waitForFunction(() => {
+        const { player, track } = window.__measured;
+        return track.readyState === 'ended' && !player.isConnected && !player.srcObject;
+      }, null, { timeout: 3000 });
+      await host.page.waitForFunction(() => window.__pcm.readyState === 'closed', null, { timeout: 3000 });
+      t.diagnostic('1 kHz received, track ended and channel closed after ' + stop);
+    }
+    assertNoPageErrors([host, guest]);
+  } finally {
+    await browser.close();
+  }
+});

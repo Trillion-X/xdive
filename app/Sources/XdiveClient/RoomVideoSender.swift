@@ -4,6 +4,7 @@
 // Cursors and drawings ride the same connections (room-messages.md); the daemon seals and opens them.
 
 import AppKit
+import enum CaptureTheScreen.MacCaptureError
 import CoreGraphics
 import CoreVideo
 import CryptoKit
@@ -497,6 +498,7 @@ enum RoomPersonWork: Sendable {
 }
 
 struct RoomEvent: @unchecked Sendable {
+    let stream: UUID
     let name: String
     let data: [String: Any]
 }
@@ -656,6 +658,10 @@ public final class RoomVideoSender {
     private var keepaliveTask: Task<Void, Never>?
     private(set) var links = RoomLinkTable<RoomViewerLink>()
     private var eventStream: UUID?
+    // Audio needs a live snapshot of the visit that joined. Ordinary room
+    // signaling still consumes queued events across stream boundaries.
+    private var audioVisit: String?
+    private var membershipConfirmed = false
     /// Everyone currently confirmed in this room (including self once confirmed), by actor id. Absent != nil-session.
     private var roster: [String: RosterMember] = [:]
     private var visitChecks: [String: VisitCheck] = [:]
@@ -746,6 +752,7 @@ public final class RoomVideoSender {
 
     /// Stops every one of this Mac's screens, also one that is still starting or waits for the room. The room goes on.
     public func stopSharing() {
+        stopComputerAudio()
         stops += 1
         shares.keys.forEach(stopSharing)
     }
@@ -754,6 +761,7 @@ public final class RoomVideoSender {
     public func stopSharing(_ surfaceID: String) {
         guard let share = shares.removeValue(forKey: surfaceID) else { return }
         share.stop()
+        if shares.isEmpty { stopComputerAudio() }
         if isGuest { others.mine = Set(shares.keys) }
         for link in links.values {
             if let sender = link.videoSenders.removeValue(forKey: surfaceID) {
@@ -805,6 +813,7 @@ public final class RoomVideoSender {
 
     /// Ends capture, the room connection and every connection. Nothing is sent after this.
     public func stop() {
+        stopComputerAudio()
         others.clear()
         (isTalking, voice, drawn) = (false, nil, [])
         names.removeAll()
@@ -817,6 +826,8 @@ public final class RoomVideoSender {
         shares.values.forEach { $0.stop() }
         shares = [:]
         eventStream = nil
+        membershipConfirmed = false
+        audioVisit = nil
         roster.removeAll()
         for check in visitChecks.values { check.task?.cancel() }
         visitChecks.removeAll()
@@ -873,7 +884,7 @@ public final class RoomVideoSender {
     /// Every 100 ms: a still picture is sent again, queued cursors and control messages go out, and every
     /// half second the surface bounds are checked against the window or display. A line that is down is asked about at
     /// once, any other once a second.
-    private func tick() {
+    func tick() {
         for share in shares.values { share.resendIfDue() }
         for link in links.values where link.checked {
             flushLanes(link)
@@ -963,7 +974,7 @@ public final class RoomVideoSender {
 
     private func listenForRoomChanges(_ target: Target, run: UUID) {
         roomTask?.cancel()
-        eventStream = nil
+        invalidateEventStream()
         let room = self.room
         guard let continuation = eventContinuation else { return }
         roomTask = Task { @MainActor [weak self] in
@@ -982,7 +993,7 @@ public final class RoomVideoSender {
                             if Self.isRemoval(name, data) {
                                 Task { @MainActor in self?.removeNow(name, data, run: run) }
                             } else {
-                                continuation.yield(RoomEvent(name: name, data: data))
+                                continuation.yield(RoomEvent(stream: stream, name: name, data: data))
                             }
                         }
                     )
@@ -994,10 +1005,21 @@ public final class RoomVideoSender {
                     return
                 } catch {}
                 guard let self, !Task.isCancelled, eventStream == stream else { return }
+                invalidateEventStream()
                 try? await Task.sleep(for: .milliseconds(Int(reconnectWait * 1000)))
                 reconnectWait = min(reconnectWait * 2, 4)
             }
         }
+    }
+
+    private func invalidateEventStream() {
+        eventStream = nil
+        membershipConfirmed = false
+        for link in links.values {
+            link.stopHearingComputer()
+            link.advertisedSound = false
+        }
+        updateComputerSound()
     }
 
     private func joinRoom(_ target: Target, run: UUID) async {
@@ -1019,14 +1041,14 @@ public final class RoomVideoSender {
                 let transport = snapshot["transport"] as? [String: Any] ?? [:]
                 let selfPeer = joined["peer"] as? [String: Any]
                 selfID = selfPeer?["actor_id"] as? String ?? target.actorID
-                let joinedSession = selfPeer?["session_id"] as? String
+                audioVisit = selfPeer?["session_id"] as? String
                 mayPoint = Self.mayPoint(selfPeer)
                 hostID = snapshot["host_actor"] as? String
                 // What the room says is the fallback for what ice-credentials gives.
                 useWays(transport)
                 dataChannels = Self.parseDataChannels(transport["data_channels"] as? [String: Any])
                 // Legacy servers omit session_id and may not list self in snapshots; sessioned joins wait for the first authoritative snapshot.
-                if joinedSession == nil, !selfID.isEmpty {
+                if audioVisit == nil, !selfID.isEmpty {
                     roster[selfID] = RosterMember(session: nil, joinedAt: Self.number(selfPeer?["joined_at"]))
                 }
                 listenForRoomChanges(target, run: run)
@@ -1121,19 +1143,30 @@ public final class RoomVideoSender {
         let data = event.data
         switch event.name {
         case "room.snapshot":
+            // Publish one sound state for the whole membership change, including departures.
+            applyingSnapshot = true
+            defer { applyingSnapshot = false; updateComputerSound() }
             let peers = data["peers"] as? [[String: Any]] ?? []
             // Whoever left while our own line was down is not on the list, and nobody told us.
             let here = Set(peers.compactMap { $0["actor_id"] as? String })
             for id in Set(roster.keys).union(links.values.map(\.remoteID)) where id != selfID && !here.contains(id) {
                 personLeft(id, session: roster[id]?.session ?? links[id]?.session)
             }
-            if let me = peers.first(where: { ($0["actor_id"] as? String) == selfID }) {
+            let me = peers.first(where: { ($0["actor_id"] as? String) == selfID })
+            let snapshotVisit = me?["session_id"] as? String
+            membershipConfirmed = event.stream == eventStream && audioVisit != nil && snapshotVisit == audioVisit
+            // A temporary outage can recover. A different local visit needs a new sharing decision.
+            if event.stream == eventStream, let snapshotVisit, snapshotVisit != audioVisit, source != nil {
+                finishComputerAudio(as: .denied)
+            }
+            if let me {
                 roster[selfID] = RosterMember(session: me["session_id"] as? String, joinedAt: Self.number(me["joined_at"]))
                 applySelfAcl(me)
             }
             for peer in peers { announce(peer) }
         case "peer.joined":
             if let peer = data["peer"] as? [String: Any] { announce(peer) }
+            updateComputerSound()
         case "peer.left":
             if let id = data["actor_id"] as? String { personLeft(id, session: data["session_id"] as? String) }
         case "acl.updated":
@@ -1142,6 +1175,7 @@ public final class RoomVideoSender {
                 applySelfAcl(data)
             } else {
                 others.people[id]?.mayPoint = Self.mayPoint(data)
+                if let link = links[id] { applySoundPermission(link) }
             }
         default:
             break
@@ -1151,7 +1185,7 @@ public final class RoomVideoSender {
     /// Applies what this Mac may do now, whether learned live from `acl.updated` or from `room.snapshot` after a break.
     private func applySelfAcl(_ data: [String: Any]) {
         mayPoint = Self.mayPoint(data)
-        if !mayPoint, isGuest { setTalking(false) }
+        if !mayPoint, isGuest { setTalking(false); stopComputerAudio() }
     }
 
     /// One person's offer, answer or candidate, applied in the order it arrived for that person.
@@ -1271,6 +1305,9 @@ public final class RoomVideoSender {
         if let name = peer["display_name"] as? String, !name.isEmpty { names[id] = name }
         others.people[id] = .init(name: names[id], mayPoint: peer["is_host"] as? Bool == true || Self.mayPoint(peer), key: others.people[id]?.key)
         for event in held { personQueues.submit(.signal(run, event), key: id) }
+        if let link = links[id], link.session == session {
+            applySoundPermission(link)
+        }
         let opens = RoomPeerRules.opensPair(selfID: selfID, remoteID: id)
         switch RoomPeerRules.announce(opensPair: opens, current: links[id]?.snapshot, peerSession: session) {
         case .connect:
@@ -1653,6 +1690,7 @@ public final class RoomVideoSender {
         offers.close(link.connectionID)
         links.remove(id)
         others.people[id]?.key = nil
+        updateComputerSound()
         tellScreens()
     }
 
@@ -1675,6 +1713,12 @@ public final class RoomVideoSender {
     // MARK: Room messages (room-messages.md)
 
     private func attach(_ channel: RTCDataChannel, to link: RoomViewerLink) {
+        if channel.label == ComputerAudioCapture.channel {
+            link.stopHearingComputer()
+            link.incomingSound = channel
+            channel.delegate = link
+            return
+        }
         guard dataChannels.contains(where: { $0.label == channel.label }) else { return }
         channel.delegate = link
         link.dataChannels.append(channel)
@@ -1781,7 +1825,8 @@ public final class RoomVideoSender {
     public var onMoment: (@MainActor (_ room: String, _ from: String, _ message: [String: Any]) -> Void)?
     public var openRoomID: String? { isRunning ? target?.roomID : nil }
     /// Whoever only watches may send none.
-    public var maySendMoments: Bool { !isGuest || mayPoint }
+    private var mayContribute: Bool { !isGuest || mayPoint }
+    public var maySendMoments: Bool { mayContribute }
     public var friends: [Friend] {
         guard isRunning else { return [] }
         return others.people.compactMap { id, person in
@@ -1801,6 +1846,11 @@ public final class RoomVideoSender {
     private func flushLanes(_ link: RoomViewerLink) {
         guard link.checked else { return }
         if let channel = link.lanes["control"], channel.readyState == .open {
+            // Older apps treat unknown channels as cursors. Only open one after the peer opts in.
+            if !link.advertisedSound, canExchangeSound(link), others.people[link.remoteID]?.mayPoint == true,
+               let hello = seal(["type": ComputerAudioCapture.channel], on: "*") {
+                link.advertisedSound = channel.sendData(RTCDataBuffer(data: Data(hello.utf8), isBinary: false))
+            }
             while !link.queuedControl.isEmpty {
                 for part in RoomParts.split(link.queuedControl.removeFirst(), id: UUID().uuidString) {
                     _ = channel.sendData(RTCDataBuffer(data: Data(part.utf8), isBinary: false))
@@ -1820,7 +1870,12 @@ public final class RoomVideoSender {
         guard stillLinked(link), link.checked, let target, case .whole(let text) = link.joiner.accept(text, at: Self.now() * 1000) else { return }
         let key = RoomFragmentLink.base64URLDecode(target.e2eeKey)
         let said = key.flatMap { RoomOthers.open(text, roomID: target.roomID, key: $0) }
-        if let said, said["type"] as? String == "moment" {
+        if said?["type"] as? String == ComputerAudioCapture.channel, stillLinked(link) {
+            link.acceptsSound = true
+            // The control message can overtake the close on the old data channel.
+            link.closeOutgoingSound()
+            openComputerAudio(link)
+        } else if let said, said["type"] as? String == "moment" {
             if others.people[link.remoteID]?.mayPoint == true { onMoment?(target.roomID, link.remoteID, said) }
         } else if let said, said["type"] as? String == "not_watching" {
             let before = link.shows
@@ -1840,6 +1895,141 @@ public final class RoomVideoSender {
     private var isGuest: Bool { target?.actorID.isEmpty == true }
     /// What the others point at and draw while this Mac is a guest. On the host's Mac the daemon does that.
     public private(set) lazy var others = RoomOthers()
+
+    // MARK: Computer sound
+
+    public enum ComputerSound: Equatable {
+        case off, starting, waiting, sharing, denied, permissionDenied, failed, stopping, stopDelayed
+        public var closing: Bool { self == .stopping || self == .stopDelayed }
+        public var active: Bool { self == .starting || self == .waiting || self == .sharing }
+    }
+    public private(set) var computerSound: ComputerSound = .off {
+        didSet { if oldValue != computerSound { onComputerSound?(computerSound) } }
+    }
+    public var onComputerSound: (@MainActor (ComputerSound) -> Void)?
+    var makeComputerAudio: (ScreenKeepOutInputs) -> any ComputerAudioCapturing = { ComputerAudioCapture(excluding: $0) }
+    var receiveComputerAudio: ((String, Data) -> Void)?
+    private var source: (any ComputerAudioCapturing)?
+    private var sendingSound: Task<Void, Never>?
+
+    private var closingSource: (any ComputerAudioCapturing)?
+    private var stopWarning: Task<Void, Never>?
+    private var soundGeneration = 0
+
+    public func startComputerAudio(excluding apps: ScreenKeepOutInputs = .init()) async {
+        guard source == nil, closingSource == nil else { return }
+        soundGeneration &+= 1
+        guard ready, isRunning, membershipConfirmed, mayContribute else { computerSound = .denied; return }
+        let capture = makeComputerAudio(apps)
+        source = capture
+        computerSound = .starting
+        let (frames, input) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(4))
+        do {
+            try await capture.start(samples: { input.yield($0) }, ended: { input.finish() })
+        } catch {
+            if source === capture {
+                switch error as? MacCaptureError {
+                case .permissionDenied: finishComputerAudio(as: .permissionDenied)
+                case .consentRequired: finishComputerAudio(as: .denied)
+                default: finishComputerAudio(as: .failed)
+                }
+            }
+            return
+        }
+        guard source === capture else { return }
+        guard !Task.isCancelled else { stopComputerAudio(); return }
+        computerSound = .waiting
+        for link in links.values { openComputerAudio(link) }
+        sendingSound = Task { [weak self, weak capture] in
+            for await frame in frames {
+                guard let self, let capture, source === capture, !Task.isCancelled else { return }
+                guard capture.hasConsent else { finishComputerAudio(as: .denied); return }
+                guard membershipConfirmed, mayContribute else { continue }
+                for link in links.values where canExchangeSound(link) {
+                    guard let channel = link.outgoingSound, channel.readyState == .open,
+                          channel.bufferedAmount < UInt64(frame.count * 4) else { continue }
+                    _ = channel.sendData(RTCDataBuffer(data: frame, isBinary: true))
+                }
+            }
+            if let self, let capture, source === capture {
+                finishComputerAudio(as: capture.hasConsent ? .failed : .denied)
+            }
+        }
+    }
+
+    private func canExchangeSound(_ link: RoomViewerLink) -> Bool {
+        membershipConfirmed && link.checked && stillLinked(link)
+            && link.session != nil && isCurrentPeer(link.remoteID, session: link.session)
+    }
+
+    private func applySoundPermission(_ link: RoomViewerLink) {
+        if !canExchangeSound(link) || others.people[link.remoteID]?.mayPoint != true {
+            link.stopHearingComputer()
+            link.advertisedSound = false
+        } else if !link.advertisedSound {
+            flushLanes(link)
+        }
+    }
+
+    private func openComputerAudio(_ link: RoomViewerLink) {
+        guard computerSound == .sharing || computerSound == .waiting, link.checked, link.acceptsSound, link.outgoingSound == nil,
+              stillLinked(link) else { return }
+        let audio = RTCDataChannelConfiguration()
+        audio.isOrdered = true
+        audio.maxRetransmits = 0
+        link.outgoingSound = link.pc.dataChannel(forLabel: ComputerAudioCapture.channel, configuration: audio)
+        link.outgoingSound?.delegate = link
+        updateComputerSound()
+    }
+
+    private var applyingSnapshot = false
+    private func updateComputerSound() {
+        guard !applyingSnapshot else { return }
+        guard computerSound == .sharing || computerSound == .waiting else { return }
+        computerSound = mayContribute && links.values.contains { canExchangeSound($0) && $0.outgoingSound?.readyState == .open } ? .sharing : .waiting
+    }
+
+    public func stopComputerAudio() {
+        finishComputerAudio(as: .off)
+    }
+
+    private var pendingStopResult: ComputerSound = .off
+    private func finishComputerAudio(as result: ComputerSound) {
+        pendingStopResult = result
+        guard closingSource == nil else { return }
+        sendingSound?.cancel()
+        sendingSound = nil
+        for link in links.values {
+            link.closeOutgoingSound()
+        }
+        guard let old = source else { computerSound = result; return }
+        source = nil
+        closingSource = old
+        let generation = soundGeneration
+        computerSound = .stopping
+        // A first call to macOS can hang without ever returning an error.
+        stopWarning = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, generation == soundGeneration, closingSource != nil else { return }
+            computerSound = .stopDelayed
+        }
+        old.stop { [weak self] delayed in
+            guard let self, generation == soundGeneration, closingSource != nil else { return }
+            if delayed { computerSound = .stopDelayed; return }
+            stopWarning?.cancel()
+            stopWarning = nil
+            closingSource = nil
+            computerSound = pendingStopResult
+        }
+    }
+
+    func hearComputer(_ link: RoomViewerLink, _ channel: RTCDataChannel, _ frame: Data) {
+        guard canExchangeSound(link), link.incomingSound === channel,
+              others.people[link.remoteID]?.mayPoint == true else { return }
+        if let receiveComputerAudio { return receiveComputerAudio(link.remoteID, frame) }
+        if link.playback == nil { link.playback = ComputerAudioPlayback() }
+        link.playback?.play(frame)
+    }
 
     // MARK: Voice
 
@@ -1940,6 +2130,7 @@ public final class RoomVideoSender {
     }
 
     func channelStateChanged(_ link: RoomViewerLink) {
+        updateComputerSound()
         flushLanes(link)
     }
 
@@ -2006,6 +2197,8 @@ public final class RoomVideoSender {
         if link.pc.connectionState == .connected {
             link.cancelWatches()
             link.pendingIce.removeAll()
+            applySoundPermission(link)
+            updateComputerSound()
         } else {
             dropLink(id, removed: false)
         }
@@ -2178,6 +2371,23 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     func size(of surfaceID: String) -> RoomPictureSize { RoomPictureSize.asked(in: shows, for: surfaceID) ?? .full }
     /// What their line carried lately, and whether it is asked about right now.
     var line: RoomLine?, isAsked = false
+    var advertisedSound = false, acceptsSound = false
+    var outgoingSound: RTCDataChannel?, incomingSound: RTCDataChannel?
+    // Bound work *before* the hop to the main queue as well as in the audio engine.
+    private let soundSlots = DispatchSemaphore(value: 6)
+    var playback: ComputerAudioPlayback?
+    func closeOutgoingSound() {
+        outgoingSound?.delegate = nil
+        outgoingSound?.close()
+        outgoingSound = nil
+    }
+    func stopHearingComputer() {
+        incomingSound?.delegate = nil
+        incomingSound?.close()
+        incomingSound = nil
+        playback?.stop()
+        playback = nil
+    }
     var voiceSender: RTCRtpSender?
     let joiner = RoomPartsJoiner()
     /// What this person shares with us, by surface id.
@@ -2227,6 +2437,8 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
 
     func closeLink() {
         cancelWatches()
+        stopHearingComputer()
+        closeOutgoingSound()
         for channel in dataChannels {
             channel.delegate = nil
             channel.close()
@@ -2274,10 +2486,29 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     }
 
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        Task { @MainActor in owner?.channelStateChanged(self) }
+        Task { @MainActor in
+            if dataChannel.readyState == .closed {
+                if incomingSound === dataChannel { stopHearingComputer(); return }
+                if outgoingSound === dataChannel {
+                    dataChannel.delegate = nil
+                    outgoingSound = nil
+                } else if dataChannel.label == ComputerAudioCapture.channel { return }
+            }
+            owner?.channelStateChanged(self)
+        }
     }
 
     func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        if dataChannel.label == ComputerAudioCapture.channel {
+            guard buffer.isBinary, buffer.data.count == ComputerAudioCapture.format.bytesPerChunk else { return }
+            guard soundSlots.wait(timeout: .now()) == .success else { return }
+            let frame = buffer.data
+            DispatchQueue.main.async {
+                defer { self.soundSlots.signal() }
+                MainActor.assumeIsolated { self.owner?.hearComputer(self, dataChannel, frame) }
+            }
+            return
+        }
         guard !buffer.isBinary, let text = String(data: buffer.data, encoding: .utf8) else { return }
         // The main queue runs in order, so one friend's messages (cursors included) keep the order they arrived in.
         DispatchQueue.main.async { MainActor.assumeIsolated { self.owner?.channelReceived(self, text) } }

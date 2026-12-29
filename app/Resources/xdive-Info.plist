@@ -32,6 +32,8 @@
 	<true/>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Share sound from this Mac with your room when you choose Share sound.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>xdive looks at your screen so it can see what you ask about and check its own work.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

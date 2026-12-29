@@ -1,3 +1,4 @@
+import enum CaptureTheScreen.MacCaptureError
 import CoreVideo
 import Foundation
 import Testing
@@ -56,17 +57,19 @@ private final class MemoryRoom: RoomVideoRoomTransport, @unchecked Sendable {
     private let retryJoin: Bool
     private let crossing: Bool
     private let breakFirstStream: Bool
+    private let snapshotOnReconnect: Bool
     private let joinAcl: String?
     private let firstSelfOverride: (session: String, acl: String)?
     private let initialJoinedAt: Int
     private let dropIce: Bool
     init(ttl: Double = 0, retryJoin: Bool = false, crossing: Bool = false, breakFirstStream: Bool = false,
-         joinAcl: String? = nil, firstSelfOverride: (session: String, acl: String)? = nil,
+         snapshotOnReconnect: Bool = false, joinAcl: String? = nil, firstSelfOverride: (session: String, acl: String)? = nil,
          initialJoinedAt: Int = 1, dropIce: Bool = false) {
         self.ttl = ttl
         self.retryJoin = retryJoin
         self.crossing = crossing
         self.breakFirstStream = breakFirstStream
+        self.snapshotOnReconnect = snapshotOnReconnect
         self.joinAcl = joinAcl
         self.firstSelfOverride = firstSelfOverride
         self.initialJoinedAt = initialJoinedAt
@@ -168,11 +171,11 @@ private final class MemoryRoom: RoomVideoRoomTransport, @unchecked Sendable {
 
     /// Their line to the server is open again: the server says who is here, as it does to everybody who opens one.
     func isBack(_ id: String) {
-        let (line, others) = lock.withLock { () -> ((@Sendable (String, [String: Any]) -> Void)?, [String]) in
+        let (line, members) = lock.withLock { () -> ((@Sendable (String, [String: Any]) -> Void)?, [String]) in
             cutOff = nil
-            return (tell[id], here.filter { $0 != id })
+            return (tell[id], here)
         }
-        line?("room.snapshot", ["peers": others.map(person)])
+        line?("room.snapshot", ["peers": members.map(person)])
     }
 
     func closeRoom() {
@@ -280,7 +283,7 @@ private final class MemoryRoom: RoomVideoRoomTransport, @unchecked Sendable {
             var host = person("host")
             host["session_id"] = "new-visit"
             onEvent("room.snapshot", ["peers": [person(token), host]])
-        } else if initial || breakFirstStream {
+        } else if initial || breakFirstStream || snapshotOnReconnect {
             if firstSelfOverride != nil { await waitForSnapshot() }
             let peers = people.map { id -> [String: Any] in
                 var entry = person(id)
@@ -1196,5 +1199,400 @@ extension RoomCallTests {
         room.releaseDelivery("answer", to: "guest")
         try #require(await comes(within: 2) { guestLink.pc.signalingState == .stable && guestLink.offerSig == nil })
         #expect(guestLink.offerTries == 0)
+    }
+}
+
+/// A tone that never goes to an output device. Both WebRTC peers and the real room's signing
+/// and permission checks run, while the two ends that would touch the hardware stay silent.
+@MainActor private final class SilentComputer: ComputerAudioCapturing {
+    var emit: (@Sendable (Data) -> Void)?
+    var end: (@Sendable () -> Void)?
+    var stopped = false
+    var pause: CheckedContinuation<Void, Never>?
+    var wait = false
+    var hasConsent = true
+    var refusal: MacCaptureError?
+    func start(samples: @escaping @Sendable (Data) -> Void, ended: @escaping @Sendable () -> Void) async throws {
+        if let refusal { throw refusal }
+        (emit, end) = (samples, ended)
+        if wait { await withCheckedContinuation { pause = $0 } }
+    }
+    var holdStop = false
+    var finishStop: (@MainActor (Bool) -> Void)?
+    func stop(reportDelay: @escaping @MainActor (Bool) -> Void) {
+        stopped = true
+        finishStop = reportDelay
+        if !holdStop { reportDelay(false) }
+    }
+}
+
+extension ComputerAudioCaptureTests {
+    @Test func computerSoundCrossesARealRoomWithoutTurningOnTheMic() async throws {
+        let room = MemoryRoom(), first = try Friend("host", room), other = try Friend("guest", room)
+        let a = first.sender, b = other.sender
+        defer { a.stop(); b.stop() }
+        let source = SilentComputer()
+        a.makeComputerAudio = { _ in source }
+        let frame = PCMChunker.littleEndian((0..<480).map { Int16(5000 * sin(Double($0) / 10)) })
+        var received: [Data] = []
+        b.receiveComputerAudio = { who, pcm in
+            #expect(who == "host")
+            received.append(pcm)
+        }
+        #expect(await comes { a.hasCompany && b.hasCompany })
+        #expect(a.computerSound == .off && !a.isTalking)
+        await a.startComputerAudio()
+        #expect(await comes { a.computerSound == .sharing && !a.isTalking })
+        #expect(await comes {
+            if !received.isEmpty { return true }
+            source.emit?(frame)
+            return false
+        })
+        #expect(received.first == frame)
+        #expect(!b.isTalking && b.computerSound == .off)
+        a.stopComputerAudio()
+        #expect(source.stopped && a.computerSound == .off)
+        try await Task.sleep(for: .milliseconds(150))
+        let count = received.count
+        source.emit?(frame)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(received.count == count)
+        #expect(a.isRunning && b.isRunning)
+    }
+
+    @Test func stoppingTheLastScreenStopsSoundButKeepsTheRoomOpen() async throws {
+        let room = MemoryRoom(), friend = try Friend("guest", room)
+        let sender = friend.sender, source = SilentComputer()
+        defer { sender.stop() }
+        sender.makeComputerAudio = { _ in source }
+        #expect(await comes { sender.ready })
+        let screen = try #require(await sender.share(scopeID: "entire_screen", scopeTarget: nil,
+                                                     title: "Screen", onEnded: { _ in }))
+        await sender.startComputerAudio()
+        #expect(sender.computerSound.active && !source.stopped)
+        sender.stopSharing(screen)
+        #expect(source.stopped && sender.computerSound == .off && sender.isRunning)
+        source.end?()
+        await Task.yield()
+        #expect(sender.computerSound == .off)
+    }
+
+    @Test func closingTheRoomStopsComputerSound() async throws {
+        let room = MemoryRoom(), friend = try Friend("guest", room)
+        let sender = friend.sender, source = SilentComputer()
+        defer { sender.stop() }
+        sender.makeComputerAudio = { _ in source }
+        #expect(await comes { sender.ready })
+        await sender.startComputerAudio()
+        #expect(sender.computerSound.active && !source.stopped)
+        room.closeRoom()
+        #expect(await comes { source.stopped && sender.computerSound == .off && !sender.isRunning })
+        source.emit?(Data(repeating: 0, count: 960))
+        await Task.yield()
+        #expect(sender.computerSound == .off && !sender.isTalking)
+    }
+
+    @Test func losingPermissionEndsAnActiveShareAndBlocksRestart() async throws {
+        let room = MemoryRoom(), friend = try Friend("guest", room)
+        let sender = friend.sender, source = SilentComputer()
+        defer { sender.stop() }
+        sender.makeComputerAudio = { _ in source }
+        #expect(await comes { sender.ready })
+        await sender.startComputerAudio()
+        #expect(sender.computerSound == .waiting)
+        room.restrictToWatching("guest")
+        #expect(await comes { source.stopped && sender.computerSound == .off })
+        await sender.startComputerAudio()
+        #expect(sender.computerSound == .denied && !sender.isTalking)
+    }
+
+    @Test func macOSRefusalOffersSettingsWithoutTurningOnTheMic() async throws {
+        let room = MemoryRoom(), friend = try Friend("host", room)
+        let sender = friend.sender, source = SilentComputer()
+        defer { sender.stop() }
+        source.refusal = .permissionDenied
+        sender.makeComputerAudio = { _ in source }
+        #expect(await comes { sender.ready })
+        await sender.startComputerAudio()
+        #expect(sender.computerSound == .permissionDenied && source.stopped && !sender.isTalking)
+        source.refusal = .consentRequired
+        await sender.startComputerAudio()
+        #expect(sender.computerSound == .denied && !sender.isTalking)
+        source.refusal = nil
+        await sender.startComputerAudio()
+        #expect(sender.computerSound == .waiting && !sender.isTalking)
+    }
+
+    @Test func revokedConsentStopsEvenWhenASampleWasAlreadyQueued() async throws {
+        let room = MemoryRoom(), friend = try Friend("host", room)
+        let sender = friend.sender, source = SilentComputer()
+        defer { sender.stop() }
+        sender.makeComputerAudio = { _ in source }
+        try #require(await comes { sender.ready })
+        await sender.startComputerAudio()
+        try #require(sender.computerSound == .waiting)
+        source.emit?(Data(repeating: 1, count: 960))
+        source.hasConsent = false
+        #expect(await comes { source.stopped && sender.computerSound == .denied })
+    }
+
+    @Test func aLatePermissionOrErrorCannotRestartSound() async throws {
+        let room = MemoryRoom(), friend = try Friend("host", room)
+        let sender = friend.sender
+        defer { sender.stop() }
+        #expect(await comes { sender.ready })
+        let first = SilentComputer()
+        first.wait = true
+        sender.makeComputerAudio = { _ in first }
+        let opening = Task { await sender.startComputerAudio() }
+        #expect(await comes { first.pause != nil })
+        sender.stopComputerAudio()
+        first.pause?.resume()
+        await opening.value
+        #expect(first.stopped && sender.computerSound == .off)
+        let next = SilentComputer()
+        sender.makeComputerAudio = { _ in next }
+        await sender.startComputerAudio()
+        first.end?()
+        #expect(sender.computerSound == .waiting)
+        next.end?()
+        #expect(await comes { sender.computerSound == .failed && next.stopped })
+        sender.stop()
+        #expect(sender.computerSound == .off)
+    }
+}
+
+extension ComputerAudioCaptureTests {
+    @Test func lostSignalingPausesAudioUntilCurrentMembershipIsConfirmed() async throws {
+        let room = MemoryRoom(), host = try Friend("host", room), friend = try Friend("guest", room)
+        let sender = host.sender, source = SilentComputer()
+        defer { sender.stop(); friend.sender.stop() }
+        var count = 0
+        friend.sender.receiveComputerAudio = { _, _ in count += 1 }
+        sender.makeComputerAudio = { _ in source }
+        try #require(await comes { sender.hasCompany && friend.sender.hasCompany })
+        await sender.startComputerAudio()
+        try #require(await comes { sender.computerSound == .sharing })
+        room.disconnect("host")
+        try #require(await comes { room.openings == 3 })
+        #expect(sender.computerSound == .waiting)
+        source.emit?(Data(repeating: 1, count: 960))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(count == 0)
+        room.snapshot("host", peers: ["guest"])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(sender.computerSound == .waiting)
+        room.snapshot("host", peers: ["host", "guest"])
+        #expect(await comes { sender.computerSound == .sharing })
+    }
+
+    @Test func reconnectingListenerReceivesSoundAgainOnlyOnAFreshChannel() async throws {
+        let room = MemoryRoom(snapshotOnReconnect: true)
+        let host = try Friend("host", room), listener = try Friend("guest", room)
+        let sender = host.sender, receiver = listener.sender, source = SilentComputer()
+        defer { sender.stop(); receiver.stop() }
+        sender.makeComputerAudio = { _ in source }
+        var heard = [Data]()
+        receiver.receiveComputerAudio = { _, frame in heard.append(frame) }
+        try #require(await comes { sender.hasCompany && receiver.hasCompany })
+        await sender.startComputerAudio()
+        try #require(await comes { receiver.links["host"]?.incomingSound?.readyState == .open })
+        let old = try #require(receiver.links["host"]?.incomingSound)
+        room.disconnect("guest")
+        try #require(await comes {
+            guard room.openings == 3, let current = receiver.links["host"]?.incomingSound else { return false }
+            return old !== current && old.readyState == .closed && current.readyState == .open && sender.computerSound == .sharing
+        })
+        let frame = Data(repeating: 17, count: 960)
+        try #require(await comes {
+            if !heard.isEmpty { return true }
+            source.emit?(frame)
+            return false
+        })
+        #expect(heard.first == frame && !source.stopped)
+    }
+
+    @Test func repeatedSnapshotsCannotAuthorizeSoundForADifferentVisit() async throws {
+        let room = MemoryRoom(), friend = try Friend("guest", room)
+        let sender = friend.sender, source = SilentComputer()
+        defer { sender.stop() }
+        sender.makeComputerAudio = { _ in source }
+        try #require(await comes { sender.ready })
+        let replacement = ["actor_id": "guest", "session_id": "other", "acl_mode": "draw"]
+        for _ in 0..<2 { room.snapshotPeers([replacement], to: "guest") }
+        room.announce("barrier", to: "guest")
+        try #require(await comes { sender.others.people["barrier"] != nil })
+        await sender.startComputerAudio()
+        #expect(sender.computerSound == .denied && source.emit == nil)
+        room.snapshot("guest", peers: ["guest"])
+        room.announce("confirmed", to: "guest")
+        try #require(await comes { sender.others.people["confirmed"] != nil })
+        await sender.startComputerAudio()
+        #expect(sender.computerSound == .waiting && source.emit != nil)
+        room.snapshotPeers([replacement], to: "guest")
+        #expect(await comes { source.stopped && sender.computerSound == .denied })
+    }
+
+    @Test func rejoiningRetiresTheOldListenerEvenWhenThisMacWaitsForAnOffer() async throws {
+        let room = MemoryRoom(), host = try Friend("host", room), friend = try Friend("guest", room)
+        let sender = host.sender, source = SilentComputer()
+        defer { sender.stop(); friend.sender.stop() }
+        sender.makeComputerAudio = { _ in source }
+        try #require(await comes { sender.hasCompany })
+        await sender.startComputerAudio()
+        try #require(await comes { sender.computerSound == .sharing })
+        room.replace("guest", for: "host")
+        #expect(await comes(within: 2) { !sender.hasCompany && sender.computerSound == .waiting })
+    }
+
+    @Test func permissionLossDoesNotWaitForARelayLookup() async throws {
+        let room = MemoryRoom(), friend = try Friend("guest", room)
+        let sender = friend.sender, source = SilentComputer()
+        defer { room.resumeRelay(); sender.stop() }
+        sender.makeComputerAudio = { _ in source }
+        try #require(await comes { sender.ready })
+        await sender.startComputerAudio()
+        room.announce("caller", to: "guest")
+        try #require(await comes { sender.others.people["caller"] != nil && sender.relayWaiterCount == 0 })
+        room.suspendRelay()
+        room.offerTo("guest", from: "caller", session: "visit-caller")
+        try #require(await comes(within: 2) { room.waitingForRelay })
+        room.restrictToWatching("guest")
+        #expect(await comes(within: 1) { source.stopped && sender.computerSound == .off })
+    }
+
+    @Test func aHangingStopOwnsTheSourceAndBlocksRestartUntilItSettles() async throws {
+        let room = MemoryRoom(), friend = try Friend("guest", room)
+        let sender = friend.sender, first = SilentComputer(), next = SilentComputer()
+        defer { sender.stop() }
+        first.holdStop = true
+        sender.makeComputerAudio = { _ in first }
+        try #require(await comes { sender.ready })
+        await sender.startComputerAudio()
+        sender.stopComputerAudio()
+        #expect(sender.computerSound == .stopping)
+        sender.makeComputerAudio = { _ in next }
+        await sender.startComputerAudio()
+        #expect(next.emit == nil)
+        #expect(await comes(within: 3) { sender.computerSound == .stopDelayed })
+        first.finishStop?(true)
+        sender.stopComputerAudio()
+        #expect(sender.computerSound == .stopDelayed)
+        first.finishStop?(false)
+        #expect(sender.computerSound == .off)
+        next.holdStop = true
+        await sender.startComputerAudio()
+        try #require(sender.computerSound == .waiting && next.emit != nil)
+        sender.stopComputerAudio()
+        first.finishStop?(false)
+        #expect(sender.computerSound == .stopping)
+        next.finishStop?(false)
+        #expect(sender.computerSound == .off)
+    }
+
+    @Test func leavingDuringFailedCaptureShutdownClearsTheFailureAfterShutdown() async throws {
+        let room = MemoryRoom(), friend = try Friend("guest", room)
+        let sender = friend.sender, source = SilentComputer()
+        defer { sender.stop() }
+        source.holdStop = true
+        sender.makeComputerAudio = { _ in source }
+        try #require(await comes { sender.ready })
+        await sender.startComputerAudio()
+        source.end?()
+        try #require(await comes { sender.computerSound == .stopping })
+        sender.stop()
+        #expect(sender.computerSound == .stopping)
+        source.finishStop?(false)
+        #expect(sender.computerSound == .off)
+    }
+
+    @Test func revokedOrAbsentPeersGetNoSoundHandshakeUntilTheyReturn() async throws {
+        let room = MemoryRoom(), listener = try Friend("guest", room), sharer = try Friend("host", room)
+        let sender = sharer.sender, receiver = listener.sender
+        defer { sender.stop(); receiver.stop() }
+        sender.makeComputerAudio = { _ in SilentComputer() }
+        try #require(await comes { sender.hasCompany && receiver.hasCompany })
+        await sender.startComputerAudio()
+        try #require(await comes { sender.computerSound == .sharing })
+        let link = try #require(receiver.links["host"])
+        for leave in [true, false] {
+            if leave { room.leave("host", for: "guest") }
+            else { room.restrictToWatching("host", for: "guest") }
+            try #require(await comes { link.incomingSound == nil })
+            receiver.tick()
+            #expect(!link.advertisedSound)
+            room.announce("host", to: "guest")
+            try #require(await comes { link.incomingSound?.readyState == .open && link.advertisedSound })
+        }
+    }
+
+    @Test func aSnapshotReportsOnlyTheFinalSetOfListeners() async throws {
+        let room = MemoryRoom(), host = try Friend("host", room)
+        let one = try Friend("one", room), two = try Friend("two", room)
+        let sender = host.sender
+        defer { sender.stop(); one.sender.stop(); two.sender.stop() }
+        sender.makeComputerAudio = { _ in SilentComputer() }
+        try #require(await comes { sender.links.values.count == 2 && sender.links.values.allSatisfy { $0.checked } })
+        await sender.startComputerAudio()
+        try #require(await comes { sender.links.values.allSatisfy { $0.advertisedSound && $0.outgoingSound?.readyState == .open } })
+        room.leave("two", for: "host")
+        try #require(await comes { sender.links["two"]?.advertisedSound == false })
+        var changes = [RoomVideoSender.ComputerSound]()
+        sender.onComputerSound = { changes.append($0) }
+        room.snapshot("host", peers: ["host", "two"])
+        try #require(await comes { sender.links["one"]?.advertisedSound == false && sender.links["two"]?.advertisedSound == true })
+        #expect(changes.isEmpty && sender.computerSound == .sharing)
+    }
+
+    @Test func aNewHandshakeCanOvertakeTheOldChannelsClose() async throws {
+        let room = MemoryRoom(), host = try Friend("host", room), friend = try Friend("guest", room)
+        let sender = host.sender
+        defer { sender.stop(); friend.sender.stop() }
+        sender.makeComputerAudio = { _ in SilentComputer() }
+        try #require(await comes { sender.hasCompany && friend.sender.hasCompany })
+        await sender.startComputerAudio()
+        try #require(await comes { sender.computerSound == .sharing })
+        let link = try #require(sender.links["guest"])
+        let old = try #require(link.outgoingSound)
+        try #require(old.readyState == .open)
+        friend.sender.tell(["type": ComputerAudioCapture.channel], to: "host")
+        try #require(await comes { link.outgoingSound !== old && link.outgoingSound?.readyState == .open })
+        let current = link.outgoingSound
+        link.dataChannelDidChangeState(old)
+        await Task.yield()
+        #expect(link.outgoingSound === current && sender.computerSound == .sharing)
+    }
+
+    @Test func rebuildingTheTransportKeepsOnlyCurrentMembershipPermissions() async throws {
+        let room = MemoryRoom(), host = try Friend("host", room), friend = try Friend("guest", room)
+        let sender = friend.sender
+        defer { sender.stop(); host.sender.stop() }
+        try #require(await comes { sender.hasCompany })
+        #expect(sender.others.people["host"]?.mayPoint == true)
+        let failed = try #require(sender.links["host"])
+        sender.failedTransport(failed)
+        try #require(await comes { sender.links["host"] !== failed })
+        #expect(!sender.hasCompany && sender.others.people["host"]?.mayPoint == true)
+        room.snapshot("guest", peers: ["guest"])
+        #expect(await comes { sender.others.people["host"] == nil })
+    }
+
+    @Test func closingAnOutgoingChannelAllowsAFreshHandshakeAndIgnoresLateCallbacks() async throws {
+        let room = MemoryRoom(), host = try Friend("host", room), friend = try Friend("guest", room)
+        let sender = host.sender, source = SilentComputer()
+        defer { sender.stop(); friend.sender.stop() }
+        sender.makeComputerAudio = { _ in source }
+        try #require(await comes { sender.hasCompany })
+        await sender.startComputerAudio()
+        try #require(await comes { sender.computerSound == .sharing })
+        let link = try #require(sender.links["guest"])
+        let old = try #require(link.outgoingSound)
+        friend.sender.links["host"]?.stopHearingComputer()
+        try #require(await comes { link.outgoingSound == nil && sender.computerSound == .waiting })
+        friend.sender.tell(["type": ComputerAudioCapture.channel], to: "host")
+        try #require(await comes { sender.computerSound == .sharing })
+        link.dataChannelDidChangeState(old)
+        await Task.yield()
+        #expect(link.outgoingSound != nil && link.outgoingSound !== old)
     }
 }

@@ -474,6 +474,8 @@ function initViewer() {
   const removedPeople = new Set();
   const offerLedger = new SdpOfferLedger();
   let sseAbort = null;
+  let computerSoundStream = null;
+  let audioVisit = null;
   let ended = false;
   let surfaces = new Map();
   let activeSurfaceId = null;
@@ -1989,7 +1991,93 @@ function initViewer() {
     entry.settingWatched = false;
   }
 
-  function onControlOpen(dc) {
+  // A Mac sends computer sound separately from the microphone. The signed SDP binds the peer
+  // to this DTLS connection. One channel carries one share, with no resends or saved audio.
+  const computerSound = 'xdive-computer-pcm24-v1';
+  function canShareComputerSound(peer) {
+    return peer?.is_host || ['draw', 'control'].includes(peer?.acl_mode);
+  }
+
+  function computerSoundAllowed(entry) {
+    const peer = roomPeers.get(entry.remoteId);
+    return !ended && computerSoundStream && !computerSoundStream.signal.aborted && roomKeys &&
+      canSignal(entry) && peer?.session_id && canShareComputerSound(peer);
+  }
+
+  function reconcileComputerSound(entry) {
+    if (!entry) return;
+    if (!computerSoundAllowed(entry)) {
+      entry.computerSoundOptIn = null;
+      entry.stopComputerSound?.();
+      return;
+    }
+    const dc = entry.controlDc;
+    if (dc?.readyState !== 'open' || !(window.AudioContext || window.webkitAudioContext) ||
+        entry.computerSoundOptIn?.dc === dc) return;
+    const optIn = { dc };
+    entry.computerSoundOptIn = optIn;
+    sealChannelMessage({ type: computerSound }).then((wire) => {
+      if (entry.computerSoundOptIn === optIn && entry.controlDc === dc && computerSoundAllowed(entry)) sendOn(dc, wire);
+    }).catch(() => {
+      if (entry.computerSoundOptIn === optIn) entry.computerSoundOptIn = null;
+    });
+  }
+
+  function setComputerSoundStream(stream) {
+    if (computerSoundStream === stream) return;
+    computerSoundStream = stream;
+    for (const entry of peerConnections.values()) reconcileComputerSound(entry);
+  }
+
+  function listenToComputer(entry, dc) {
+    if (!computerSoundAllowed(entry)) return dc.close();
+    entry.stopComputerSound?.();
+    let context, track, play, next = 0;
+    const stop = () => {
+      if (entry.stopComputerSound !== stop) return;
+      dc.onmessage = dc.onclose = null;
+      entry.stopComputerSound = null;
+      entry.resumeComputerSound = null;
+      if (track) { dropRemoteVoice(track); track.stop(); }
+      context?.close().catch(() => {});
+      dc.close();
+    };
+    entry.stopComputerSound = stop;
+    dc.binaryType = 'arraybuffer';
+    dc.onclose = stop;
+    dc.onmessage = ({ data }) => {
+      if (entry.stopComputerSound !== stop || !entry.remoteKind || !computerSoundAllowed(entry) ||
+          !(data instanceof ArrayBuffer) || data.byteLength !== 960) return;
+      try {
+        if (!context) {
+          context = new (window.AudioContext || window.webkitAudioContext)();
+          // Use the existing room player so muting a room on a phone mutes computer sound too.
+          const output = context.createMediaStreamDestination();
+          track = output.stream.getAudioTracks()[0];
+          playRemoteVoice(track);
+          entry.resumeComputerSound = () => {
+            if (entry.stopComputerSound === stop && computerSoundAllowed(entry)) context.resume().catch(() => {});
+          };
+          play = (pcm, when) => {
+            const buffer = context.createBuffer(1, 480, 24000);
+            const samples = buffer.getChannelData(0);
+            for (let i = 0; i < samples.length; ++i) samples[i] = pcm.getInt16(i * 2, true) / 32768;
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            source.connect(output);
+            source.start(when);
+          };
+        }
+        if (context.state !== 'running' || next > context.currentTime + 0.12) return;
+        if (next <= context.currentTime) next = context.currentTime + 0.04;
+        play(new DataView(data), next);
+        next += 0.02;
+      } catch { stop(); }
+    };
+  }
+
+  function onControlOpen(dc, entry) {
+    reconcileComputerSound(entry);
     replayOwnSl(dc);
     tellWhatIsSmall([dc]).catch(() => {});
     if (selfPeer?.is_host) replayOthersItems(dc).catch(() => {});
@@ -1999,7 +2087,7 @@ function initViewer() {
     const peerId = entry.remoteId;
     if (dc.label === dataChannelCfg.control.label) {
       const open = () => {
-        if (peerConnections.get(peerId) === entry) onControlOpen(dc);
+        if (peerConnections.get(peerId) === entry) onControlOpen(dc, entry);
       };
       if (dc.readyState === 'open') open();
       else dc.addEventListener('open', open);
@@ -2088,6 +2176,7 @@ function initViewer() {
     }
     pc.ondatachannel = (e) => {
       if (peerConnections.get(remoteId) !== entry) return e.channel.close();
+      if (e.channel.label === computerSound) return listenToComputer(entry, e.channel);
       if (e.channel.label === dataChannelCfg.cursors.label) entry.cursorDc = e.channel;
       else if (e.channel.label === dataChannelCfg.control.label) entry.controlDc = e.channel;
       else return; // from a newer app: whoever doesn't know a channel leaves it alone
@@ -2110,6 +2199,7 @@ function initViewer() {
 
   function closeEntry(entry) {
     if (peerConnections.get(entry.remoteId) === entry) peerConnections.delete(entry.remoteId);
+    entry.stopComputerSound?.();
     clearTimeout(entry.disconnectTimer);
     clearTimeout(entry.failedTimer);
     clearTimeout(entry.goneTimer);
@@ -2684,6 +2774,7 @@ function initViewer() {
   }
 
   function resumeRemoteVoice() {
+    for (const entry of peerConnections.values()) entry.resumeComputerSound?.();
     for (const el of remoteVoice.values()) {
       if (el.paused) startRemoteVoice(el);
     }
@@ -2810,6 +2901,7 @@ function initViewer() {
     const initiator = selfId < peer.actor_id;
     const cur = peerConnections.get(peer.actor_id);
     if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') {
+      reconcileComputerSound(cur);
       const st = cur.pc.connectionState;
       const pending = cur.pendingOffer;
       if (pending) pending.retries = 0;
@@ -3375,6 +3467,7 @@ function initViewer() {
       // Direct media can outlive the server stream. Only a new announcement
       // restores signaling, never a local change to the tracks.
       roomPeers.set(actorId, { ...peer, stream_state: 'gone' });
+      reconcileComputerSound(entry);
       clearTimeout(entry.pendingOffer?.timer);
     }
     else forgetPerson(actorId);
@@ -3482,7 +3575,11 @@ function initViewer() {
       return;
     }
     if (eventName === 'room.snapshot') {
+      // The join response sets our session. Only the live stream can confirm it for sound.
+      const verified = audioVisit && data?.peers?.some((peer) => peer?.actor_id === selfId && peer.session_id === audioVisit);
+      if (!verified) setComputerSoundStream(null);
       applySnapshot(data);
+      if (verified && !ended) setComputerSoundStream(sseAbort);
       if (!ended) setStatus('live', 'Live');
       return;
     }
@@ -3506,6 +3603,7 @@ function initViewer() {
           dropRemovedPerson(data.actor_id);
         } else if (roomPeers.has(data.actor_id) && data.acl_mode) {
           roomPeers.set(data.actor_id, { ...roomPeers.get(data.actor_id), acl_mode: data.acl_mode });
+          reconcileComputerSound(peerConnections.get(data.actor_id));
           if (data.actor_id === selfId && selfPeer) applySelfAcl(data.acl_mode);
         }
         renderPeerPresenceStrip();
@@ -3539,6 +3637,8 @@ function initViewer() {
         await connectBearerEventStream(handleRoomEvent);
       } catch {
         // Network lost or relay restarting: reconnect below.
+      } finally {
+        setComputerSoundStream(null);
       }
       if (ended) return;
       await sleep(wait);
@@ -3606,6 +3706,7 @@ function initViewer() {
       await visitHolder.claim(roomId, joined.peer.actor_id);
     }
     selfPeer = joined.peer;
+    audioVisit = joined.peer.session_id ?? null;
     selfId = selfPeer.actor_id || selfId;
     document.body.dataset.actorId = selfId;
     if (ended) return;
