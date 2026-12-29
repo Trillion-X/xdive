@@ -68,7 +68,7 @@
     { "tool": "background_wait|ScheduleWakeup|(^|[ _])schedule|(^|_)(Monitor|TaskOutput|TaskStop|task_status|task_cancel|CronCreate|CronList|CronDelete)$", "kind": "wait" },
     { "tool": "(^|_)(Agent|Task|spawn_agent|invoke_subagent|delegate_task|create_threads|t3_thread_launch|Workflow)$", "kind": "helper" },
     { "tool": "send_?message|ListAgents|manage_subagents|thread_(send|read|list|search|wait|update|organize)|t3_queue", "kind": "talk" },
-    { "tool": "TodoWrite|update_plan|write_todos|(Enter|Exit)PlanMode|Task(Create|Update|List|Get)$", "kind": "plan" },
+    { "tool": "TodoWrite|update_plan|update_steps|write_todos|(Enter|Exit)PlanMode|Task(Create|Update|List|Get)$", "kind": "plan" },
     { "tool": "Tool_?Search|(^|_)Skill$|ListMcpResources|orchestrator_capabilities", "kind": "learn" },
     { "tool": "html_preview|html_render|send_to_user|(^|_)Artifact\\w*$|ReportFindings", "kind": "show" },
     { "tool": "(generate|create|edit|make)_?(image|picture)|image_gen|imagegen", "kind": "picture" },

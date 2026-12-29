@@ -277,6 +277,53 @@ public enum ActiveActors {
         return short
     }
 
+    /// Turns any leaked internal tool call label (e.g. "Running call_mcp_tool", "Running update_steps")
+    /// into plain human words per `generic-naming.md`, while preserving already-plain human activity text.
+    public static func plainActivity(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        let candidate: String
+        if lower.hasPrefix("running ") {
+            candidate = String(trimmed.dropFirst("running ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            candidate = trimmed
+        }
+        guard !candidate.isEmpty else { return nil }
+        let isRawIdentifier = !candidate.contains(" ") && (
+            candidate.contains("_")
+            || candidate.contains("::")
+            || candidate.hasPrefix("mcp.")
+            || (candidate.contains(".") && !candidate.hasSuffix("."))
+        )
+        guard isRawIdentifier else { return trimmed }
+        let tool = candidate.lowercased()
+        if tool.contains("update_steps") || tool.contains("update_plan") || tool.contains("write_todos") || tool.contains("todowrite") {
+            return "Planning"
+        }
+        if tool.contains("read_file") || tool.contains("view_file") || tool.contains("view_image") {
+            return "Reading"
+        }
+        if tool.contains("edit_file") || tool.contains("write_file") || tool.contains("create_file") || tool.contains("apply_patch") {
+            return "Editing a file"
+        }
+        if tool.contains("run_command") || tool.contains("exec_command") || tool.contains("shell") {
+            return "Running a command"
+        }
+        if tool.contains("search_web") || tool.contains("web_search") {
+            return "Searching the web"
+        }
+        if tool.contains("grep") || tool.contains("find_") || tool.contains("list_dir") || tool.contains("codebase_search") {
+            return "Looking around"
+        }
+        if tool.contains("send_message") || tool.contains("thread_send") || tool.contains("thread_read") {
+            return "Talking to another AI"
+        }
+        if tool.contains("invoke_subagent") || tool.contains("spawn_agent") || tool.contains("delegate_task") {
+            return "Getting help"
+        }
+        return "Working"
+    }
+
     /// One line beside the face. A question replaces even a still-running task description.
     public static func activityLine(for actor: ActorSeen, needsAttention: Bool = false) -> String? {
         let status = status(for: actor, needsAttention: needsAttention)
@@ -286,11 +333,10 @@ public enum ActiveActors {
             return "Waiting for you"
         }
         if status == .speaking { return "Speaking" }
-        if let result = actor.activity?.outcome { return result }
-        if let work = actor.activity, work.isWorking { return work.say.isEmpty ? "Working" : work.say }
+        if let result = plainActivity(actor.activity?.outcome) { return result }
+        if let work = actor.activity, work.isWorking { return plainActivity(work.say) ?? "Working" }
         if status == .working {
-            let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return work.isEmpty ? (actor.atWork == true ? "Working" : nil) : work
+            return plainActivity(actor.working_on) ?? (actor.atWork == true ? "Working" : nil)
         }
         return nil
     }

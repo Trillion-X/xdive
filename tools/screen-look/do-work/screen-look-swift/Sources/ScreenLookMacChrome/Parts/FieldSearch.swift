@@ -57,10 +57,16 @@ struct FieldSearchFace: View {
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
+    @FocusState private var localTyping: Bool
 
     var body: some View {
         let rows = look.rows(FieldLook.self).search
+        let well = look.rows(SurfaceLook.self).well
         let shape = RoundedRectangle(cornerRadius: CGFloat(rows.cornerRadius), style: .continuous)
+        let focused = isTyping?.wrappedValue ?? localTyping
+        let fillColour = focused
+            ? look.colour(well.focused, scheme: scheme)
+            : look.colour(rows.fill, scheme: scheme)
 
         HStack(spacing: CGFloat(rows.spacing)) {
             Image(systemName: rows.icon.symbol)
@@ -76,11 +82,12 @@ struct FieldSearchFace: View {
             } else {
                 let field = TextField(prompt, text: $text, prompt: Text(verbatim: ""))
                     .textFieldStyle(.plain)
+                    .focusEffectDisabled()
                     .font(rows.font.font)
                     .foregroundStyle(look.colour(rows.textColour, scheme: scheme))
                     .fieldHint(prompt, isEmpty: text.isEmpty, font: rows.font.font, colour: look.colour(rows.placeholderColour, scheme: scheme))
                     .onSubmit { onSubmit?() }
-                if let isTyping { field.focused(isTyping) } else { field }
+                if let isTyping { field.focused(isTyping) } else { field.focused($localTyping) }
             }
 
             if !text.isEmpty || onClose != nil {
@@ -94,10 +101,12 @@ struct FieldSearchFace: View {
         }
         .padding(.horizontal, CGFloat(rows.horizontalPadding))
         .frame(height: height ?? CGFloat(rows.height))
-        .background(shape.fill(look.colour(rows.fill, scheme: scheme)))
+        .background(shape.fill(fillColour))
         .overlay {
             if let stroke = rows.stroke {
                 shape.strokeBorder(look.colour(stroke, scheme: scheme), lineWidth: CGFloat(rows.strokeWidth))
+            } else if focused {
+                shape.strokeBorder(look.colour(LookColour(both: "hairline_strong"), scheme: scheme), lineWidth: 0.75)
             }
         }
     }

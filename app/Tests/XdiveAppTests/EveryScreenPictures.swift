@@ -636,9 +636,16 @@ struct EveryScreenPictures {
                 NoticePill(notice: changed, isOpen: isOpen) { _ in }.frame(width: 640, height: 220).background(desk)
             }
         }
-        let people = [Self.ada, Self.theo, Self.mina]
+        var juno = Self.ai("Juno", "cursor", "Running update_steps", model: "claude-opus-5-6", harness: "cursor", title: "Refine wall layout")
+        juno.atWork = true
+        var kai = Self.ai("Kai", "openai", nil, model: "gpt-6-luna", harness: "codex", title: "Release checklist")
+        kai.question = "Ship this build now?"
+        let people = [Self.ada, Self.theo, Self.mina, juno, kai]
         let mac = PretendMac()
         let viewed = try state(people)
+        viewed.pendingDecisions = [
+            CoordinatorDecisionItem(id: "d-wall", title: "Ship this build now?", summary: "All checks passed.", madeBy: kai.id, actorName: "Kai", choices: [.init(id: "yes", label: "Ship", kind: "choose")])
+        ]
         let viewer = SurfaceViewerController(appState: viewed, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops.pretend(mac), captureBackend: mac))
         defer { viewer.stop() }
         try await draw("surface-viewer--nobody", size: CGSize(width: 980, height: 620)) { SurfaceViewerView(state: viewed, controller: viewer) }
@@ -648,6 +655,10 @@ struct EveryScreenPictures {
         viewer.open(actors: people)
         for _ in 0..<200 where viewer.frames.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
         try await draw("surface-viewer", size: CGSize(width: 980, height: 620), turns: 14) { SurfaceViewerView(state: viewed, controller: viewer) }
+        try await draw("surface-viewer--house", size: CGSize(width: 980, height: 620), turns: 14) {
+            SurfaceViewerView(state: viewed, controller: viewer)
+                .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+        }
         viewer.makingNew = true
         try await draw("surface-viewer--new-desktop", size: CGSize(width: 980, height: 620), turns: 14) { SurfaceViewerView(state: viewed, controller: viewer) }
         viewer.makingNew = false

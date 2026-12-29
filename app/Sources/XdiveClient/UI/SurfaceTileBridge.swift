@@ -88,8 +88,16 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
     public let computer: ComputerNow?
     /// It stands for the computer itself, and not for an AI that works on it.
     public var isComputer: Bool { providerID == "own_computer" }
-    /// There is a screen to see. Without one it is only somebody at work.
-    public var hasScreen: Bool { desktop != nil || shared != nil || frameImage != nil || windowID != nil || computer?.entry.hasScreen == true }
+    /// There is a live screen to see. An unattached or blank/closed window with no rendered picture stays in "Without a screen".
+    public var hasScreen: Bool {
+        if desktop != nil || shared != nil || computer?.entry.hasScreen == true { return true }
+        if frameImage != nil { return true }
+        if windowID != nil {
+            if case .noAttachedSurface = feedState.status { return false }
+            return true
+        }
+        return false
+    }
 
     public init(
         id: String,
@@ -188,7 +196,7 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             actorID: actor.id,
             providerID: resolvedProvider,
             tierID: "live",
-            status: .noAttachedSurface(reason: "No desktop yet"),
+            status: attachment != nil ? .waitingForFirstFrame : .noAttachedSurface(reason: "No desktop yet"),
             isIsolatedDesktop: resolvedProvider == "virtual_display"
         )
         let there = computer?.last?.picture

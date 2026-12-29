@@ -495,8 +495,19 @@ public struct ActorSurfaceWindowCandidate: Equatable, Sendable {
 public enum ActorSurfaceWindowMatcher {
     private static let minimumWidth: CGFloat = 180
     private static let minimumHeight: CGFloat = 120
-    private static let excludedBundlePrefixes = ["ai.xdive", "com.apple.dock", "com.apple.WindowManager", "com.apple.controlcenter", "com.apple.notificationcenterui"]
-    private static let excludedAppNames: Set<String> = ["xdive", "xdiveapp", "window server", "dock", "control center"]
+    private static let excludedBundlePrefixes = [
+        "ai.xdive",
+        "com.apple.dock",
+        "com.apple.windowmanager",
+        "com.apple.controlcenter",
+        "com.apple.notificationcenterui",
+        "com.apple.wallpaper",
+        "com.apple.screencaptureui",
+        "com.apple.systemuiserver",
+    ]
+    private static let excludedAppNames: Set<String> = [
+        "xdive", "xdiveapp", "window server", "dock", "control center", "wallpaper", "screencaptureui",
+    ]
 
     /// Extracts clean repo / app / workspace context label from an actor row.
     public static func contextLabel(for actor: ActorSeen, windowAppName: String? = nil) -> String {
@@ -710,9 +721,14 @@ public enum ActorSurfaceWindowMatcher {
             }
             let appLower = candidate.appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !appLower.isEmpty, !excludedAppNames.contains(appLower) else { return false }
-            if let bid = candidate.bundleIdentifier?.lowercased(),
-               excludedBundlePrefixes.contains(where: { bid.hasPrefix($0) }) {
-                return false
+            if let bid = candidate.bundleIdentifier?.lowercased() {
+                if excludedBundlePrefixes.contains(where: { bid.hasPrefix($0) }) {
+                    return false
+                }
+                // Finder's full-screen desktop wallpaper window has an empty title; never bind it to an actor.
+                if bid == "com.apple.finder" && candidate.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return false
+                }
             }
             return true
         }

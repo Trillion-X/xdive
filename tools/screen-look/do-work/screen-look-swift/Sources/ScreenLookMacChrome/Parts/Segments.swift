@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 
 /// A label's weights: one while unselected, one while selected.
@@ -69,6 +70,21 @@ public enum SegmentChoice {
     }
 }
 
+/// Decides when a segmented control's keyboard focus ring should be drawn.
+/// Opening a window or clicking a segment hands AppKit's automatic first responder to the control without
+/// keyboard navigation; the ring appears only for deliberate keyboard navigation or VoiceOver.
+public enum SegmentFocusPolicy {
+    public static func shouldShowFocusRing(
+        focused: Bool,
+        eventType: NSEvent.EventType?,
+        isVoiceOverEnabled: Bool = false
+    ) -> Bool {
+        guard focused else { return false }
+        if isVoiceOverEnabled { return true }
+        return eventType == .keyDown
+    }
+}
+
 /// A row of segments on a recessed track: one is chosen at a time. Arrow keys move the choice while it has focus.
 public struct ScreenLookSegmentedControl<Selection: Hashable>: View {
     @Binding public var selection: Selection
@@ -77,6 +93,7 @@ public struct ScreenLookSegmentedControl<Selection: Hashable>: View {
     public var accessibilityLabel: String
 
     @State private var hoveredIndex: Int?
+    @State private var showsFocusRing = false
     @FocusState private var focused: Bool
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
@@ -129,7 +146,7 @@ public struct ScreenLookSegmentedControl<Selection: Hashable>: View {
         .background(trackShape.fill(look.colour(rows.trackFill, scheme: scheme)))
         .overlay(trackShape.strokeBorder(look.colour(rows.trackBorder, scheme: scheme), lineWidth: CGFloat(rows.trackBorderWidth)))
         .overlay {
-            if focused {
+            if focused && showsFocusRing {
                 trackShape.strokeBorder(look.colour(rows.focusStroke, scheme: scheme), lineWidth: CGFloat(rows.focusStrokeWidth))
             }
         }
@@ -138,8 +155,21 @@ public struct ScreenLookSegmentedControl<Selection: Hashable>: View {
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
-        .onKeyPress(.leftArrow) { move(-1) }
-        .onKeyPress(.rightArrow) { move(1) }
+        .onChange(of: focused) { _, now in
+            showsFocusRing = SegmentFocusPolicy.shouldShowFocusRing(
+                focused: now,
+                eventType: NSApp.currentEvent?.type,
+                isVoiceOverEnabled: NSWorkspace.shared.isVoiceOverEnabled
+            )
+        }
+        .onKeyPress(.leftArrow) {
+            showsFocusRing = true
+            return move(-1)
+        }
+        .onKeyPress(.rightArrow) {
+            showsFocusRing = true
+            return move(1)
+        }
     }
 
     private func segment(
@@ -160,6 +190,7 @@ public struct ScreenLookSegmentedControl<Selection: Hashable>: View {
 
         return Button {
             guard option.isEnabled else { return }
+            showsFocusRing = false
             withAnimation(motion) {
                 selection = option.value
             }

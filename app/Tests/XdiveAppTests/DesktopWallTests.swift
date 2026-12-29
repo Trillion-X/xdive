@@ -976,4 +976,103 @@ extension PlacedWindow {
         guard let folder = ProcessInfo.processInfo.environment["XDIVE_DESKTOPS_PICTURES"] else { return }
         try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
     }
+
+    // MARK: - 6 Root-Cause Fixes (Focus Ring, Search Border, Studio Surface, Hover Popover, Blank/Duplicate Screens, Raw Tool Names)
+
+    @Test func segmentedControlFocusRingOnlyShowsForKeyboardOrVoiceOver() {
+        #expect(!SegmentFocusPolicy.shouldShowFocusRing(focused: false, eventType: .keyDown))
+        #expect(!SegmentFocusPolicy.shouldShowFocusRing(focused: true, eventType: nil), "Window open automatic first responder must not show white focus ring")
+        #expect(!SegmentFocusPolicy.shouldShowFocusRing(focused: true, eventType: .leftMouseDown), "Mouse click must not paint focus ring")
+        #expect(!SegmentFocusPolicy.shouldShowFocusRing(focused: true, eventType: .leftMouseUp))
+        #expect(SegmentFocusPolicy.shouldShowFocusRing(focused: true, eventType: .keyDown), "Deliberate keyboard Tab/arrow navigation shows focus ring")
+        #expect(SegmentFocusPolicy.shouldShowFocusRing(focused: true, eventType: nil, isVoiceOverEnabled: true), "VoiceOver focus shows focus ring")
+    }
+
+    @Test func searchFieldMatchesSegmentedControlDepthWithZeroOuterBorder() {
+        let field = MacLook.current.rows(FieldLook.self).search
+        let segments = MacLook.current.rows(SegmentsRows.self)
+        #expect(field.stroke == nil, "Search field uses unified borderless recessed well (lifted-not-boxed)")
+        #expect(field.height == segments.trackHeight, "Header controls side by side share the same height")
+        #expect(field.cornerRadius == segments.trackCornerRadius, "Header controls share the same corner radius")
+    }
+
+    @Test func studioSurfaceReplacesPitchBlackWithWarmObsidianAndHonorsHouseLook() throws {
+        let darkStandard = NSColor(WallStudioSurface.canvasBase(dark: true, isHouse: false)).usingColorSpace(.sRGB)
+        let darkHouse = NSColor(WallStudioSurface.canvasBase(dark: true, isHouse: true)).usingColorSpace(.sRGB)
+        let lightStandard = NSColor(WallStudioSurface.canvasBase(dark: false, isHouse: false)).usingColorSpace(.sRGB)
+        let s = try #require(darkStandard)
+        #expect(s.redComponent > 0.05 && s.greenComponent > 0.05 && s.blueComponent > 0.05, "Dark studio surface must never be flat pitch-black #000000")
+        let h = try #require(darkHouse)
+        #expect(h.blueComponent > h.redComponent, "House dark look uses warm slate palette")
+        #expect(try #require(lightStandard).redComponent > 0.90)
+    }
+
+    @Test func unattachedLocalActorsStayInWithoutAScreenInsteadOfDuplicatingHostDesktop() async throws {
+        let drew = ai("Drew", "Coordinating launch")
+        let linda = ai("Linda", "Reviewing copy")
+        let own = OwnComputers([OwnComputer(name: "This Mac")], script: nil)
+        let (_, viewer, _, mac, done) = make([drew, linda], own)
+        defer { done() }
+        // Host workspace window matching Drew's name sits on This Mac (already shown in "You on this Mac").
+        mac.candidates = [
+            ActorSurfaceWindowCandidate(windowID: 501, appName: "T3 Code", bundleIdentifier: "dev.t3.code", title: "Drew — Lead 14", bounds: CGRect(x: 0, y: 0, width: 1728, height: 1080)),
+            ActorSurfaceWindowCandidate(windowID: 502, appName: "Electron", bundleIdentifier: "com.example.electron", title: "Linda", bounds: CGRect(x: 0, y: 0, width: 900, height: 600)),
+        ]
+        viewer.open(actors: [])
+        try await Task.sleep(for: .milliseconds(60))
+        // Top row shows only "You on this Mac"; Drew and Linda stay honestly in "Without a screen".
+        #expect(viewer.wall().screens.map(\.tile.isComputer) == [true])
+        #expect(Set(viewer.quietActors().map(\.name)) == ["Drew", "Linda"])
+    }
+
+    @Test func blankBlackWindowCapturesAreRejectedAndNeverPromoteToTopScreenRow() throws {
+        let linda = ai("Linda", "Reviewing copy")
+        let blackCtx = try #require(CGContext(
+            data: nil, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 320 * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        blackCtx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+        blackCtx.fill(CGRect(x: 0, y: 0, width: 320, height: 200))
+        let blackImage = try #require(blackCtx.makeImage())
+        #expect(ActorSurfaceGlanceCapturer.isMostlyBlankOrBlack(blackImage))
+
+        // Closed/blank pinned window with .noAttachedSurface and no frameImage must have hasScreen == false.
+        let closedTile = SurfaceTile.fromLocal(
+            actor: linda,
+            feedState: ActorSurfaceFeedState(actorID: linda.id, providerID: "activity_canvas", tierID: "live", status: .noAttachedSurface(reason: "Window has no visible picture")),
+            frame: nil,
+            attachment: ActorSurfaceAttachment(actorID: linda.id, providerID: "desktop_independent_window", windowID: 777, label: "Electron", isolatesUserDesktop: false)
+        )
+        #expect(!closedTile.hasScreen, "Blank/closed window with no visible picture must not appear in the top screens row")
+    }
+
+    @Test func rawToolIdentifiersNeverLeakUnderAvatars() {
+        #expect(ActiveActors.plainActivity("Running call_mcp_tool") == "Working")
+        #expect(ActiveActors.plainActivity("Running update_steps") == "Planning")
+        #expect(ActiveActors.plainActivity("Running read_file") == "Reading")
+        #expect(ActiveActors.plainActivity("Running edit_file") == "Editing a file")
+        #expect(ActiveActors.plainActivity("Running t3_thread_send") == "Talking to another AI")
+        #expect(ActiveActors.plainActivity("Cutting the edit") == "Cutting the edit")
+
+        let rawActor = ActorSeen(
+            id: "present:raw", name: "Nova", voice: nil, working_on: "Running call_mcp_tool",
+            speaking: false, provider: "gemini", on_call: true, atWork: true
+        )
+        #expect(ActiveActors.activityLine(for: rawActor) == "Working")
+        let tile = SurfaceTile.fromLocal(actor: rawActor, feedState: nil, frame: nil, attachment: nil)
+        #expect(DesktopWall.doing(tile) == "Working")
+    }
+
+    @Test func wallHoverWiringDrivesCanonicalActorHoverGlanceController() {
+        let mina = ai("Mina", "Planning launch")
+        let (state, viewer, _, _, done) = make([mina])
+        defer { done() }
+        state.overlay.actorHoverGlance.ordersPanelFront = false
+        let anchor = ActorHoverAnchorBox()
+        viewer.presentHoverGlance(for: mina, avatarKey: "mina", anchor: anchor)
+        #expect(state.overlay.actorHoverGlance.isPresented)
+        #expect(state.overlay.actorHoverGlance.state.actor?.id == mina.id)
+        viewer.dismissHoverGlance()
+        #expect(!state.overlay.actorHoverGlance.isPresented)
+    }
 }

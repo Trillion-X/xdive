@@ -770,6 +770,9 @@ final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate,
               let cgImage = ciContext.createCGImage(ciImage, from: extent) else {
             return
         }
+        if providerID == "desktop_independent_window", ActorSurfaceGlanceCapturer.isMostlyBlankOrBlack(cgImage) {
+            return
+        }
 
         let frame = ActorSurfaceFrame(
             actorID: actorID,
@@ -930,7 +933,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             switch output {
             case .images(let onFrame):
                 if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                   !Task.isCancelled {
+                   !Task.isCancelled,
+                   !ActorSurfaceGlanceCapturer.isMostlyBlankOrBlack(initial) {
                     onFrame(ActorSurfaceFrame(
                         actorID: actorID,
                         providerID: "desktop_independent_window",
@@ -1156,7 +1160,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             switch output {
             case .images(let onFrame):
                 if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                   !Task.isCancelled {
+                   !Task.isCancelled,
+                   !ActorSurfaceGlanceCapturer.isMostlyBlankOrBlack(initial) {
                     onFrame(ActorSurfaceFrame(
                         actorID: actorID,
                         providerID: "virtual_display",
@@ -1506,6 +1511,14 @@ public final class ActorSurfaceStreamHub: ObservableObject {
 
     private func handleIncomingFrame(_ frame: ActorSurfaceFrame) {
         guard currentTierID != "dormant" else { return }
+        // Never surface a flat blank/black capture (e.g. occluded Electron/Chromium window) as a live window tile.
+        if frame.providerID == "desktop_independent_window",
+           ActorSurfaceGlanceCapturer.isMostlyBlankOrBlack(frame.image) {
+            if frames[frame.actorID] == nil {
+                setState(frame.actorID, registry.fallbackProviderID, .noAttachedSurface(reason: "Window has no visible picture"))
+            }
+            return
+        }
         let now = frame.capturedAt
         var history = frameTimestamps[frame.actorID] ?? []
         history.append(now)

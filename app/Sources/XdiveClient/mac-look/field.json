@@ -13,17 +13,17 @@
     "hoverMotion": null
   },
   "search": {
-    "height": 30,
-    "cornerRadius": 10,
+    "height": 28,
+    "cornerRadius": 8,
     "horizontalPadding": 10,
     "spacing": 6,
     "icon": { "symbol": "magnifyingglass", "size": 11.5, "weight": "medium", "colour": "ink_3" },
     "font": { "size": 12.5, "weight": "regular", "monospacedDigits": false },
     "textColour": "ink",
     "placeholderColour": { "light": "ink@0.65", "dark": "ink_3" },
-    "fill": { "light": "#000000@0.05", "dark": "#FFFFFF@0.075" },
-    "stroke": { "light": "#000000@0.07", "dark": "#FFFFFF@0.09" },
-    "strokeWidth": 0.5,
+    "fill": { "light": "#000000@0.055", "dark": "#FFFFFF@0.07" },
+    "stroke": null,
+    "strokeWidth": 0,
     "clear": { "label": "Clear search", "symbol": "xmark.circle.fill", "colour": "ink_3" }
   },
   "number": {

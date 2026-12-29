@@ -538,9 +538,38 @@ fn infer_agy_identity(
                     if let Some(tname) = last_tc.get("name").and_then(|v| v.as_str()) {
                         let trimmed = tname.trim();
                         if !trimmed.is_empty() {
-                            let running = format!("Running {trimmed}");
-                            working_on = Some(slice_chars(&running, 96).to_string());
-                            break;
+                            let args = last_tc.get("args").and_then(|v| v.as_object());
+                            let mut tool_name = trimmed.to_string();
+                            let mut command = String::new();
+                            let mut file = String::new();
+                            if let Some(args) = args {
+                                if trimmed.eq_ignore_ascii_case("call_mcp_tool") {
+                                    let srv = unquote_arg(args.get("ServerName"));
+                                    let inner = unquote_arg(args.get("ToolName"));
+                                    if !inner.is_empty() {
+                                        tool_name = if srv.is_empty() { inner } else { format!("{srv}.{inner}") };
+                                    }
+                                } else if trimmed.eq_ignore_ascii_case("tool_call") {
+                                    let inner = unquote_arg(args.get("name"));
+                                    if !inner.is_empty() {
+                                        tool_name = inner;
+                                    }
+                                }
+                                command = unquote_arg(args.get("CommandLine").or_else(|| args.get("command")));
+                                file = unquote_arg(args.get("Path").or_else(|| args.get("file_path")).or_else(|| args.get("path")));
+                            }
+                            let step = doing::Step {
+                                kind: "tool".to_string(),
+                                tool: tool_name,
+                                command,
+                                file,
+                                about: String::new(),
+                            };
+                            let plain = doing::Words::shipped().reads(&step);
+                            if !plain.is_empty() {
+                                working_on = Some(slice_chars(&plain, 96).to_string());
+                                break;
+                            }
                         }
                     }
                 }
@@ -1713,6 +1742,7 @@ mod tests {
             None,
         );
 
+        let _ = doing::Words::shipped();
         let res = discover_antigravity_actors(&DiscoverAgyRequest {
             roots: vec![dir.path().to_string_lossy().to_string()],
             wall_now: None,
@@ -2008,7 +2038,8 @@ mod tests {
             (1799.0, "idle_ready"),
             (1801.0, "dormant"),
         ] {
-            let res = discover_antigravity_actors(&DiscoverAgyRequest {
+            let _ = doing::Words::shipped();
+        let res = discover_antigravity_actors(&DiscoverAgyRequest {
                 roots: vec![dir.path().to_string_lossy().to_string()],
                 wall_now: Some(mtime + offset),
                 mono_now: Some(1000.0),
@@ -2034,5 +2065,50 @@ mod tests {
             parent_tail_bytes: 65536,
         });
         assert!(archived.actors.is_empty());
+    }
+
+    #[test]
+    fn raw_tool_names_translate_to_plain_human_words() {
+        let dir = tempdir().unwrap();
+        let conv_mcp = "11111111-2222-3333-4444-555555555555";
+        let conv_steps = "22222222-3333-4444-5555-666666666666";
+        write_conv(
+            dir.path(),
+            conv_mcp,
+            &[serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "tool_calls": [{"name": "call_mcp_tool", "args": {"ServerName": "t3-code", "ToolName": "t3_thread_send"}}]
+            })],
+            None,
+        );
+        write_conv(
+            dir.path(),
+            conv_steps,
+            &[serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "tool_calls": [{"name": "update_steps", "args": {"steps": []}}]
+            })],
+            None,
+        );
+        let _ = doing::Words::shipped();
+        let res = discover_antigravity_actors(&DiscoverAgyRequest {
+            roots: vec![dir.path().to_string_lossy().to_string()],
+            wall_now: None,
+            mono_now: Some(1000.0),
+            active_window_s: 14400.0,
+            working_window_s: 180.0,
+            idle_inline_window_s: Some(1800.0),
+            idle_drawer_window_s: Some(14400.0),
+            parent_tail_bytes: 65536,
+        });
+        let by_session: HashMap<String, String> = res
+            .actors
+            .into_iter()
+            .filter_map(|a| a.working_on.map(|w| (a.session_id, w)))
+            .collect();
+        assert_eq!(by_session.get(conv_mcp).map(String::as_str), Some("Talking to another AI"));
+        assert_eq!(by_session.get(conv_steps).map(String::as_str), Some("Planning"));
     }
 }

@@ -92,7 +92,7 @@ enum DesktopWall {
     static func doing(_ tile: SurfaceTile) -> String? {
         if case .failed(let why) = tile.desktop?.state { return why }
         if let activity = ActiveActors.activityLine(for: tile.actor) { return activity }
-        let work = tile.actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let work = ActiveActors.plainActivity(tile.actor.working_on) ?? ""
         return work.isEmpty || work == tile.title ? nil : work
     }
 
@@ -130,7 +130,7 @@ enum DesktopWall {
     /// How much room somebody takes on the board, that wide. Under a computer about one name fits into every 110 points.
     static func size(_ spot: WallSpot, wide: CGFloat) -> CGSize {
         let inRow = max(1, Int(wide / 110)), people = CGFloat((spot.people.count + inRow - 1) / inRow) * 28
-        return CGSize(width: wide, height: (spot.tile.hasScreen ? wide / 1.6 + 48 : 44) + people)
+        return CGSize(width: wide, height: (spot.tile.hasScreen ? wide / 1.6 + 52 : 56) + people)
     }
 
     /// Why this window can't be seen where the person looks for it. Nil: it is there like any other.
@@ -244,6 +244,136 @@ private struct Flowing: Layout {
     }
 }
 
+// MARK: - Atmospheric Studio Surface (Warm Obsidian / Warm Paper / Painted House Look)
+
+/// Canonical surface palette & daylight-grounded top wash for the xDive Wall window.
+/// Replaces flat `#000000` with warm atmospheric studio depth in dark mode, Warm Paper in light mode,
+/// and honors the optional painted `House` look (`PopoverLookStore.houseID`).
+struct WallStudioSurface: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.popoverLookOverride) private var lookOverride
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.popoverShotStatic) private var shotStatic
+    @ObservedObject private var lookStore = PopoverLookStore.shared
+
+    private var isDark: Bool { scheme == .dark }
+    private var isHouse: Bool { (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID }
+
+    /// Daylight-grounded subtle upper-left studio tint by hour of day (zero loud neon/rainbow glow).
+    static func ambientWash(hour: Int, dark: Bool, isHouse: Bool) -> Color {
+        if isHouse {
+            return dark
+                ? Color(.sRGB, red: 1.0, green: 0.82, blue: 0.48, opacity: 0.11)
+                : Color(.sRGB, red: 1.0, green: 0.88, blue: 0.64, opacity: 0.24)
+        }
+        switch hour {
+        case 6..<11:
+            return dark
+                ? Color(.sRGB, red: 1.0, green: 0.86, blue: 0.64, opacity: 0.065)
+                : Color(.sRGB, red: 1.0, green: 0.92, blue: 0.76, opacity: 0.26)
+        case 11..<17:
+            return dark
+                ? Color(.sRGB, red: 1.0, green: 0.94, blue: 0.84, opacity: 0.048)
+                : Color(.sRGB, red: 1.0, green: 0.98, blue: 0.93, opacity: 0.45)
+        case 17..<21:
+            return dark
+                ? Color(.sRGB, red: 0.98, green: 0.76, blue: 0.48, opacity: 0.07)
+                : Color(.sRGB, red: 0.99, green: 0.86, blue: 0.68, opacity: 0.22)
+        default:
+            return dark
+                ? Color(.sRGB, red: 0.86, green: 0.80, blue: 0.72, opacity: 0.045)
+                : Color(.sRGB, red: 0.98, green: 0.96, blue: 0.91, opacity: 0.30)
+        }
+    }
+
+    static func canvasBase(dark: Bool, isHouse: Bool) -> Color {
+        if isHouse {
+            return dark
+                ? Color(.sRGB, red: 0.125, green: 0.16, blue: 0.205, opacity: 1)
+                : Color(.sRGB, red: 0.975, green: 0.96, blue: 0.925, opacity: 1)
+        }
+        return dark
+            ? Color(.sRGB, red: 0.078, green: 0.078, blue: 0.086, opacity: 1) // #141416 warm obsidian studio
+            : Color(.sRGB, red: 0.957, green: 0.941, blue: 0.910, opacity: 1) // #F4F0E8 warm paper
+    }
+
+    private var currentHour: Int {
+        shotStatic ? 10 : Calendar.current.component(.hour, from: Date())
+    }
+
+    var body: some View {
+        let base = Self.canvasBase(dark: isDark, isHouse: isHouse)
+        let wash = Self.ambientWash(hour: currentHour, dark: isDark, isHouse: isHouse)
+        ZStack(alignment: .topLeading) {
+            if !shotStatic && !Theme.Accessibility.reduceTransparency {
+                VisualEffectBackdrop(material: .underWindowBackground, blendingMode: .behindWindow, state: .active)
+            }
+            base.opacity(shotStatic || Theme.Accessibility.reduceTransparency ? 1.0 : (isDark ? 0.92 : 0.94))
+            // Soft upper-left daylight wash so the studio feels alive and warm without competing with live screens.
+            RadialGradient(
+                colors: [wash, wash.opacity(0.35), .clear],
+                center: UnitPoint(x: 0.16, y: -0.06),
+                startRadius: 24,
+                endRadius: 560
+            )
+            // Gentle top-edge studio catchlight.
+            LinearGradient(
+                colors: isDark
+                    ? [Color.white.opacity(0.045), Color.white.opacity(0.01), .clear]
+                    : [Color.white.opacity(0.55), Color.white.opacity(0.14), .clear],
+                startPoint: .top,
+                endPoint: UnitPoint(x: 0.5, y: 0.22)
+            )
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Calm living light pool for the empty state — breathes gently when motion is enabled, holds still under Reduce Motion.
+private struct LivingQuietEmptyState: View {
+    let title: String
+    let symbol: String
+    let press: String?
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.popoverShotStatic) private var shotStatic
+    @ViewState private var breathed = false
+
+    var body: some View {
+        let dark = scheme == .dark
+        let still = reduceMotion || Theme.Motion.reduce || shotStatic
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: dark
+                            ? [Color(.sRGB, red: 1.0, green: 0.85, blue: 0.62, opacity: breathed ? 0.09 : 0.05), .clear]
+                            : [Color(.sRGB, red: 1.0, green: 0.88, blue: 0.66, opacity: breathed ? 0.28 : 0.18), .clear],
+                        center: .center,
+                        startRadius: 8,
+                        endRadius: 150
+                    )
+                )
+                .frame(width: 300, height: 300)
+                .scaleEffect(breathed ? 1.06 : 0.96)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+            EmptyPlace(title, symbol: symbol, press: press) { action() }
+        }
+        .onAppear {
+            guard !still else { return }
+            withAnimation(.easeInOut(duration: 4.2).repeatForever(autoreverses: true)) {
+                breathed = true
+            }
+        }
+    }
+}
+
 // MARK: - The wall
 
 struct DesktopWallView: View {
@@ -275,7 +405,12 @@ struct DesktopWallView: View {
                         .layoutValue(key: WallLayout.Kind.self, value: spot.tile.hasScreen ? .screen : .rest)
                 }
                 if let heading = heading(wall) {
-                    Text(heading).font(T.title).foregroundStyle(P.ink).lineLimit(1).layoutValue(key: WallLayout.Kind.self, value: .heading)
+                    Text(heading)
+                        .font(T.headline)
+                        .foregroundStyle(P.ink2)
+                        .lineLimit(1)
+                        .padding(.top, Theme.Space.s4)
+                        .layoutValue(key: WallLayout.Kind.self, value: .heading)
                 }
             }
             .padding(.horizontal, WallPlan.gap)
@@ -315,7 +450,9 @@ struct DesktopWallView: View {
     @ViewBuilder
     private var nothingHere: some View {
         if controller.query.isEmpty {
-            EmptyPlace("No AI is here yet", symbol: "macwindow", press: controller.canOpenDesktops ? "New desktop" : nil) { controller.makingNew = true }
+            LivingQuietEmptyState(title: "No AI is here yet", symbol: "macwindow", press: controller.canOpenDesktops ? "New desktop" : nil) {
+                controller.makingNew = true
+            }
         } else {
             EmptyPlace("Nothing matches “\(controller.query)”", symbol: "magnifyingglass")
         }
@@ -342,54 +479,183 @@ private struct StandsOnTheWall: ViewModifier {
     }
 }
 
-/// The picture is the information. Under it, or alone when there is none: who it is, where, and what is done there.
+/// The picture is the information. Under it, or in a tactile studio card when there is none: who it is, where, and what is done there.
+/// Hovering any actor without a screen opens the ONE canonical `ActorHoverGlanceCard` popover.
 struct WallSpotView: View {
     let spot: WallSpot
     let side: WallOrder
     @ObservedObject var controller: SurfaceViewerController
     let avatarKeys: [String: String]
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.popoverLookOverride) private var lookOverride
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.popoverShotStatic) private var shotStatic
+    @ObservedObject private var lookStore = PopoverLookStore.shared
     @ViewState private var hovered = false
+    @ViewState private var anchor = ActorHoverAnchorBox()
 
     private var tile: SurfaceTile { spot.tile }
     private var target: HandOverTarget? { tile.isComputer || tile.shared != nil || tile.isFriendWithoutScreen ? nil : HandOverTarget(tile) }
     /// The app the person is carrying lands here.
     private var lit: Bool { target != nil && controller.landing == target }
+    private var isDark: Bool { scheme == .dark }
+    private var isHouse: Bool { (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID }
+    private var canHoverGlance: Bool { !tile.isComputer && !tile.isFriendWithoutScreen }
+    private var actorStatus: ActorAvatarStatus { tile.isComputer ? .idle : controller.status(of: tile.actor) }
+    private var isActivelyWorking: Bool { !tile.isComputer && actorStatus != .idle }
 
     var body: some View {
         let called = DesktopWall.name(spot, from: side)
         let does = target.flatMap { controller.handOverWords[$0] } ?? DesktopWall.says(spot, from: side)
+        let motion = (reduceMotion || Theme.Motion.reduce) ? nil : Theme.Motion.snappy
+
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
-            Button { controller.open(spot) } label: {
-                VStack(alignment: .leading, spacing: Theme.Space.s8) {
-                    if tile.hasScreen {
-                        DesktopPicture(tile: tile, cursors: controller.cursors, screens: controller.ownScreens, marks: controller.marks, fills: true)
-                            .allowsHitTesting(false)
-                            .aspectRatio(1.6, contentMode: .fit)
-                            .landingRing(lit)
-                            .overlay { if hovered { DesktopPicture.shape.strokeBorder(P.hairlineStrong, lineWidth: 1) } }
-                    }
-                    HStack(spacing: Theme.Space.s8) {
-                        sign.frame(minWidth: tile.hasScreen ? 20 : 28)
-                        VStack(alignment: .leading, spacing: 2) {
-                            (Text(called.first).font(T.headline).foregroundStyle(P.ink) + Text(called.place.map { " " + $0 } ?? "").font(T.body).foregroundStyle(P.ink3)).lineLimit(1)
-                            if let does { Text(does).font(T.callout).foregroundStyle(P.ink2).lineLimit(1) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(minHeight: tile.hasScreen ? 20 : 32)
+            Button {
+                controller.dismissHoverGlance()
+                controller.open(spot)
+            } label: {
+                if tile.hasScreen {
+                    screenSpotBody(called: called, does: does)
+                } else {
+                    quietSpotBody(called: called, does: does)
                 }
-                .contentShape(Rectangle())
-                .scaleEffect(lit ? 1.03 : 1)
             }
             .buttonStyle(TactilePressStyle())
-            .onHover { hovered = $0 }
-            .animation(Theme.Motion.snappy, value: hovered)
+            .background {
+                if canHoverGlance && !tile.hasScreen {
+                    ActorHoverAnchorRepresentable(box: anchor)
+                }
+            }
+            .onHover { inside in
+                hovered = inside
+                if canHoverGlance && !tile.hasScreen && !shotStatic {
+                    let key = avatarKeys[tile.actor.id] ?? tile.actor.id
+                    controller.hoverActor(tile.actor, avatarKey: key, inside: inside, anchor: anchor)
+                }
+            }
+            .contextMenu {
+                if canHoverGlance {
+                    Button("Open") {
+                        controller.dismissHoverGlance()
+                        controller.open(spot)
+                    }
+                    Button("Quick actions") {
+                        let key = avatarKeys[tile.actor.id] ?? tile.actor.id
+                        controller.presentHoverGlance(for: tile.actor, avatarKey: key, anchor: anchor)
+                    }
+                }
+            }
+            .animation(motion, value: hovered)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([called.first + (called.place.map { " " + $0 } ?? ""), tile.isComputer ? "" : DesktopWall.says(controller.status(of: tile.actor)), does ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityLabel([called.first + (called.place.map { " " + $0 } ?? ""), tile.isComputer ? "" : DesktopWall.says(actorStatus), does ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
             .accessibilityAddTraits(.isButton)
             if side == .computers, !spot.people.isEmpty { everybody.padding(.leading, 28 + (tile.hasScreen ? 0 : Theme.Space.s8)) }
         }
+    }
+
+    private func screenSpotBody(called: (first: String, place: String?), does: String?) -> some View {
+        let liftScale: CGFloat = lit ? 1.03 : (hovered && !reduceMotion && !Theme.Motion.reduce ? 1.008 : 1.0)
+        return VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            DesktopPicture(tile: tile, cursors: controller.cursors, screens: controller.ownScreens, marks: controller.marks, fills: true)
+                .allowsHitTesting(false)
+                .aspectRatio(1.6, contentMode: .fit)
+                .landingRing(lit)
+                .overlay {
+                    DesktopPicture.shape.strokeBorder(
+                        hovered
+                            ? (isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.16))
+                            : (isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)),
+                        lineWidth: hovered ? 1.0 : 0.5
+                    )
+                }
+                .shadow(
+                    color: .black.opacity(isDark ? (hovered ? 0.52 : 0.38) : (hovered ? 0.16 : 0.10)),
+                    radius: hovered ? 22 : 14,
+                    y: hovered ? 9 : 5
+                )
+            HStack(spacing: Theme.Space.s8) {
+                sign.frame(minWidth: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    (Text(called.first).font(T.headline).foregroundStyle(P.ink) + Text(called.place.map { " " + $0 } ?? "").font(T.body).foregroundStyle(P.ink3)).lineLimit(1)
+                    if let does { Text(does).font(T.callout).foregroundStyle(P.ink2).lineLimit(1) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 20)
+        }
+        .contentShape(Rectangle())
+        .scaleEffect(liftScale)
+    }
+
+    /// Lifted tactile studio tile for an actor or server without a screen (`nested-corners` + `lifted-not-boxed`).
+    /// Active warm light cue appears ONLY on actors actively working, speaking, or needing you.
+    private func quietSpotBody(called: (first: String, place: String?), does: String?) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let cardFill: Color = {
+            if isHouse {
+                if isDark {
+                    return hovered
+                        ? Color(.sRGB, red: 0.21, green: 0.27, blue: 0.34, opacity: 0.96)
+                        : Color(.sRGB, red: 0.165, green: 0.215, blue: 0.275, opacity: 0.92)
+                }
+                return hovered
+                    ? Color(.sRGB, red: 1.0, green: 0.99, blue: 0.96, opacity: 1)
+                    : Color(.sRGB, red: 0.99, green: 0.975, blue: 0.94, opacity: 0.94)
+            }
+            if isDark {
+                return hovered ? Color.white.opacity(0.095) : Color.white.opacity(0.052)
+            }
+            return hovered ? P.surfaceRaised : P.surface.opacity(0.88)
+        }()
+        let rimColor: Color = {
+            if actorStatus == .needsYou { return P.hold.opacity(hovered ? 0.55 : 0.36) }
+            if hovered { return isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.14) }
+            return isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+        }()
+        return HStack(spacing: Theme.Space.s12) {
+            sign.frame(minWidth: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                (Text(called.first).font(T.headline).foregroundStyle(P.ink) + Text(called.place.map { " " + $0 } ?? "").font(T.body).foregroundStyle(P.ink3)).lineLimit(1)
+                if let does {
+                    Text(does)
+                        .font(T.callout)
+                        .foregroundStyle(actorStatus == .needsYou ? P.ink : P.ink2)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, Theme.Space.s12)
+        .padding(.vertical, 10)
+        .frame(minHeight: 52)
+        .background {
+            ZStack(alignment: .leading) {
+                shape.fill(cardFill)
+                // Active-light cue ONLY on actors actively working, speaking, or needing you.
+                if isActivelyWorking {
+                    let glowTint = actorStatus == .needsYou
+                        ? P.hold.opacity(isDark ? 0.14 : 0.11)
+                        : Color(.sRGB, red: 1.0, green: 0.86, blue: 0.58, opacity: isDark ? 0.065 : 0.12)
+                    LinearGradient(
+                        colors: [glowTint, .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .clipShape(shape)
+                }
+            }
+        }
+        .overlay {
+            shape.strokeBorder(rimColor, lineWidth: hovered || actorStatus == .needsYou ? 0.85 : 0.5)
+        }
+        .shadow(
+            color: .black.opacity(isDark ? (hovered ? 0.34 : 0.18) : (hovered ? 0.11 : 0.06)),
+            radius: hovered ? 12 : 6,
+            y: hovered ? 4 : 2
+        )
+        .contentShape(shape)
+        .scaleEffect(lit ? 1.03 : 1.0)
     }
 
     /// A computer has no face, and yours isn't one of the AIs'.
@@ -412,20 +678,55 @@ struct WallSpotView: View {
     private var everybody: some View {
         Flowing {
             ForEach(spot.people) { actor in
-                let name = ActiveActors.shortName(for: actor.name), does = ActiveActors.activityLine(for: actor)
-                Button { tile.shared == nil ? controller.focusActor(actor) : controller.focusTile(tile) } label: {
-                    HStack(spacing: Theme.Space.s4) {
-                        face(actor, size: 20)
-                        Text(name).font(T.callout).foregroundStyle(P.ink).lineLimit(1)
-                    }
-                    .frame(height: 24)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(TactilePressStyle())
-                .help(does ?? name)
-                .accessibilityLabel([name, DesktopWall.says(controller.status(of: actor)), does ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
+                WallComputerPersonChip(
+                    actor: actor,
+                    avatarKey: avatarKeys[actor.id] ?? actor.id,
+                    tile: tile,
+                    controller: controller
+                )
             }
         }
+    }
+}
+
+/// One actor chip under a computer column, wired to the same canonical `ActorHoverGlanceCard` hover popover.
+private struct WallComputerPersonChip: View {
+    let actor: ActorSeen
+    let avatarKey: String
+    let tile: SurfaceTile
+    @ObservedObject var controller: SurfaceViewerController
+    @Environment(\.popoverShotStatic) private var shotStatic
+    @ViewState private var anchor = ActorHoverAnchorBox()
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let name = ActiveActors.shortName(for: actor.name), does = ActiveActors.activityLine(for: actor)
+        Button {
+            controller.dismissHoverGlance()
+            tile.shared == nil ? controller.focusActor(actor) : controller.focusTile(tile)
+        } label: {
+            HStack(spacing: Theme.Space.s4) {
+                ActorIdentityStack(actorId: avatarKey, size: 20, status: controller.status(of: actor), speechLevel: actor.speaking ? 0.5 : 0, provider: ActiveActors.provider(for: actor))
+                Text(name).font(T.callout).foregroundStyle(P.ink).lineLimit(1)
+            }
+            .padding(.horizontal, Theme.Space.s6)
+            .frame(height: 26)
+            .background {
+                if hovered {
+                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).fill(P.glassHover)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TactilePressStyle())
+        .background(ActorHoverAnchorRepresentable(box: anchor))
+        .onHover { inside in
+            hovered = inside
+            if !shotStatic {
+                controller.hoverActor(actor, avatarKey: avatarKey, inside: inside, anchor: anchor)
+            }
+        }
+        .accessibilityLabel([name, DesktopWall.says(controller.status(of: actor)), does ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
     }
 }
 

@@ -835,9 +835,60 @@ final class SurfaceViewerController: ObservableObject {
             let tile = openTile(), isWindow = tile.map { $0.desktop == nil && $0.shared == nil && $0.computer == nil } == true
             return capture(isWindow ? tile.map { [$0.actor] } ?? [] : [], tile?.desktop.map { [$0.id] } ?? [], PictureCare.open, again)
         }
-        // An AI without a desktop is always asked for, so its window shows up when it opens one. One at another computer is seen there.
-        let owners = owners, here = side == .everyone ? actors().filter { !owners.contains($0.id) && tile(of: $0, at: places(of: $0)).computer == nil } : []
+        // When "This Mac" is already shown on the wall, only stream local windows for actors with an explicit
+        // user attachment. Auto-matching host workspace windows onto unattached local actors duplicates the
+        // person's Mac desktop or surfaces blank occluded windows in the top screen row.
+        let owners = owners
+        let showsThisMac = !isRoom && computers.contains(where: \.entry.isThisMac)
+        let here = side == .everyone
+            ? actors().filter { !owners.contains($0.id) && tile(of: $0, at: places(of: $0)).computer == nil && (!showsThisMac || attachments[$0.id] != nil) }
+            : []
         capture(here.filter { inSight.contains(SurfaceTile.id(of: $0)) }, desktops.map(\.id).filter { inSight.contains("tile:\($0)") }, PictureCare.wall, again)
+    }
+
+    // MARK: Canonical Hover Glance Popover (shared with TeammatesView / OverlayController)
+
+    /// Opens or dismisses the ONE canonical `ActorHoverGlanceCard` popover when hovering an actor on the wall.
+    func hoverActor(_ actor: ActorSeen, avatarKey: String, inside: Bool, anchor: ActorHoverAnchorBox) {
+        guard let state = appState else { return }
+        let glance = state.overlay.actorHoverGlance
+        guard inside else {
+            glance.endHover(actorID: actor.id)
+            return
+        }
+        glance.appearance = state.appearanceMode.nsAppearance
+        let connected = Set(state.displayedActors.map { ActiveActors.shortName(for: $0.name).lowercased() })
+        let actorStatus = status(of: actor)
+        glance.beginHover(
+            actor: actor,
+            avatarKey: avatarKey,
+            anchorRect: anchor.quartzScreenRect(),
+            connectedNames: connected,
+            needsAttention: actorStatus == .needsYou,
+            speechLevel: actor.speaking ? 0.5 : 0,
+            isStillThere: { anchor.isUnderPointer }
+        )
+    }
+
+    /// Keyboard / context-menu trigger for the same canonical `ActorHoverGlanceCard` (`without-a-mouse`).
+    func presentHoverGlance(for actor: ActorSeen, avatarKey: String, anchor: ActorHoverAnchorBox) {
+        guard let state = appState else { return }
+        let glance = state.overlay.actorHoverGlance
+        glance.appearance = state.appearanceMode.nsAppearance
+        let connected = Set(state.displayedActors.map { ActiveActors.shortName(for: $0.name).lowercased() })
+        let actorStatus = status(of: actor)
+        glance.presentImmediately(
+            actor: actor,
+            avatarKey: avatarKey,
+            anchorRect: anchor.quartzScreenRect(),
+            connectedNames: connected,
+            needsAttention: actorStatus == .needsYou,
+            speechLevel: actor.speaking ? 0.5 : 0
+        )
+    }
+
+    func dismissHoverGlance() {
+        appState?.overlay.actorHoverGlance.dismissImmediately()
     }
 
     private func capture(_ actors: [ActorSeen], _ desktops: [String], _ care: (edge: Int, fps: Int), _ again: Bool) {
@@ -885,6 +936,7 @@ final class SurfaceViewerPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
+        initialFirstResponder = nil
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         sharingType = .readOnly
         setAccessibilityLabel("Screens")
@@ -961,6 +1013,8 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         if !window.isVisible, !window.setFrameUsingName(Self.frameName) { window.center() }
         controller.open(actors: actors)
         window.orderFront(nil)
+        // Never leave automatic initial first-responder focus on the header segmented control on open.
+        window.makeFirstResponder(nil)
     }
 
     /// What the person chose in the settings: the room that shows these pictures looks the same.
@@ -990,6 +1044,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
 
     func close() {
         endPeek()
+        controller.dismissHoverGlance()
         // First it's gone from the screen, and only then does nobody watch who films it.
         window?.orderOut(nil)
         controller.stop()
@@ -1027,6 +1082,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         window.setFrame(ScreenLookHoverPopoverPlacement.compute(bubbleSize: size, triggerRect: there, visibleFrame: room).frame, display: false)
         controller.open(actors: [])
         window.orderFrontRegardless()
+        window.makeFirstResponder(nil)
         peeking = Task { [weak self, weak group] in
             var away = 0
             while !Task.isCancelled {
@@ -1068,6 +1124,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         // A look in passing is over, and doesn't come back.
         aside = (window?.isVisible == true && !isPeek, controller.openTileID, controller.chosenActorIDs)
         endPeek()
+        controller.dismissHoverGlance()
         window?.orderOut(nil)
         recording.stop()
         controller.setWindowSeen(true)
@@ -1174,7 +1231,7 @@ struct SurfaceViewerView: View {
                 ScreenOpener.open("screen:xdive/spatial-canvas") { DesktopWallView(controller: controller, avatarKeys: avatarKeys) }
             }
         }
-        .background(P.surfaceBase)
+        .background { WallStudioSurface() }
         .blur(radius: controller.makingNew ? 12 : 0)
         .overlay {
             if controller.makingNew {
