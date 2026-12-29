@@ -63,6 +63,9 @@ fn default_software_barge_in_margin_db() -> f64 {
 fn default_barge_in_dip_grace_ms() -> u64 {
     64
 }
+fn default_barge_in_word_gap_ms() -> u64 {
+    600
+}
 fn default_barge_in_recheck_interval_ms() -> u64 {
     180
 }
@@ -100,6 +103,9 @@ pub struct EchoThresholds {
     pub software_barge_in_margin_db: f64,
     #[serde(default = "default_barge_in_dip_grace_ms")]
     pub barge_in_dip_grace_ms: u64,
+    /// So long may the pause between two words be when the voice of the person is known.
+    #[serde(default = "default_barge_in_word_gap_ms")]
+    pub barge_in_word_gap_ms: u64,
     #[serde(default = "default_barge_in_recheck_interval_ms")]
     pub barge_in_recheck_interval_ms: u64,
     #[serde(default = "default_barge_in_min_owner_score")]

@@ -46,6 +46,7 @@
     "vqe_barge_in_margin_db": 2.0,
     "software_barge_in_margin_db": 6.0,
     "barge_in_dip_grace_ms": 64,
+    "barge_in_word_gap_ms": 600,
     "barge_in_recheck_interval_ms": 180,
     "barge_in_min_owner_score": 0.32,
     "own_voice_louder_by_db": 10.0,

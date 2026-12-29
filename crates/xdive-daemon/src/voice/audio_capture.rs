@@ -786,7 +786,8 @@ impl AudioCapturePipeline {
                     } else {
                         th.software_barge_in_margin_db
                     },
-                    th.barge_in_dip_grace_ms,
+                    // Only their own voice stops xdive then, so the pauses between their words may count in.
+                    if self.knows_a_voice { th.barge_in_word_gap_ms } else { th.barge_in_dip_grace_ms },
                     th.barge_in_recheck_interval_ms,
                 )
             } else {
@@ -830,11 +831,12 @@ impl AudioCapturePipeline {
                         .unwrap_or(false)
             };
 
+            // It is known by a second or two of it.
+            let max_barge_pcm = if self.knows_a_voice { 2 * SILERO_RATE as u64 } else { SILERO_RATE as u64 };
             let dip_grace_samples = ((dip_grace_ms as usize) * (SILERO_RATE as usize)) / 1000;
             let confirm_samples = ((confirm_ms as usize) * (SILERO_RATE as usize)) / 1000;
             let recheck_samples =
                 (((recheck_interval_ms.max(96)) as usize) * (SILERO_RATE as usize)) / 1000;
-            const MAX_BARGE_PCM: u64 = SILERO_RATE as u64;
 
             if barge_in_voiced {
                 self.barge_in_dip_samples = 0;
@@ -843,8 +845,8 @@ impl AudioCapturePipeline {
                 // Loudness only notices a word once it is loud. Its soft beginning belongs to it.
                 let before = if self.knows_a_voice { 0 } else { PRE_ROLL_300MS_SAMPLES as u64 };
                 let start = *self.barge_in_start_sample.get_or_insert(chunk_start.saturating_sub(before));
-                if write_pos.saturating_sub(start) > MAX_BARGE_PCM {
-                    self.barge_in_start_sample = Some(write_pos.saturating_sub(MAX_BARGE_PCM));
+                if write_pos.saturating_sub(start) > max_barge_pcm {
+                    self.barge_in_start_sample = Some(write_pos.saturating_sub(max_barge_pcm));
                 }
                 let ready_first =
                     self.barge_in_last_check_samples == 0 && self.barge_in_samples >= confirm_samples;
@@ -873,9 +875,9 @@ impl AudioCapturePipeline {
                 self.barge_in_dip_samples += n;
                 if self.barge_in_dip_samples <= dip_grace_samples {
                     if let Some(start) = self.barge_in_start_sample {
-                        if write_pos.saturating_sub(start) > MAX_BARGE_PCM {
+                        if write_pos.saturating_sub(start) > max_barge_pcm {
                             self.barge_in_start_sample =
-                                Some(write_pos.saturating_sub(MAX_BARGE_PCM));
+                                Some(write_pos.saturating_sub(max_barge_pcm));
                         }
                     }
                 } else {
