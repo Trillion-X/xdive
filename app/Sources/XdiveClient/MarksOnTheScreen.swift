@@ -144,8 +144,8 @@ extension ClientSession {
             }
             switch look() {
             case .gone: return .refused("gone")
-            case .hidden: return .refused("covered")
-            case .at(let rect): return sight.onDisplay(CGPoint(x: rect.midX, y: rect.midY)) ? .ok(rect, look) : .refused("off_screen")
+            case .hidden, .silent: return .refused("covered")
+            case .at(let rect): return sight.onDisplay(CGPoint(x: rect.midX, y: rect.midY)) ? .ok(MarkSpot(rect: rect, look: look, now: nil, app: getpid())) : .refused("off_screen")
             }
         case .node(let node, let listed):
             guard let snapshot = ElementReader.snapshot(node), let frame = MarkSight.frame(snapshot.frame) else { return .refused("gone") }
