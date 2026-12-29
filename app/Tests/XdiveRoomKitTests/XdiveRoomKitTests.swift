@@ -496,7 +496,21 @@ final class XdiveRoomKitTests: XCTestCase {
         XCTAssertNil(req.value(forHTTPHeaderField: "Authorization"), "Self-hosted server without key must omit Authorization header")
 
         XCTAssertGreaterThanOrEqual(OnDeviceModelDescriptor.starterCatalog.count, 3)
-        XCTAssertTrue(OnDeviceModelDescriptor.defaultModel.modelFileName.hasSuffix(".gguf"))
-        XCTAssertTrue(OnDeviceModelDescriptor.defaultModel.mmprojFileName.hasSuffix(".gguf"))
+        XCTAssertTrue(OnDeviceModelDescriptor.defaultModel?.modelFileName.hasSuffix(".gguf") == true)
+        XCTAssertTrue(OnDeviceModelDescriptor.defaultModel?.mmprojFileName.hasSuffix(".gguf") == true)
     }
+    func testCatalogAcceptsAnUnseenModelAndRejectsAnUnsafePath() throws {
+        let source = try XCTUnwrap(OnDeviceModelDescriptor.bundledShelf)
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: source) as? [String: Any])
+        let rows = try XCTUnwrap(document["on_device_vision"] as? [[String: Any]])
+        var model = try XCTUnwrap(rows.first)
+        model["id"] = "new-pocket-vision"
+        var unsafe = model
+        unsafe["id"] = "../other-folder"
+        document["on_device_vision"] = [model, unsafe]
+
+        let catalog = try OnDeviceModelDescriptor.loadShelf(JSONSerialization.data(withJSONObject: document))
+        XCTAssertEqual(catalog.map(\.id), ["new-pocket-vision"])
+    }
+
 }

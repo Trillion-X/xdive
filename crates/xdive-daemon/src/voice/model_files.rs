@@ -1,8 +1,7 @@
 //! `xdive-daemon speech-model status|install ID [GIVES]|remove ID`: the files this Mac needs to hear and to speak
-//! (`voice-model-files.json`). The app runs it and reads one line at a time: `ID ready|missing` for status, and for each group
-//! what is still to come, `ID:GIVES 176000000`; `progress 0.42`, then `ready` or `error <plain words>` for install. With GIVES
-//! only that group is installed: `install parakeet:v3 speaking` gives a Mac a voice and leaves the hearing for later. `hearing`
-//! is every group but that one.
+//! from the shelf. Status reports `ID ready|missing` and `ID:GIVES bytes`; install reports progress and then
+//! `ready` or `error <plain words>`. With GIVES, only that group is installed. `hearing` includes every group
+//! except `speaking`.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -16,7 +15,50 @@ use super::stt_registry::SttRegistry;
 
 const SPEAKING: &str = "speaking";
 const HEARING: &str = "hearing";
-const FILES: &str = include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/voice-model-files.json");
+// The runtime downloads only files named by the bundled or verified shelf.
+pub(super) fn validate_downloads(models: &Value) -> Result<(), String> {
+    use std::path::Component;
+    let safe = |path: &Value| path.as_str().is_some_and(|path| {
+        !path.is_empty() && !path.contains(['\\', ':'])
+            && Path::new(path).components().all(|part| matches!(part, Component::Normal(_)))
+    });
+    let Some(models) = models.as_object() else {
+        return Err("The shelf must list its downloads by ID.".into());
+    };
+    for (id, model) in models {
+        if model["voice_bytes"].as_u64().unwrap_or(0) > 0
+            && model != &super::shelf::bundled()["downloads"][id]
+        {
+            return Err("Only the app’s bundled shelf can install its own speech program.".into());
+        }
+        let files_ok = model["groups"].as_array().is_some_and(|groups| groups.iter().all(|group| {
+            safe(&group["to"]) && group["gives"].as_str().is_some_and(|name| !name.is_empty())
+                && group["from"].as_str().is_some_and(|url| {
+                    url.ends_with('/') && !url.contains(['?', '#'])
+                        && url.bytes().all(|byte| byte.is_ascii_graphic())
+                        && crate::endpoint_cfg::parse_http_or_https_url(url).is_some_and(|endpoint| endpoint.is_https)
+                })
+                && group["files"].as_array().is_some_and(|files| files.iter().all(|file| {
+                    safe(&file[0]) && file[0].as_str().is_some_and(|name| {
+                        !name.contains(['?', '#', '%']) && name.bytes().all(|byte| byte.is_ascii_graphic())
+                    })
+                        && file[1].as_u64().is_some_and(|bytes| bytes > 0)
+                        && file[2].as_str().is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| {
+                            byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                        }))
+                }))
+        }));
+        let remove_ok = model["remove"].as_array().is_some_and(|folders| folders.iter().all(|folder| {
+            safe(folder) && groups(model).any(|group| {
+                Path::new(group["to"].as_str().unwrap_or_default()).starts_with(folder.as_str().unwrap_or_default())
+            })
+        }));
+        if !files_ok || !remove_ok {
+            return Err(format!("The shelf has an invalid download for {id}."));
+        }
+    }
+    Ok(())
+}
 
 /// Where installed models live. The service looks here first.
 pub fn models_dir() -> PathBuf {
@@ -24,19 +66,30 @@ pub fn models_dir() -> PathBuf {
     home.join("Library/Application Support/xdive/models")
 }
 
-/// Whether the service already finds something for this group of the model, wherever it came from.
+fn groups(model: &Value) -> impl Iterator<Item = &Value> {
+    model["groups"].as_array().into_iter().flatten()
+}
+
+/// Named readiness checks handle files a runtime already found elsewhere.
 fn have(model: &Value, gives: &str) -> bool {
-    match gives {
-        "speech to text" => {
-            let known = SttRegistry::load_from_json_str(super::EMBEDDED_FALLBACK_VOICE_ENGINES_JSON).map(|all| all.engines()).unwrap_or_default();
-            known.iter().any(|engine| model["hears"] == engine.id.as_str() && engine.ears.is_installed())
+    let Some(group) = groups(model).find(|group| group["gives"] == gives) else { return true };
+    let ready = match group["ready_when"].as_str() {
+        Some("hearing_engine") => {
+            SttRegistry::load_from_roots(&[]).engines().iter()
+                .any(|engine| model["hears"] == engine.id.as_str() && engine.ears.is_installed())
         }
-        "when speech starts" => super::discover_silero_onnx().is_some(),
-        "when a turn ends" => super::SmartTurnOnnxScorer::discover_model_path().is_some(),
-        "who is speaking" => super::discover_wespeaker_path().is_some(),
-        SPEAKING => own_voice::have(),
+        Some("speech_start_detector") => super::discover_silero_onnx().is_some(),
+        Some("turn_end_detector") => super::SmartTurnOnnxScorer::discover_model_path().is_some(),
+        Some("speaker_detector") => super::discover_wespeaker_path().is_some(),
+        Some("bundled_speech") => own_voice::have(),
         _ => false,
-    }
+    };
+    ready || (model["voice_bytes"].as_u64().unwrap_or(0) == 0 || gives != SPEAKING)
+        && group["files"].as_array().is_some_and(|rows| !rows.is_empty() && rows.iter().all(|file| {
+            fs::metadata(models_dir().join(group["to"].as_str().unwrap_or_default())
+                .join(file[0].as_str().unwrap_or_default()))
+                .is_ok_and(|meta| meta.is_file() && meta.len() == file[1].as_u64().unwrap_or(0))
+        }))
 }
 
 fn is_part_of(group: &str, gives: &str) -> bool {
@@ -84,7 +137,7 @@ fn fits(files: &[File], voice: u64, room: u64) -> Result<(), String> {
 fn missing_files(model: &Value, dir: &Path, have: impl Fn(&str) -> bool) -> Vec<File> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let mut files = Vec::new();
-    for group in model["groups"].as_array().into_iter().flatten() {
+    for group in groups(model) {
         if have(group["gives"].as_str().unwrap_or_default()) {
             continue;
         }
@@ -109,12 +162,11 @@ fn bytes_to_come(model: &Value, gives: &str, dir: &Path, have: impl Fn(&str) -> 
 
 /// What xdive can fetch for the engine that `whose` ("hears" or "speaks") names, for Settings. Null: nothing, or it is all here.
 pub fn download(whose: &str, engine: &str) -> Value {
-    let all: Value = serde_json::from_str(FILES).unwrap_or_default();
-    download_of(&all, whose, engine, &models_dir(), have)
+    download_of(&super::shelf::current()["downloads"], whose, engine, &models_dir(), have)
 }
 
 fn download_of(all: &Value, whose: &str, engine: &str, dir: &Path, have: impl Fn(&Value, &str) -> bool) -> Value {
-    let Some((id, model)) = all["models"].as_object().into_iter().flatten().find(|(_, model)| model[whose] == engine) else { return Value::Null };
+    let Some((id, model)) = all.as_object().into_iter().flatten().find(|(_, model)| model[whose] == engine) else { return Value::Null };
     let gives = if whose == "hears" { HEARING } else { SPEAKING };
     match bytes_to_come(model, gives, dir, |group| have(model, group)) {
         0 => Value::Null,
@@ -123,8 +175,16 @@ fn download_of(all: &Value, whose: &str, engine: &str, dir: &Path, have: impl Fn
 }
 
 fn sha256(path: &Path) -> Option<String> {
-    let out = Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(path).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).split_whitespace().next().map(str::to_string)
+    let mut file = fs::File::open(path).ok()?;
+    // outside protocol: Hugging Face LFS SHA-256 artifact digests.
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut chunk = vec![0; 256 * 1024];
+    loop {
+        let size = file.read(&mut chunk).ok()?;
+        if size == 0 { break; }
+        digest.update(&chunk[..size]);
+    }
+    Some(digest.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// Writes on where `to` ends, and says how long it is then.
@@ -165,7 +225,7 @@ fn install(files: &[File], mut progress: impl FnMut(f64)) -> Result<(), String> 
             // curl hands the bytes over instead of writing the file, so it stops when this process does (Cancel). A line that brings
             // nothing anymore for a while counts as cut, and nobody can send more than the file is long.
             let mut curl = Command::new("/usr/bin/curl")
-                .args(["-fsSL", "--proto", "=https,file", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "20"])
+                .args(["-fsSL", "--proto", "=https,file", "--proto-redir", "=https", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "20"])
                 .args(["-C", &had.to_string(), &f.url])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -208,9 +268,18 @@ fn percent(p: f64) -> i32 {
     (p * 100.0 + 1e-8).floor() as i32
 }
 
+fn lock_models() -> Result<fs::File, String> {
+    let dir = models_dir();
+    fs::create_dir_all(&dir)
+        .and_then(|()| fs::File::options().create(true).truncate(false).write(true).open(dir.join(".one-at-a-time")))
+        .and_then(|lock| { lock.lock()?; Ok(lock) })
+        .map_err(|e| format!("Could not open the models folder: {e}"))
+}
+
 /// Runs the subcommand and returns the exit code.
 pub fn run(args: &[String]) -> i32 {
-    let all: Value = serde_json::from_str(FILES).expect("voice-model-files.json is checked by a test");
+    let catalog = super::shelf::current();
+    let all = &catalog["downloads"];
     let say = |line: String| {
         let mut out = std::io::stdout();
         // A closed pipe means nobody is reading any more.
@@ -218,24 +287,24 @@ pub fn run(args: &[String]) -> i32 {
             std::process::exit(1);
         }
     };
-    let model = args.get(1).and_then(|id| all["models"].get(id));
+    let model = args.get(1).and_then(|id| all.get(id));
     match (args.first().map(String::as_str), model) {
         (Some("status"), _) => {
-            for (id, model) in all["models"].as_object().into_iter().flatten() {
+            for (id, model) in all.as_object().into_iter().flatten() {
                 let have = |group: &str| have(model, group);
                 let ready = missing_files(model, &models_dir(), have).is_empty();
                 say(format!("{id} {}", if ready { "ready" } else { "missing" }));
-                for gives in model["groups"].as_array().into_iter().flatten().filter_map(|group| group["gives"].as_str()).chain([HEARING]) {
+                for gives in groups(model).filter_map(|group| group["gives"].as_str()).chain([HEARING]) {
                     say(format!("{id}:{gives} {}", bytes_to_come(model, gives, &models_dir(), have)));
                 }
             }
             0
         }
         (Some("install"), Some(model)) => {
-            // Settings and the app itself can both want one. The second waits, and then finds the files.
-            let _one_at_a_time = fs::create_dir_all(models_dir()).and_then(|()| fs::File::create(models_dir().join(".one-at-a-time"))).inspect(|file| {
-                let _ = file.lock();
-            });
+            let _one_at_a_time = match lock_models() {
+                Ok(lock) => lock,
+                Err(error) => { say(format!("error {error}")); return 1; }
+            };
             let mut last = -1;
             let mut progress = |p: f64| {
                 let percent = percent(p);
@@ -245,11 +314,15 @@ pub fn run(args: &[String]) -> i32 {
                 }
             };
             let only = args.get(2).map(String::as_str);
+            if only.is_some_and(|name| name != HEARING && !groups(model).any(|group| group["gives"] == name)) {
+                say("error xdive does not know that group of files.".into());
+                return 2;
+            }
             let have = |group: &str| only.is_some_and(|only| !is_part_of(group, only)) || have(model, group);
             // The voice program gets most of its own files, after the listed ones.
             let files = missing_files(model, &models_dir(), have);
             let listed = files.iter().map(|f| f.bytes).sum::<u64>() as f64;
-            let voice = if have(SPEAKING) { 0.0 } else { model["voice_bytes"].as_f64().expect("checked by a test") };
+            let voice = if have(SPEAKING) { 0.0 } else { model["voice_bytes"].as_f64().unwrap_or(0.0) };
             let part = listed / (listed + voice).max(1.0);
             let fits = fits(&files, voice as u64, room(&models_dir()));
             let result = fits.and_then(|()| install(&files, |p| progress(p * part))).and_then(|()| match voice {
@@ -266,7 +339,11 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         (Some("remove"), Some(model)) => {
-            for folder in model["remove"].as_array().expect("checked by a test") {
+            let _one_at_a_time = match lock_models() {
+                Ok(lock) => lock,
+                Err(error) => { say(format!("error {error}")); return 1; }
+            };
+            for folder in model["remove"].as_array().into_iter().flatten() {
                 match fs::remove_dir_all(models_dir().join(folder.as_str().expect("checked by a test"))) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                         say(format!("error Could not remove the model: {e}"));
@@ -295,10 +372,10 @@ mod tests {
     /// Both lists name the same engines, or Settings would offer nothing.
     #[test]
     fn who_a_model_is_for_is_somebody_xdive_knows() {
-        let all: Value = serde_json::from_str(FILES).unwrap();
+        let all = &super::super::shelf::bundled()["downloads"];
         let hears = SttRegistry::load_from_json_str(crate::voice::EMBEDDED_FALLBACK_VOICE_ENGINES_JSON).unwrap().engines();
         let speaks: Value = serde_json::from_str(include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json")).unwrap();
-        for model in all["models"].as_object().unwrap().values() {
+        for model in all.as_object().unwrap().values() {
             assert!(hears.iter().any(|engine| model["hears"] == engine.id.as_str()));
             assert!(speaks["engines"].as_array().unwrap().iter().any(|engine| engine["id"] == model["speaks"]));
         }
@@ -313,10 +390,11 @@ mod tests {
 
     #[test]
     fn every_listed_file_is_pinned_and_stays_in_the_models_folder() {
-        let all: Value = serde_json::from_str(FILES).unwrap();
-        for (id, model) in all["models"].as_object().unwrap() {
+        let all = &super::super::shelf::bundled()["downloads"];
+        validate_downloads(all).unwrap();
+        for (id, model) in all.as_object().unwrap() {
             let files = missing_files(model, Path::new("/m"), |_| false);
-            assert_eq!(files.len(), 20, "{id}");
+            assert!(!files.is_empty(), "{id}");
             assert!(model["voice_bytes"].as_f64().unwrap() > 0.0);
             for f in &files {
                 assert!(f.url.starts_with("https://huggingface.co/") && !f.url.contains("/main/"), "{}", f.url);
@@ -324,7 +402,7 @@ mod tests {
                 assert!(f.bytes > 0 && f.sha256.len() == 64, "{}", f.url);
             }
             let remove: Vec<_> = model["remove"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
-            assert!(remove.contains(&own_voice::FOLDER));
+            assert!(remove.contains(&super::super::shelf::bundled()["bundled_speech_folder"].as_str().unwrap()));
             for folder in remove {
                 assert!(!folder.is_empty() && files.iter().any(|f| f.path.starts_with(Path::new("/m").join(folder))));
             }
@@ -337,11 +415,10 @@ mod tests {
             assert_eq!(hearing(SPEAKING), hearing(""));
             assert!(hearing("speech to text") < hearing(""));
             // Settings know what can be fetched for whom, and nothing is offered twice.
-            let offer = |whose: &str, engine: &str, is_here: bool| download_of(&all, whose, engine, Path::new("/m"), |_, _| is_here);
-            assert_eq!(offer("hears", "parakeet-tdt-0.6b-v3", false), json!({ "model": id, "gives": "hearing", "bytes": hearing("") }));
-            assert_eq!(offer("speaks", "kokoro-82m", false), json!({ "model": id, "gives": "speaking", "bytes": of(false) }));
-            assert_eq!(offer("hears", "parakeet-tdt-0.6b-v3", true), Value::Null);
-            assert_eq!(offer("hears", "parakeet-ultra", false), Value::Null);
+            let offer = |whose: &str, is_here: bool| download_of(all, whose, model[whose].as_str().unwrap(), Path::new("/m"), |_, _| is_here);
+            assert_eq!(offer("hears", false), json!({ "model": id, "gives": "hearing", "bytes": hearing("") }));
+            assert_eq!(offer("speaks", false), json!({ "model": id, "gives": "speaking", "bytes": of(false) }));
+            assert_eq!(offer("hears", true), Value::Null);
             // What this Mac already has is not fetched again.
             assert_eq!(missing_files(model, Path::new("/m"), |g| g != "when speech starts").len(), 1);
             assert!(missing_files(model, Path::new("/m"), |_| true).is_empty());

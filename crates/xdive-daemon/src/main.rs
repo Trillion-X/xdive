@@ -333,6 +333,22 @@ fn main() {
         return;
     }
 
+    if raw_args.first().is_some_and(|arg| arg == "shelf") {
+        if raw_args.len() == 2 && raw_args[1] == "inspect" {
+            println!("{}", xdive_daemon::voice::VoiceRuntime::model_shelf());
+            return;
+        }
+        if raw_args.len() == 4 && raw_args[1] == "sync" {
+            match xdive_daemon::voice::VoiceRuntime::sync_model_shelf(&raw_args[2], &raw_args[3]) {
+                Ok(result) => println!("{result}"),
+                Err(error) => { eprintln!("{error}"); std::process::exit(1); }
+            }
+            return;
+        }
+        eprintln!("usage: xdive-daemon shelf inspect | sync HTTPS_URL ED25519_PUBLIC_KEY_BASE64");
+        std::process::exit(2);
+    }
+
     // Subcommand: `xdive-daemon speech-model status | install ID | remove ID`
     if raw_args.first().map(|s| s.as_str()) == Some("speech-model") {
         std::process::exit(xdive_daemon::voice::model_files::run(&raw_args[1..]));

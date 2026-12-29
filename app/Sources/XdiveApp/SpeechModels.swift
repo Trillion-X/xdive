@@ -3,6 +3,7 @@ import Network
 import Combine
 import XdiveClient
 import XdiveCore
+import XdiveRoomKit
 
 /// What xdive has downloaded to hear and speak with, and what is on its way. It runs the service's `speech-model` command, one
 /// call after the other, and follows what that prints.
@@ -68,24 +69,18 @@ final class SpeechModels: ObservableObject {
         return (row.hears, max(0, row.bytes - (toCome[model + ":hearing"] ?? toCome[model + ":speech to text"] ?? 0) - (toCome[model + ":speaking"] ?? 0)))
     }
 
+    private static let shelf = OnDeviceModelDescriptor.bundledShelf
+        .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+
     private static let files: [String: (hears: String, bytes: Int64, speaks: String?)] = {
-        let list = XdiveDataRegistry.discoverJSON(relativePath: "tools/talk-to-my-ais-by-voice/read-data/voice-model-files.json")
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-        return (list?["models"] as? [String: [String: Any]] ?? [:]).compactMapValues { model in
+        return (shelf?["downloads"] as? [String: [String: Any]] ?? [:]).compactMapValues { model in
             let files = (model["groups"] as? [[String: Any]] ?? []).flatMap { $0["files"] as? [[Any]] ?? [] }
             let bytes = files.compactMap { ($0.dropFirst().first as? NSNumber)?.int64Value }.reduce(0, +)
             return (model["hears"] as? String).map { ($0, bytes + ((model["voice_bytes"] as? NSNumber)?.int64Value ?? 0), model["speaks"] as? String) }
         }
     }()
 
-    /// The same entry as the service uses for the first voice on this Mac.
-    private static let defaultModel: String? = {
-        let list = XdiveDataRegistry.discoverJSON(relativePath: "tools/talk-to-my-ais-by-voice/read-data/tts-engines.json")
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-        let policy = list?["default_selection_policy"] as? [String: Any]
-        guard let id = (policy?["desktop_macos_arm64"] ?? policy?["fallback_engine_id"]) as? String else { return nil }
-        return files.first { $0.value.speaks == id }?.key
-    }()
+    private static let defaultModel = (shelf?["first_run_downloads"] as? [String])?.first
 
     func refresh() async {
         _ = await run(["status"]) { [weak self] line in

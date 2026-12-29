@@ -8,13 +8,6 @@
     "section_description": "Choose which local or custom OpenAI-compatible speech synthesis engine speaks replies. Separate from speech recognition (STT) and LLM routing.",
     "allow_custom_engine_registration": true
   },
-  "default_selection_policy": {
-    "desktop_macos_arm64": "kokoro-82m",
-    "desktop_linux_windows": "kokoro-82m",
-    "mobile_ios": "kokoro-82m",
-    "fallback_engine_id": "kokoro-82m",
-    "never_auto_select_paid": true
-  },
   "own_server": {
     "protocol": "openai_audio_speech",
     "model": "tts-1",

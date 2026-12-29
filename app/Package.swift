@@ -119,7 +119,7 @@ let package = Package(
             dependencies: phoneLibraries,
             path: "Sources/XdiveRoomKit",
             // The three cursors with a face, on one sheet.
-            resources: [.copy("Resources/faces"), .copy("Resources/xdive-mark.png")],
+            resources: [.copy("Resources/faces"), .copy("Resources/xdive-mark.png"), .copy("Resources/shelf.json")],
             swiftSettings: v5
         ),
         .executableTarget(

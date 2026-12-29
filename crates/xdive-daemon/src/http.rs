@@ -1636,6 +1636,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
+        ("GET", "/api/shelf") => (200, crate::voice::VoiceRuntime::model_shelf()),
         ("GET", "/v1/voice-stack") | ("GET", "/api/voice-stack") => {
             (200, state.voice_runtime().voice_stack_status())
         }

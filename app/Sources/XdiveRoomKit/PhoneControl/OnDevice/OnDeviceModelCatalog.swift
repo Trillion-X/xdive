@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 
 /// Open-DATA descriptor for an on-device multimodal GGUF + vision projector (`mmproj`) model
@@ -12,6 +13,10 @@ public struct OnDeviceModelDescriptor: Codable, Sendable, Equatable, Identifiabl
     public var modelURL: String
     public var mmprojFileName: String
     public var mmprojURL: String
+    public var modelBytes: Int64?
+    public var modelSHA256: String?
+    public var mmprojBytes: Int64?
+    public var mmprojSHA256: String?
 
     public init(
         id: String,
@@ -33,44 +38,28 @@ public struct OnDeviceModelDescriptor: Codable, Sendable, Equatable, Identifiabl
         self.mmprojURL = mmprojURL
     }
 
-    /// The models a person can choose from: open files on Hugging Face, for any llama.cpp.
-    /// What each says of itself was measured by the maker of the first two, on one and the same test (AndroidWorld, seed 30):
-    /// https://github.com/experimentalmachines/lfm3-mobile-agent/blob/main/docs/results.md. Read there on Dec 25, 2026.
-    public static let starterCatalog: [OnDeviceModelDescriptor] = [
-        OnDeviceModelDescriptor(
-            id: "lfm3-vl-2b-mobile",
-            displayName: "LFM3-VL 2B",
-            subtitle: "The quick one. It did 18 of 116 tasks in a test on Android.",
-            approxSizeLabel: "1.30 GB",
-            modelFileName: "LFM3-VL-2B-MobileAgent-Q4_K_M.gguf",
-            modelURL: "https://huggingface.co/experimentalmachines/LFM3-VL-2B-MobileAgent-GGUF/resolve/main/LFM3-VL-2B-MobileAgent-Q4_K_M.gguf",
-            mmprojFileName: "mmproj-LFM3-VL-2B-Q8_0.gguf",
-            mmprojURL: "https://huggingface.co/experimentalmachines/LFM3-VL-2B-MobileAgent-GGUF/resolve/main/mmproj-LFM3-VL-2B-Q8_0.gguf"
-        ),
-        OnDeviceModelDescriptor(
-            id: "lfm25-vl-450m-mobile",
-            displayName: "LFM2.5-VL 450M",
-            subtitle: "The smallest, to try it out. It did 2 of the 116.",
-            approxSizeLabel: "332 MB",
-            modelFileName: "LFM2.5-VL-450M-MobileAgent-Dev-AndroidControlOnly-Q4_K_M.gguf",
-            modelURL: "https://huggingface.co/experimentalmachines/LFM2.5-VL-450M-MobileAgent-Dev-AndroidControlOnly-GGUF/resolve/main/LFM2.5-VL-450M-MobileAgent-Dev-AndroidControlOnly-Q4_K_M.gguf",
-            mmprojFileName: "mmproj-LFM2.5-VL-450m-Q8_0.gguf",
-            mmprojURL: "https://huggingface.co/experimentalmachines/LFM2.5-VL-450M-MobileAgent-Dev-AndroidControlOnly-GGUF/resolve/main/mmproj-LFM2.5-VL-450m-Q8_0.gguf"
-        ),
-        OnDeviceModelDescriptor(
-            id: "mai-ui-2b",
-            displayName: "MAI-UI 2B",
-            subtitle: "The most able. It did 32 of the 116, and takes three times as long.",
-            // At 4 bits its answers fall apart, so it's the 8-bit file.
-            approxSizeLabel: "2.28 GB",
-            modelFileName: "MAI-UI-2B.Q8_0.gguf",
-            modelURL: "https://huggingface.co/mradermacher/MAI-UI-2B-GGUF/resolve/main/MAI-UI-2B.Q8_0.gguf",
-            mmprojFileName: "MAI-UI-2B.mmproj-Q8_0.gguf",
-            mmprojURL: "https://huggingface.co/mradermacher/MAI-UI-2B-GGUF/resolve/main/MAI-UI-2B.mmproj-Q8_0.gguf"
-        ),
-    ]
+    public static let bundledShelf = Bundle.module.url(forResource: "shelf", withExtension: "json")
+        .flatMap { try? Data(contentsOf: $0) }
 
-    public static let defaultModel = starterCatalog[0]
+    public static func loadShelf(_ data: Data) throws -> [Self] {
+        struct Catalog: Decodable {
+            let on_device_vision: [OnDeviceModelDescriptor]
+        }
+        return try JSONDecoder().decode(Catalog.self, from: data).on_device_vision.filter { model in
+            let names = [model.id, model.modelFileName, model.mmprojFileName]
+            let urls = [model.modelURL, model.mmprojURL]
+            return names.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") && !$0.contains("\\") }
+                && urls.allSatisfy { URL(string: $0)?.scheme == "https" }
+                && [model.modelBytes, model.mmprojBytes].allSatisfy { ($0 ?? 0) > 0 }
+                && [model.modelSHA256, model.mmprojSHA256].allSatisfy {
+                    $0?.utf8.count == 64 && $0?.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } == true
+                }
+        }
+    }
+
+    public static let starterCatalog = bundledShelf.flatMap { try? loadShelf($0) } ?? []
+    public static let defaultModel = starterCatalog.first
+
 }
 
 /// Manages downloading, verifying, selecting, and removing on-device GGUF vision models.
@@ -108,13 +97,13 @@ public final class OnDeviceModelStore: ObservableObject {
         if let saved, catalog.contains(where: { $0.id == saved }) {
             self.selectedModelID = saved
         } else {
-            self.selectedModelID = catalog.first?.id ?? OnDeviceModelDescriptor.defaultModel.id
+            self.selectedModelID = catalog.first?.id ?? ""
         }
         refreshInstalledState()
     }
 
-    public var selectedModel: OnDeviceModelDescriptor {
-        catalog.first(where: { $0.id == selectedModelID }) ?? OnDeviceModelDescriptor.defaultModel
+    public var selectedModel: OnDeviceModelDescriptor? {
+        catalog.first(where: { $0.id == selectedModelID })
     }
 
     public var isSelectedModelDownloaded: Bool {
@@ -145,7 +134,7 @@ public final class OnDeviceModelStore: ObservableObject {
         let fm = FileManager.default
         for item in catalog {
             let files = paths(for: item)
-            if isNonEmptyFile(files.model, fm: fm) && isNonEmptyFile(files.mmproj, fm: fm) {
+            if hasFile(files.model, bytes: item.modelBytes, fm: fm) && hasFile(files.mmproj, bytes: item.mmprojBytes, fm: fm) {
                 found.insert(item.id)
             }
         }
@@ -153,6 +142,7 @@ public final class OnDeviceModelStore: ObservableObject {
     }
 
     public func download(_ descriptor: OnDeviceModelDescriptor) {
+        guard catalog.contains(descriptor) else { return }
         cancelDownload()
         selectModel(descriptor.id)
         downloadingModelID = descriptor.id
@@ -168,12 +158,12 @@ public final class OnDeviceModelStore: ObservableObject {
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 // Download smaller vision projector first (0% -> 18%), then main GGUF (18% -> 100%).
-                if !self.isNonEmptyFile(files.mmproj, fm: FileManager.default) {
+                if !self.hasFile(files.mmproj, bytes: descriptor.mmprojBytes, fm: FileManager.default) {
                     self.downloadStatusText = "Downloading vision encoder (\(descriptor.displayName))…"
                     guard let mmURL = URL(string: descriptor.mmprojURL) else {
                         throw URLError(.badURL)
                     }
-                    try await Self.downloadFile(from: mmURL, to: files.mmproj) { frac in
+                    try await Self.downloadFile(from: mmURL, to: files.mmproj, bytes: descriptor.mmprojBytes, sha256: descriptor.mmprojSHA256) { frac in
                         Task { @MainActor [weak self] in
                             self?.downloadProgress = frac * 0.18
                         }
@@ -181,12 +171,12 @@ public final class OnDeviceModelStore: ObservableObject {
                 }
                 try Task.checkCancellation()
 
-                if !self.isNonEmptyFile(files.model, fm: FileManager.default) {
+                if !self.hasFile(files.model, bytes: descriptor.modelBytes, fm: FileManager.default) {
                     self.downloadStatusText = "Downloading model weights (\(descriptor.approxSizeLabel))…"
                     guard let modelURL = URL(string: descriptor.modelURL) else {
                         throw URLError(.badURL)
                     }
-                    try await Self.downloadFile(from: modelURL, to: files.model) { frac in
+                    try await Self.downloadFile(from: modelURL, to: files.model, bytes: descriptor.modelBytes, sha256: descriptor.modelSHA256) { frac in
                         Task { @MainActor [weak self] in
                             self?.downloadProgress = 0.18 + frac * 0.82
                         }
@@ -222,6 +212,7 @@ public final class OnDeviceModelStore: ObservableObject {
     }
 
     public func deleteModel(_ descriptor: OnDeviceModelDescriptor) {
+        guard catalog.contains(descriptor) else { return }
         if downloadingModelID == descriptor.id {
             cancelDownload()
         }
@@ -231,27 +222,33 @@ public final class OnDeviceModelStore: ObservableObject {
         downloadStatusText = "Removed \(descriptor.displayName)."
     }
 
-    private func isNonEmptyFile(_ url: URL, fm: FileManager) -> Bool {
+    private func hasFile(_ url: URL, bytes: Int64?, fm: FileManager) -> Bool {
         guard let attrs = try? fm.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? NSNumber else {
             return false
         }
-        return size.int64Value > 1024 * 1024
+        return bytes.map { $0 == size.int64Value } ?? (size.int64Value > 1024 * 1024)
     }
 
     private static func downloadFile(
         from remoteURL: URL,
         to destinationURL: URL,
+        bytes: Int64?,
+        sha256: String?,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
         final class Delegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
             let destinationURL: URL
+            let bytes: Int64?
+            let sha256: String?
             let onProgress: @Sendable (Double) -> Void
             var continuation: CheckedContinuation<Void, Error>?
             var finished = false
 
-            init(destinationURL: URL, onProgress: @escaping @Sendable (Double) -> Void) {
+            init(destinationURL: URL, bytes: Int64?, sha256: String?, onProgress: @escaping @Sendable (Double) -> Void) {
                 self.destinationURL = destinationURL
+                self.bytes = bytes
+                self.sha256 = sha256
                 self.onProgress = onProgress
             }
 
@@ -280,12 +277,30 @@ public final class OnDeviceModelStore: ObservableObject {
                             userInfo: [NSLocalizedDescriptionKey: "Server returned HTTP \(http.statusCode)"]
                         )
                     }
+                    if let bytes, let sha256 {
+                        let file = try FileHandle(forReadingFrom: location)
+                        defer { try? file.close() }
+                        // outside protocol: Hugging Face LFS SHA-256 artifact digests.
+                        var sum = SHA256()
+                        var count: Int64 = 0
+                        while let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+                            count += Int64(chunk.count)
+                            guard count <= bytes else { throw URLError(.cannotDecodeContentData) }
+                            sum.update(data: chunk)
+                        }
+                        guard count == bytes, sum.finalize().map({ String(format: "%02x", $0) }).joined() == sha256 else {
+                            throw URLError(.cannotDecodeContentData)
+                        }
+                    }
                     let fm = FileManager.default
                     let tempTarget = destinationURL.appendingPathExtension("part")
                     try? fm.removeItem(at: tempTarget)
                     try fm.moveItem(at: location, to: tempTarget)
-                    try? fm.removeItem(at: destinationURL)
-                    try fm.moveItem(at: tempTarget, to: destinationURL)
+                    if fm.fileExists(atPath: destinationURL.path) {
+                        _ = try fm.replaceItemAt(destinationURL, withItemAt: tempTarget)
+                    } else {
+                        try fm.moveItem(at: tempTarget, to: destinationURL)
+                    }
                     finish(with: .success(()))
                 } catch {
                     finish(with: .failure(error))
@@ -306,7 +321,7 @@ public final class OnDeviceModelStore: ObservableObject {
             }
         }
 
-        let delegate = Delegate(destinationURL: destinationURL, onProgress: onProgress)
+        let delegate = Delegate(destinationURL: destinationURL, bytes: bytes, sha256: sha256, onProgress: onProgress)
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.timeoutIntervalForResource = 3600

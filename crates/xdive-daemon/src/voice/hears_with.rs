@@ -31,6 +31,7 @@ pub struct Engine {
     languages: Vec<String>,
     /// Whose server it is when it isn't on this Mac. It gets everything the person says.
     company: Option<String>,
+    automatic: bool,
     ears: Ears,
 }
 
@@ -123,6 +124,7 @@ impl Engine {
             name: text(row, "label").unwrap_or_else(|| id.clone()),
             languages: serde_json::from_value(row["languages"].clone()).unwrap_or_default(),
             company: your_server_elsewhere(&address),
+            automatic: false,
             ears: Ears::Server(Server { model: text(row, "model").or(text(usual, "model")), address }),
             id,
         })
@@ -182,10 +184,23 @@ impl Engine {
 /// which never stand in for one of those.
 pub fn everybody(registry: &SttRegistry, own: &Value) -> Vec<Engine> {
     let here = registry.engines().into_iter();
-    let mut all: Vec<Engine> = here.map(|it| Engine { id: it.id, name: it.name, languages: it.languages, company: None, ears: Ears::OnThisMac(it.ears) }).collect();
+    let mut all: Vec<Engine> = here.map(|it| Engine { id: it.id, name: it.name, languages: it.languages, company: None, automatic: true, ears: Ears::OnThisMac(it.ears) }).collect();
+    // A server already running on loopback can take a job from the shelf. A
+    // misidentified or stopped server must leave the native fallback in place.
     let usual = registry.own_server();
     for row in own["stt_engines"].as_array().into_iter().flatten().filter(|row| row["enabled"] != false) {
         all.extend(Engine::own(row, &usual).filter(|one| all.iter().all(|other| other.id != one.id)));
+    }
+    if registry.uses_shelf() {
+        for row in super::shelf::servers("hear") {
+            if let Some(mut engine) = Engine::own(&row, &usual) {
+                if all.iter().all(|other| other.id != engine.id) && super::shelf::serves(&row) {
+                    engine.automatic = true;
+                    all.push(engine);
+                }
+            }
+        }
+        all.sort_by_key(|engine| super::shelf::rank("hear", engine.id()));
     }
     all
 }
@@ -329,7 +344,7 @@ impl Listener {
         Self {
             is_picked: pick.is_some(),
             gone: (pick.is_some() && picked.is_empty()).then(|| "The one you picked isn't there any more".to_string()),
-            engines: picked.into_iter().chain(others.into_iter().filter(|engine| !engine.is_own())).collect(),
+            engines: picked.into_iter().chain(others.into_iter().filter(|engine| engine.automatic)).collect(),
             now,
             words,
         }

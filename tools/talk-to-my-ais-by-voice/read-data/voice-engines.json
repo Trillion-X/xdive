@@ -14,13 +14,6 @@
     "stt_section_description": "Choose your commercial-clean local STT engine per role (live streaming, clean dictation, or word-timed captions).",
     "allow_custom_engine_registration": true
   },
-  "default_selection_policy": {
-    "desktop_macos_arm64": "cascaded_local_splash_kokoro",
-    "desktop_linux_windows": "cascaded_local_neuralsplice",
-    "mobile_ios": "xdive_duplex_2b_iphone",
-    "fallback_engine_id": "cascaded_local_splash_kokoro",
-    "never_auto_select_paid": true
-  },
   "stt_license_policy": {
     "tier1_commercial_clean_spdx": [
       "Apache-2.0",
@@ -55,6 +48,7 @@
     ]
   },
   "stt_selection_policy": {
+    "use_model_shelf": true,
     "rest_after_s": 600,
     "stays_from_gb": 64,
     "role_defaults": {
@@ -247,7 +241,7 @@
     {
       "id": "cascaded_local_splash_kokoro",
       "display_name": "xdive",
-      "details": "Local voice (Parakeet + Local NPU + Kokoro)",
+      "details": "Local voice using the current hearing, thinking and speaking engines",
       "provider": "local",
       "harness_kind": "stream",
       "family": "cascaded_duplex",
@@ -271,7 +265,7 @@
       "platforms": [
         "macos_arm64"
       ],
-      "min_ram_gb": 32,
+      "min_ram_gb": 8,
       "license": "Apache-2.0 / MIT",
       "commercial_safe": true,
       "status": "installed_ready",

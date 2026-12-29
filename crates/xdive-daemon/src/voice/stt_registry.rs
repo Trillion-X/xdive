@@ -864,6 +864,7 @@ pub struct LocalEngine {
 }
 
 struct RegistryState {
+    uses_shelf: bool,
     schema_version: u32,
     license_policy: SttLicensePolicy,
     /// In the order in which they are asked when nobody is picked.
@@ -880,6 +881,7 @@ struct RegistryState {
 
 /// The engines of `voice-engines.json`, read again when that file changes, and the person's own words.
 pub struct SttRegistry {
+    probe_shelf: AtomicBool,
     inner: RwLock<RegistryState>,
     lexicon: Arc<PersonalLexicon>,
     /// When somebody needed it last. None while it rests.
@@ -1308,6 +1310,14 @@ fn build_vocabulary_hints(terms: &[String], replacements: &BTreeMap<String, Stri
 }
 
 impl SttRegistry {
+    pub(super) fn uses_shelf(&self) -> bool {
+        self.probe_shelf.load(Ordering::Relaxed) && self.inner.read().is_ok_and(|state| state.uses_shelf)
+    }
+
+    pub(super) fn set_shelf_discovery(&self, enabled: bool) {
+        self.probe_shelf.store(enabled, Ordering::Relaxed);
+    }
+
     pub fn load_from_roots(roots: &[PathBuf]) -> Self {
         if let Some(path) = super::find_voice_engines_json(roots) {
             if let Ok(reg) = Self::load_from_path(&path) {
@@ -1335,6 +1345,7 @@ impl SttRegistry {
             serde_json::from_str(json_str).map_err(|e| format!("parse voice-engines.json: {e}"))?;
         let state = build_registry_state(&val, None, None);
         Ok(Self {
+            probe_shelf: AtomicBool::new(true),
             inner: RwLock::new(state),
             lexicon: Arc::new(PersonalLexicon::new(PersonalLexicon::default_path())),
             needed: Mutex::new(None),
@@ -1443,6 +1454,7 @@ impl SttRegistry {
     /// Somebody else hears in the place of this one, so no test needs a model.
     #[cfg(test)]
     pub(crate) fn stand_in(&self, id: &str, ears: Arc<dyn SttAdapter>) {
+        self.set_shelf_discovery(false);
         self.inner.write().unwrap().engines.iter_mut().find(|engine| engine.id == id).unwrap().ears = ears;
         self.set_ready(true);
     }
@@ -1553,6 +1565,7 @@ fn build_registry_state(
     };
 
     RegistryState {
+        uses_shelf: val["stt_selection_policy"]["use_model_shelf"] == true,
         schema_version,
         license_policy,
         engines,
@@ -1561,15 +1574,9 @@ fn build_registry_state(
         earlybird_sidecar,
         source_path,
         source_mtime,
-        rest_after: (memory_gb() < val["stt_selection_policy"]["stays_from_gb"].as_f64().unwrap_or(f64::MAX))
+        rest_after: (super::shelf::physical_ram_gib() < val["stt_selection_policy"]["stays_from_gb"].as_f64().unwrap_or(f64::MAX))
             .then(|| Duration::from_secs_f64(val["stt_selection_policy"]["rest_after_s"].as_f64().unwrap_or(600.0))),
     }
-}
-
-/// How much memory this computer has.
-fn memory_gb() -> f64 {
-    let [pages, size] = [libc::_SC_PHYS_PAGES, libc::_SC_PAGESIZE].map(|what| unsafe { libc::sysconf(what) }.max(0) as f64);
-    pages * size / f64::from(1 << 30)
 }
 
 /// What runs this engine here: its first variant with a backend that xdive has. None: nothing does.

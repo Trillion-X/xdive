@@ -1253,6 +1253,15 @@ impl IdentityStore {
         })
     }
 
+    /// A prior voice choice belongs to its engine. Keep that engine as the
+    /// automatic default until the person picks a different one.
+    pub(crate) fn has_chosen_voice(&self, engine: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let stmt = conn.prepare("SELECT 1 FROM peer_voices WHERE by_person = 1 AND engine IN (?1, '') LIMIT 1")?;
+        stmt.bind_text(1, engine)?;
+        stmt.step()
+    }
+
     /// The voices it has with an engine. The first one that is offered counts: of the person's the newest, else of its own the one under
     /// its own key, and of those the oldest. Of two choices from before nobody knows which is newer, so its own key decides there too.
     fn voices_it_has(conn: &SqliteConn, key: &str, engine: &str) -> Result<Vec<Has>, String> {

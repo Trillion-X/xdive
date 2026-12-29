@@ -1479,6 +1479,20 @@
       }
     },
     {
+      "id": "shelf__inspect",
+      "service_action": "shelf_inspect",
+      "mcp_exposed": true,
+      "description": "Shows this device’s local model recommendations and which of the catalog’s speech servers are answering here.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
       "id": "voice__list_stack",
       "service_action": "voice_list_stack",
       "mcp_exposed": true,

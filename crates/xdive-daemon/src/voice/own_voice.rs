@@ -17,8 +17,7 @@ use serde_json::Value;
 /// Where the voice is that says a line when the picked one can't: this one.
 fn address() -> String {
     let all: Value = serde_json::from_str(super::EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_default();
-    let ours = all["engines"].as_array().into_iter().flatten().find(|row| row["id"] == all["default_selection_policy"]["fallback_engine_id"]);
-    ours.and_then(|row| row["default_base_url"].as_str()).unwrap_or_default().to_string()
+    super::speaks_with::fallback_engine(&all)["default_base_url"].as_str().unwrap_or_default().to_string()
 }
 
 fn port(address: &str) -> Option<&str> {
@@ -27,7 +26,9 @@ fn port(address: &str) -> Option<&str> {
 }
 
 /// Where the voice lives in the models folder.
-pub const FOLDER: &str = "kokoro-voice";
+fn folder() -> &'static str {
+    super::shelf::bundled()["bundled_speech_folder"].as_str().expect("bundled speech has a models subfolder")
+}
 
 fn program() -> Option<PathBuf> {
     let given = std::env::var_os("XDIVE_VOICE_PROGRAM").map(PathBuf::from);
@@ -36,7 +37,7 @@ fn program() -> Option<PathBuf> {
 
 /// Written when the whole voice is here, so a stopped download never looks installed.
 fn mark(models: &Path) -> PathBuf {
-    models.join(FOLDER).join("ready")
+    models.join(folder()).join("ready")
 }
 
 /// macOS 15 brought what the voice needs.
@@ -53,7 +54,7 @@ pub fn have() -> bool {
 
 fn command(program: &Path, action: &str, models: &Path) -> Command {
     let mut c = Command::new(program);
-    c.arg(action).arg("--models").arg(models.join(FOLDER)).env_clear();
+    c.arg(action).arg("--models").arg(models.join(folder())).env_clear();
     for name in ["HOME", "TMPDIR", "XDIVE_VOICE_PLAYBACK"] {
         if let Some(value) = std::env::var_os(name) {
             c.env(name, value);
@@ -157,7 +158,7 @@ mod tests {
     fn stand_in(name: &str, script: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("xdive-own-voice-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(FOLDER)).unwrap();
+        std::fs::create_dir_all(dir.join(folder())).unwrap();
         let program = dir.join("xdive-voice");
         std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();

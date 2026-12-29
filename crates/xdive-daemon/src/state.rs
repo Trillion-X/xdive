@@ -1973,7 +1973,7 @@ pub struct SpawnedPeer {
     pub workdir: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
-    /// Ears + Mouth voice transport id (e.g. "cascaded_local_splash_kokoro", "amphion_live", "openai_realtime_gpt_live").
+    /// Ears + Mouth voice transport ID from the voice registry.
     #[serde(default)]
     pub voice_transport_id: Option<String>,
     /// Brain + Memory + Tools harness id from `agent-harnesses.json` (e.g. "t3-code", "claude-code", "codex", "antigravity", "local-session-harness").
@@ -2433,7 +2433,9 @@ impl DaemonState {
             }
         }
         let counted_on = |how: &str| identities.load_counted_on(how).into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect();
-        let voice_runtime = Arc::new(voice_runtime);
+        let keep_bundled_voice = crate::voice::VoiceRuntime::bundled_speech_id()
+            .is_some_and(|id| identities.has_chosen_voice(id).unwrap_or(true));
+        let voice_runtime = Arc::new(voice_runtime.with_shelf_policy(config.enable_native_engines, keep_bundled_voice));
         let live_halves = Arc::<crate::live_half::LiveHalves>::default();
         let cut_off = Arc::<crate::cut_off::CutOff>::default();
         let (halves, cut) = (Arc::clone(&live_halves), Arc::clone(&cut_off));
@@ -2699,8 +2701,9 @@ impl DaemonState {
         let mut req = Map::new();
         req.insert("name".into(), json!("xdive"));
         req.insert("harness_kind".into(), json!("stream"));
-        req.insert("adapter_id".into(), json!("cascaded_local_splash_kokoro"));
-        req.insert("voice_transport_id".into(), json!("cascaded_local_splash_kokoro"));
+        let engine = self.voice_runtime().local_call_engine()?;
+        req.insert("adapter_id".into(), json!(engine));
+        req.insert("voice_transport_id".into(), json!(engine));
         req.insert("backing_harness_id".into(), json!("local-session-harness"));
         req.insert("capabilities".into(), json!(["realtime_stream", "duplex_audio"]));
         let spawned = self.spawn_peer(&req).ok()?;

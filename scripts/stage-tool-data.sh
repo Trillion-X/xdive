@@ -25,7 +25,6 @@ for item in \
   talk-to-my-ais-by-voice/read-data/turn-routing.json \
   talk-to-my-ais-by-voice/read-data/voice-engines.json \
   talk-to-my-ais-by-voice/read-data/tts-engines.json \
-  talk-to-my-ais-by-voice/read-data/voice-model-files.json \
   talk-to-my-ais-by-voice/read-data/transport-adapters.json \
   talk-to-my-ais-by-voice/read-data/models/potion32m_pure_turn.{onnx,meta.json} \
   route-model-calls/read-data/action-execution-ladder.json \

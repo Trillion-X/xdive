@@ -113,10 +113,10 @@ public final class PhoneControlSession: ObservableObject {
     public var activeModelSummary: String {
         switch brainMode {
         case .onDeviceLocal:
-            let selected = localModelStore.selectedModel
-            return localModelStore.isSelectedModelDownloaded
-                ? "\(selected.displayName) (On-Device)"
-                : "Download On-Device Model"
+            if let selected = localModelStore.selectedModel, localModelStore.isSelectedModelDownloaded {
+                return "\(selected.displayName) (On-Device)"
+            }
+            return "Download On-Device Model"
         case .remoteEndpoint:
             return modelProfile.displayName
         }
@@ -743,8 +743,7 @@ public final class PhoneControlSession: ObservableObject {
     private func makeActionModel() -> any ActionModel {
         localModelStore.refreshInstalledState()
         if brainMode == .onDeviceLocal {
-            let selected = localModelStore.selectedModel
-            if localModelStore.isSelectedModelDownloaded {
+            if let selected = localModelStore.selectedModel, localModelStore.isSelectedModelDownloaded {
                 let files = localModelStore.paths(for: selected)
                 return OnDeviceVisionActionModel(
                     name: selected.displayName,

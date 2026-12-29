@@ -1113,12 +1113,8 @@ pub fn summarize_profile(
 
 fn canonical_tts_registry_for_profiles() -> (String, Value) {
     let manifest: Value = serde_json::from_str(crate::voice::EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_else(|_| json!({}));
-    let default_id = manifest
-        .get("default_selection_policy")
-        .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("kokoro-82m")
-        .to_string();
+    let default_id = crate::voice::speaks_with::fallback_engine(&manifest)["id"]
+        .as_str().unwrap_or_default().to_string();
     let mut map = Map::new();
     if let Some(arr) = manifest.get("engines").and_then(|v| v.as_array()) {
         for eng in arr {

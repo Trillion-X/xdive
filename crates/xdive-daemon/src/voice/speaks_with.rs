@@ -119,14 +119,48 @@ fn row_of<'a>(all: &'a Value, id: &str) -> Option<&'a Value> {
     rows(all).find(|row| row["id"] == id)
 }
 
-/// Who speaks when nobody is picked.
-fn usual(all: &Value) -> Option<String> {
-    let policy = &all["default_selection_policy"];
-    text(policy, "desktop_macos_arm64").or(text(policy, "fallback_engine_id"))
+pub(crate) fn fallback_engine(all: &Value) -> &Value {
+    let id = if all["default_selection_policy"].is_object() {
+        super::shelf::legacy_fallback(all)
+    } else {
+        super::VoiceRuntime::bundled_speech_id()
+    };
+    id.and_then(|id| row_of(all, id)).unwrap_or(&Value::Null)
 }
 
 pub(super) fn default_engine(all: &Value) -> &Value {
-    usual(all).and_then(|id| row_of(all, &id)).unwrap_or(&Value::Null)
+    if let Some(id) = super::shelf::legacy_default(all) {
+        return row_of(all, id).unwrap_or_else(|| fallback_engine(all));
+    }
+    if all["keep_bundled_voice"] == true {
+        return fallback_engine(all);
+    }
+    super::shelf::picks("speak").filter_map(|id| row_of(all, &id)).find(|row| {
+        super::shelf::servers("speak").any(|model| &model == *row)
+            && super::shelf::serves(row)
+    }).unwrap_or_else(|| fallback_engine(all))
+}
+
+fn usual(all: &Value, settings: &Value) -> Option<String> {
+    let named_voice = text(settings, "tts_voice").is_some() || text(settings, "tts_tone").is_some();
+    let row = if named_voice && !all["default_selection_policy"].is_object() {
+        fallback_engine(all)
+    } else {
+        default_engine(all)
+    };
+    text(row, "id")
+}
+
+fn with_shelf(mut all: Value) -> Value {
+    if all["default_selection_policy"].is_object() || all["discover_shelf_servers"] == false { return all; }
+    if let Some(engines) = all["engines"].as_array_mut() {
+        for row in super::shelf::servers("speak") {
+            if !engines.iter().any(|engine| engine["id"] == row["id"]) {
+                engines.push(row);
+            }
+        }
+    }
+    all
 }
 
 pub(super) struct Target {
@@ -141,9 +175,9 @@ pub(super) struct Target {
 pub(super) fn target_of(all: &Value, settings: &Value) -> (Option<Target>, bool) {
     let find = |id: Option<String>| Engine::of(row_of(all, &id?)?, settings);
     let pick = text(settings, "tts_engine_id");
-    let picked = find(pick.clone().or_else(|| usual(all)));
+    let picked = find(pick.clone().or_else(|| usual(all, settings)));
     let resolved_pick = pick.is_none() || picked.is_some();
-    let other = find(text(&all["default_selection_policy"], "fallback_engine_id"));
+    let other = Engine::of(fallback_engine(all), &Value::Null);
     let active = picked.or(other).map(|e| Target {
         id: e.id,
         server: e.server,
@@ -184,7 +218,7 @@ pub fn with_own(mut all: Value, own: &Value) -> Value {
             }
         }
     }
-    all
+    with_shelf(all)
 }
 
 /// The row of a person's own server, with what most servers of that kind take for what it doesn't say.
@@ -517,9 +551,9 @@ impl Speaker {
         let find = |id: Option<String>, settings: &Value| Engine::of(row_of(all, &id?)?, settings);
         let id = text(settings, "tts_engine_id");
         let is_picked = id.is_some();
-        let picked = find(id.or(usual(all)), settings);
+        let picked = find(id.or_else(|| usual(all, settings)), settings);
         let gone = (is_picked && picked.is_none()).then(|| "The voice you picked isn't there any more".to_string());
-        let other = find(text(&all["default_selection_policy"], "fallback_engine_id"), &Value::Null);
+        let other = Engine::of(fallback_engine(all), &Value::Null);
         let other = other.filter(|other| picked.as_ref().is_none_or(|picked| picked.id != other.id));
         Self {
             engines: picked.into_iter().chain(other).collect(),
@@ -1019,7 +1053,7 @@ impl Drop for Speaking<'_> {
 }
 
 pub(super) fn active_of(all: &Value, offers: &[Value], settings: &Value) -> Map<String, Value> {
-    let id = text(settings, "tts_engine_id").or(usual(all));
+    let id = text(settings, "tts_engine_id").or(usual(all, settings));
     let now = offers.iter().find(|offer| offer["id"].as_str() == id.as_deref()).cloned().unwrap_or_default();
     // One that was picked with another engine isn't what is heard now.
     let has: Vec<Value> = now["voice_names"].as_object().into_iter().flatten().map(|(id, _)| json!({ "id": id })).collect();
@@ -1114,8 +1148,8 @@ pub(super) fn offered_from_known(all: &Value, previous: &[Value]) -> Vec<Value> 
 pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value) -> Result<(), String> {
     let asked = |key: &str| pick.get(key).and_then(Value::as_str).map(String::from);
     let (id, voice, tone) = (asked("tts_engine_id"), asked("tts_voice"), asked("tts_tone"));
-    let current_id = text(settings, "tts_engine_id").or_else(|| usual(all));
-    if pick.contains_key("tts_engine_id") && id.clone().or_else(|| usual(all)) != current_id {
+    let current_id = text(settings, "tts_engine_id").or_else(|| usual(all, settings));
+    if pick.contains_key("tts_engine_id") && id.clone().or_else(|| usual(all, &Value::Null)) != current_id {
         // What was picked for another engine doesn't fit this one.
         for key in ["tts_voice", "tts_tone"] {
             pick.entry(key).or_insert(Value::Null);
@@ -1125,7 +1159,7 @@ pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value) -> Re
         return Ok(());
     }
     let is_new = id.is_some();
-    let id = id.or(text(settings, "tts_engine_id")).or(usual(all)).unwrap_or_default();
+    let id = id.or(text(settings, "tts_engine_id")).or(usual(all, settings)).unwrap_or_default();
     let nobody = || format!("Nobody who speaks is called {id}. There is {}.", rows(all).filter_map(|row| row["id"].as_str()).collect::<Vec<_>>().join(", "));
     let row = row_of(all, &id).ok_or_else(nobody)?;
     let engine = Engine::of(row, &Value::Null).ok_or_else(nobody)?;
@@ -1141,6 +1175,13 @@ pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value) -> Re
     }
     if let Some(tone) = tone.filter(|tone| row["tones"].as_array().is_none_or(|tones| !tones.contains(&json!(tone)))) {
         return Err(format!("{} has no tone called {tone}.", engine.name));
+    }
+    // A new voice or tone chosen from the automatic engine belongs to that
+    // engine, even when the shelf later recommends a different one.
+    if !pick.contains_key("tts_engine_id") && text(settings, "tts_engine_id").is_none()
+        && !all["default_selection_policy"].is_object() && fallback_engine(all)["id"] != id
+    {
+        pick.insert("tts_engine_id".into(), json!(id));
     }
     Ok(())
 }

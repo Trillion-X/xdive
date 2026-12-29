@@ -35,6 +35,7 @@ pub(crate) mod room;
 pub mod session_ws;
 pub mod smart_turn;
 pub mod speaker_gate;
+mod shelf;
 pub mod speaks_with;
 pub mod stt_registry;
 pub mod thinks_with;
@@ -762,6 +763,8 @@ fn only_the_chosen_thinker_gets_ready_while_speech_is_on() {
 /// Shared voice runtime owned by `DaemonState`, lazily loading ONNX sessions on first use
 /// so daemon boot stays < 25 ms while keeping steady-state inference warm in-process.
 pub struct VoiceRuntime {
+    discover_shelf_servers: bool,
+    keep_bundled_voice: bool,
     pub(crate) this_mac: Arc<crate::litert_coreai::LiteRtHandle>,
     model_lists: thinks_with::ModelLists,
     discovery_roots: Vec<PathBuf>,
@@ -810,7 +813,7 @@ impl VoiceRuntime {
         let mut cfg_val = read_coordinator_config_at(&config_path);
         if cfg_val["tts_engine_id"] == RETIRED_TTS || cfg_val["tts_backend"] == "native_macos_say" || cfg_val["tts_backend"] == "system_say" {
             let manifest: Value = serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_default();
-            let default = speaks_with::default_engine(&manifest);
+            let default = speaks_with::fallback_engine(&manifest);
             let patch = Map::from_iter([
                 ("tts_engine_id".to_string(), default["id"].clone()),
                 ("tts_backend".to_string(), Value::Null),
@@ -839,6 +842,8 @@ impl VoiceRuntime {
                 p
             });
         let runtime = Self {
+            discover_shelf_servers: true,
+            keep_bundled_voice: false,
             this_mac: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             model_lists: Default::default(),
             discovery_roots,
@@ -911,10 +916,23 @@ impl VoiceRuntime {
         &self.tts_echo
     }
 
+    pub(crate) fn with_shelf_policy(mut self, discover_servers: bool, keep_bundled_voice: bool) -> Self {
+        self.discover_shelf_servers = discover_servers;
+        self.keep_bundled_voice = keep_bundled_voice;
+        self
+    }
+
+    pub(crate) fn bundled_speech_id() -> Option<&'static str> {
+        shelf::bundled()["bundled_speech_engine"].as_str()
+    }
+
     fn built_in_speaking_engines(&self) -> Value {
         let given = find_tts_engines_json(&self.discovery_roots).and_then(|path| fs::read_to_string(path).ok());
         let given = given.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).filter(|all| all["engines"].is_array());
-        given.unwrap_or_else(|| serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_default())
+        let mut all = given.unwrap_or_else(|| serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_default());
+        all["discover_shelf_servers"] = json!(self.discover_shelf_servers);
+        all["keep_bundled_voice"] = json!(self.keep_bundled_voice);
+        all
     }
 
     /// Everybody who can speak: the engines xdive knows, and the person's own servers.
@@ -1529,7 +1547,7 @@ impl VoiceRuntime {
 
     /// Resolves the JSON descriptor for a voice engine ID (from `voice-engines.json` +
     /// `~/.xdive/custom-voice-engines.json`), defaulting to `voice-config.json`'s `voice_engine_id`
-    /// or `default_selection_policy.desktop_macos_arm64`.
+    /// or the shelf’s recommendation.
     pub fn resolve_voice_engine_entry(&self, preferred_id: Option<&str>) -> Option<Value> {
         let custom_path = custom_voice_engines_path_for(&self.config_path);
         let manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
@@ -1543,6 +1561,21 @@ impl VoiceRuntime {
         Self::find_voice_engine(&manifest, id).cloned()
     }
 
+    pub(crate) fn local_call_engine(&self) -> Option<String> {
+        let manifest = voice_engines_manifest_with(&self.discovery_roots, &Value::Null);
+        let row = shelf::call_engine(&manifest).filter(|row| shelf::free_local(row))?;
+        if who_gets_the_voice(row).is_some() { return None; }
+        row["id"].as_str().map(String::from)
+    }
+
+    pub fn model_shelf() -> Value {
+        shelf::inspect()
+    }
+
+    pub fn sync_model_shelf(url: &str, public_key: &str) -> Result<Value, String> {
+        shelf::sync(url, public_key)
+    }
+
     fn find_voice_engine<'a>(manifest: &'a Value, id_or_alias: &str) -> Option<&'a Value> {
         let engines = manifest["engines"].as_array()?;
         engines
@@ -1553,11 +1586,11 @@ impl VoiceRuntime {
     }
 
     fn selected_voice<'a>(manifest: &'a Value, cfg: &Value, preferred_id: Option<&str>) -> Option<&'a Value> {
-        let policy = &manifest["default_selection_policy"];
-        let default = policy["desktop_macos_arm64"].as_str().or(policy["fallback_engine_id"].as_str())?;
-        let chosen = preferred_id.or(cfg["voice_engine_id"].as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default);
-        Self::find_voice_engine(manifest, chosen)
-            .or_else(|| manifest["engines"].as_array()?.iter().find(|engine| engine["id"] == default))
+        preferred_id.or(cfg["voice_engine_id"].as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .and_then(|id| Self::find_voice_engine(manifest, id))
+            .or_else(|| shelf::call_engine(manifest))
     }
 
     /// What xdive itself sends with what is picked now, and to whom, by the name a person knows: `{"words": "Anthropic"}`. Empty: it all
@@ -2486,7 +2519,11 @@ impl VoiceRuntime {
 
     /// The engines on this Mac that can hear (`voice-engines.json` + fail-closed SPDX gate), and the person's own words.
     pub fn stt_registry(&self) -> Arc<SttRegistry> {
-        Arc::clone(self.stt_registry.get_or_init(|| Arc::new(SttRegistry::load_from_roots(&self.discovery_roots))))
+        Arc::clone(self.stt_registry.get_or_init(|| {
+            let registry = SttRegistry::load_from_roots(&self.discovery_roots);
+            registry.set_shelf_discovery(self.discover_shelf_servers);
+            Arc::new(registry)
+        }))
     }
 
     /// Smart Turn v3.2 semantic EOT scorer (`ort` CPU EP, `intra_threads = 1`, `silence_floor_ms: 600`).
@@ -2947,8 +2984,8 @@ mod voice_stack_tests {
         let reopen = || VoiceRuntime::new_with_config_path(rt.discovery_roots.clone(), rt.tts_echo.clone(), rt.config_path.clone());
         let again = reopen();
         let manifest: Value = serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap();
-        let id = manifest["default_selection_policy"]["desktop_macos_arm64"].as_str().unwrap();
-        let default = speaks_with::default_engine(&manifest);
+        let id = speaks_with::fallback_engine(&manifest)["id"].as_str().unwrap();
+        let default = speaks_with::fallback_engine(&manifest);
         let saved = read_coordinator_config_at(&rt.config_path);
         assert_eq!(saved["tts_engine_id"], id);
         assert_eq!(saved["keep"], true);

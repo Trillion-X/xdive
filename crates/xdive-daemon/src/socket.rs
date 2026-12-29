@@ -975,6 +975,7 @@ fn dispatch_op_inner(
         "profiles_list" => Ok(state.profiles_list_stateful()),
         "profile_select" => state.profile_stateful_op("select", req, kind),
         "profile_get" => state.profile_stateful_op("get", req, kind),
+        "shelf_inspect" => Ok(crate::voice::VoiceRuntime::model_shelf()),
         "voice_list_stack" => Ok(state.voice_runtime().voice_stack_status()),
         "voice_configure_stack" => {
             let by = state.voice_changer(client);
