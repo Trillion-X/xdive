@@ -16,6 +16,7 @@ export interface PanelCallbacks {
   setLayerOpacity: (path: string, opacity: number, committed: boolean) => void;
   selectLayer: (path: string, selected: boolean) => void;
   mergeSelectedLayers: () => void;
+  hideAllLayers: () => void;
   showAllLayers: () => void;
   createLayer: (name: string) => void;
   filter: (partial: Partial<ScreenLayerFilterState>) => void;
@@ -42,7 +43,7 @@ export function morePanel(zoom: number, on: PanelCallbacks): HTMLElement {
 }
 
 export interface LayersShown {
-  layers: readonly LayerRecord[];
+  layers: readonly (LayerRecord & { face?: string })[];
   active: string;
   solo: string | null;
   selected: readonly string[];
@@ -78,6 +79,7 @@ export function layersPanel(shown: LayersShown, on: PanelCallbacks): HTMLElement
     el('div', 'sl-layers-items', {}, ...shown.layers.map((layer) => layerRow(layer, shown, selected.has(layer.path), on))),
     el(
       'div', 'sl-panel-row', {},
+      wordButton('Hide all', on.hideAllLayers, { data: { testid: 'layers-hide-all' } }),
       wordButton('Show all', on.showAllLayers, { data: { testid: 'layers-view-all' } }),
       wordButton(count > 1 ? `Merge ${count}` : 'Merge', on.mergeSelectedLayers, { disabled: count < 2, data: { testid: 'layers-merge-selected' } }),
     ),
@@ -94,7 +96,7 @@ export function layersPanel(shown: LayersShown, on: PanelCallbacks): HTMLElement
   );
 }
 
-function layerRow(layer: LayerRecord, shown: LayersShown, selected: boolean, on: PanelCallbacks): HTMLElement {
+function layerRow(layer: LayerRecord & { face?: string }, shown: LayersShown, selected: boolean, on: PanelCallbacks): HTMLElement {
   const { path } = layer;
   const name = layer.name || path;
   const isSolo = shown.solo === path;
@@ -113,7 +115,7 @@ function layerRow(layer: LayerRecord, shown: LayersShown, selected: boolean, on:
     'div', `sl-layer-row${path === shown.active ? ' is-active' : ''}${isSeen ? '' : ' is-hidden'}`, { data: { layerPath: path } },
     el(
       'div', 'sl-panel-row', {}, check,
-      el('button', 'sl-layer-select', { type: 'button', 'aria-pressed': path === shown.active, onclick: () => on.selectActiveLayer(path) }, name),
+      el('button', 'sl-layer-select', { type: 'button', 'aria-pressed': path === shown.active, onclick: () => on.selectActiveLayer(path) }, layer.face && el('img', 'sl-layer-face', { src: layer.face, alt: '' }), name),
       iconButton(isSeen ? 'Eye' : 'EyeOff', isSeen ? `Hide ${name}` : `Show ${name}`, () => on.toggleLayer(path), { data: data('layer-visibility-btn') }),
       wordButton('Only', () => on.soloLayer(path), { on: isSolo, 'aria-label': `Only ${name}`, data: data('layer-solo-btn') }),
     ),

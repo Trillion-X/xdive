@@ -10,6 +10,8 @@ public struct MarkSpotWire: Codable, Equatable, Sendable {
     public var of: [Double]?
     /// The name of their drawing. Its rectangle is already in the points all screens share.
     public var drawing: String?
+    /// A shared surface has already mapped this spot to display points.
+    public var global: Bool?
     /// The table and number of the thing the rectangle is on. The rectangle may be only a part of that thing.
     public var table: String?
     public var n: Int?
@@ -26,6 +28,9 @@ public enum MarkKind: String, Codable, Equatable, Sendable, CaseIterable {
 public struct MarkWire: Codable, Equatable, Sendable {
     public var id: String
     public var kind: MarkKind
+    public var color: String?
+    public var width: Double?
+    public var layer: String?
     /// May be absent: a mark without a thing.
     public var at: [MarkSpotWire]?
     public var to: MarkSpotWire?
@@ -46,6 +51,7 @@ public struct MarkShow: Codable, Equatable, Sendable {
     public var cmd_id: String
     public var by: String
     public var marks: [MarkWire]
+    public var edit: JSONValue?
 }
 
 /// `mark.clear`: the marks of one AI to take away. Without ids, all of its marks.

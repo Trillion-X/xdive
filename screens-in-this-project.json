@@ -217,14 +217,6 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
-      "symbol": "LiveMarksView",
-      "part_of": "screen:xdive/screen-overlay"
-    },
-    {
-      "symbol": "LiveMarkView",
-      "part_of": "screen:xdive/screen-overlay"
-    },
-    {
       "symbol": "DesktopPicture",
       "part_of": "screen:xdive/surface-viewer"
     },

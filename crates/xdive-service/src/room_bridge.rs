@@ -44,12 +44,6 @@ struct ScreenMemory {
     cursors: BTreeMap<String, OutMessage>,
 }
 
-/// The owner's item after the translator has decided it.
-pub struct LocalItem {
-    pub translated: TranslatedOverlayEvent,
-    pub outbound: Option<OutMessage>,
-}
-
 struct Shared {
     room_id: String,
     translator: Mutex<OverlayEventTranslator>,
@@ -223,19 +217,6 @@ impl RoomBridge {
             payload,
         };
         Ok((translated, Some(out)))
-    }
-
-    /// The owner's own point or drawing: shown on the owner's screen now, and returned for the app to send.
-    pub fn local_item(
-        &self,
-        state: &ServiceState,
-        event: &Value,
-        acl_mode: &str,
-        is_owner: bool,
-    ) -> Result<LocalItem, SurfaceBridgeError> {
-        let (translated, outbound) = self.prepare_local(event, acl_mode, is_owner)?;
-        show_on_owner_screen(state, &self.shared.owner_items, &translated.socket_payloads);
-        Ok(LocalItem { translated, outbound })
     }
 
     /// A point or drawing the owner's overlay reported as shown on the shared screen (`room.item.local`).
@@ -660,6 +641,50 @@ mod tests {
         assert!(saw_draw, "the circle should have reached op_act; the test cannot see the command channel");
     }
 
+    /// Versions before one pen for everybody sent neither a colour nor a width, and a name only when they had one.
+    #[test]
+    fn a_friend_on_an_older_version_still_draws_with_a_name_and_without() {
+        let state = Arc::new(ServiceState::new(ServiceConfig { enable_native_engines: false, ..ServiceConfig::default() }));
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        state.computer_rpc().attach_session_owned("older-friend", false, out_tx);
+        let link = RoomLink { room_id: "room-t".into(), host_actor: "host".into(), e2ee_key: ROOT.into() };
+        let b = RoomBridge::open(link, BTreeMap::from([("friend".to_string(), "draw".to_string())]), Arc::downgrade(&state)).unwrap();
+        b.register_surface(&json!({ "surface_id": "surf-1", "width": 1000, "height": 500, "owner_actor": "host", "acl_mode": "draw" }));
+        let mut sealer = EnvelopeSealer::new(RoomDataKey::derive(ROOT, "room-t").unwrap());
+        let mut wires = Vec::new();
+        for mut event in [
+            json!({ "kind": "circle", "u": 0.5, "v": 0.5, "radius_norm": 0.05 }),
+            json!({ "kind": "box", "u": 0.2, "v": 0.2, "w_norm": 0.1, "h_norm": 0.1 }),
+            json!({ "kind": "arrow", "u1": 0.1, "v1": 0.1, "u2": 0.3, "v2": 0.4 }),
+            json!({ "kind": "line", "u1": 0.1, "v1": 0.1, "u2": 0.3, "v2": 0.4 }),
+            json!({ "kind": "label", "u": 0.5, "v": 0.5, "text": "here" }),
+            json!({ "kind": "stroke", "points": [{ "u": 0.1, "v": 0.1 }, { "u": 0.2, "v": 0.3 }] }),
+            json!({ "kind": "erase", "u": 0.5, "v": 0.5 }),
+        ] {
+            event["surface_id"] = json!("surf-1");
+            event["actor_id"] = json!("friend");
+            let kind = event["kind"].as_str().unwrap().to_string();
+            for name in [format!("friend-{kind}"), format!("their-{kind}")] {
+                if name.starts_with("their") {
+                    event["item_id"] = json!(name);
+                }
+                let plain = json!({ "type": "overlay.event", "event": event });
+                wires.push((name, sealer.seal_text("surf-1", "friend", &plain).unwrap()));
+            }
+        }
+        // All at once: each one waits a while for an answer that this app never gives.
+        std::thread::scope(|all| {
+            for (_, wire) in &wires {
+                let (b, state) = (&b, &state);
+                all.spawn(move || b.receive(state, "friend", wire).unwrap());
+            }
+        });
+        let came: Vec<String> = out_rx.try_iter().filter(|raw| raw.contains("computer.commands")).collect();
+        for (name, _) in &wires {
+            assert_eq!(came.iter().filter(|raw| raw.contains(name.as_str())).count(), 1, "{name}: {came:?}");
+        }
+    }
+
     #[repr(C)]
     struct Timeval { sec: i64, usec: i64 }
     #[repr(C)]
@@ -715,7 +740,7 @@ mod tests {
             let t = std::time::Instant::now();
             match job {
                 Job::In { from, wire } => { let _ = b.receive(state, from, wire); }
-                Job::Out { event, is_owner } => { let _ = b.local_item(state, event, "draw", *is_owner); }
+                Job::Out { event, is_owner } => { let _ = b.prepare_local(event, "draw", *is_owner); }
             }
             times_us.push(t.elapsed().as_secs_f64() * 1e6);
         }
@@ -846,7 +871,7 @@ mod tests {
         inbound("inbound 20 people x 60/s (1200 a second)", 20, 60.0);
         inbound("inbound 1 person x 300/s (burst, above one per 60 Hz refresh)", 1, 300.0);
 
-        // Outbound: the owner and three AIs at 60/s each, through local_item (translate, seal, owner screen).
+        // Outbound: the owner and three AIs at 60/s each, through prepare_local (translate and seal).
         {
             let state = mk_state();
             let (b, _) = mk_bridge(&state, 0);

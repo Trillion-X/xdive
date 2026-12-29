@@ -147,7 +147,6 @@ public struct MarkPointsRows: Codable, Sendable, Equatable {
 /// How marks are kept on the screen. What each row means stands beside it in mark.json.
 public struct MarkLiveRows: Codable, Sendable, Equatable {
     public var fadeSeconds: Double
-    public var perAI: Int
     public var manyAbove: Int
     public var manyShare: Double
     public var lookEverySeconds: Double

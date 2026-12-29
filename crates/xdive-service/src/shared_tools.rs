@@ -145,6 +145,8 @@ pub struct ToolsCatalog {
     #[serde(default)]
     pub instructions: Vec<String>,
     #[serde(default)]
+    pub moved: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     pub tools: Vec<ToolEntry>,
 }
 

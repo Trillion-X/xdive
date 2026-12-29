@@ -70,6 +70,78 @@ import WebKit
 @Suite struct DrawingPageTests {
     private typealias App = ScreenLayerHostController
 
+    @Test func aPenOnTheSecondDisplayIsSavedOnceAndReadThere() async throws {
+        let both = [DrawingPage.left, DrawingPage.right]
+        let pages = [try await DrawingPage(on: both[0], of: both), try await DrawingPage(on: both[1], of: both)]
+        let day = MarkDay()
+        day.marks.lead = nil
+        var rows = [[String: Any]]()
+        day.marks.layer = { rows += $0 }
+        day.marks.show([MarkDay.circle("ring", by: "pen", at: MarkDay.spot(1300, 100))], now: day.now)
+        day.pass(3)
+        let data = try #require(App.encodeJSON(rows))
+        for (i, page) in pages.enumerated() {
+            try await page.run("window.xdiveLayerBridge.inkFrame(\(data))")
+            let count: Int = try await page.ask("window.xdiveLayerBridge.editInk('pen',{action:'read'}).length")
+            #expect(count == i)
+            #expect(page.told.filter { $0.type == "mark:operation" }.count == 1 - i)
+        }
+    }
+
+    @Test func aLongLabelStaysOnTheScreen() async throws {
+        let page = try await DrawingPage(), day = MarkDay()
+        day.marks.lead = nil
+        day.marks.screens = [CGRect(x: 0, y: 0, width: 1200, height: 800)]
+        var last = [[String: Any]]()
+        day.marks.layer = { last = $0 }
+        let words = String(repeating: "Wide words ", count: 12)
+        day.marks.show([NewMark(id: "words", by: "pen", kind: .label, at: [MarkDay.spot(1100, 300, 80, 80)], text: words, says: "Words")], now: day.now)
+        day.pass(3)
+        try await page.run("window.xdiveLayerBridge.inkFrame(\(try #require(App.encodeJSON(last))))")
+        let bounds: [Double] = try await page.ask("(() => { const r = document.querySelector('[data-mark-ref] text').getBoundingClientRect(); return [r.left,r.top,r.right,r.bottom] })()")
+        #expect(bounds[0] >= 0 && bounds[1] >= 0 && bounds[2] <= 1100 && bounds[3] <= 800)
+    }
+
+    @Test func theMovingPenAndTheEditorUseTheSameLines() async throws {
+        let page = try await DrawingPage()
+        let day = MarkDay()
+        var frames = [[[String: Any]]]()
+        day.marks.layer = { frames.append($0) }
+        day.marks.lead = nil
+        let kinds = MarkKind.allCases
+        day.marks.show(kinds.enumerated().map { i, kind in
+            let point = MarkDay.spot(Double(i % 4) * 250 + 120, Double(i / 4) * 200 + 120)
+            return NewMark(id: kind.rawValue, by: "pen", kind: kind, at: [point],
+                           to: MarkDay.spot(960, 660), text: kind == .label ? "Hello" : nil,
+                           number: kind == .step ? 1 : nil, path: kind == .draw ? "M 0 0 L 100 100" : nil,
+                           says: kind.rawValue, color: "#3467ae", width: 4)
+        }, now: day.now)
+        day.pass(40)
+        let data = try #require(App.encodeJSON(frames))
+        try await page.run("for (const rows of \(data)) window.xdiveLayerBridge.inkFrame(rows)")
+        let seen = try await page.seen()
+        #expect(!seen.takesClicks && seen.words.contains("Hello") && seen.words.contains("1"))
+        let ids: [String] = try await page.ask("window.xdiveLayerBridge.getState().operations.map(o => o.id)")
+        #expect(ids == kinds.map(\.rawValue))
+        let painted: [String] = try await page.ask("[...document.querySelectorAll('g[data-mark-ref]')].map(g => g.dataset.markRef.split(':')[0])")
+        #expect(Set(painted) == Set(ids))
+        #expect(page.told.filter { $0.type == "mark:operation" }.count == kinds.count)
+        try await page.run("window.xdiveLayerBridge.toggleLayer('/workspace/pen/pen')")
+        #expect(try await page.lines().isEmpty)
+        try await page.run("window.xdiveLayerBridge.viewAllLayers()")
+        #expect(try await page.lines().count == painted.count)
+        let read = try await page.web.callAsyncJavaScript("return window.xdiveLayerBridge.editInk('pen', {action:'read'})", contentWorld: .page)
+        #expect((read as? [[String: Any]])?.count == painted.count)
+        let after = try await DrawingPage()
+        let made: [Any] = try await page.ask("window.xdiveLayerBridge.unsaved()")
+        try await after.run("window.xdiveLayerBridge.save(\(try #require(App.encodeJSON(made))))")
+        #expect(try await after.lines().count == painted.count)
+        let count: Int = try await page.ask("window.xdiveLayerBridge.clearInk('pen', ['circle'])")
+        #expect(count == 1)
+        try await page.run("window.xdiveLayerBridge.clearInk('pen', [])")
+        #expect(try await page.lines().isEmpty)
+    }
+
     @Test func whileYouAreNotDrawingOnlyWhatIsThereShows() async throws {
         let page = try await DrawingPage()
         try await page.draw(ScreenLayerOp(kind: "circle", nums: [300, 300, 50], id: "c"))
@@ -209,7 +281,7 @@ import WebKit
     @Test func escapeWipesNothingYouDrew() async throws {
         let overlay = OverlayController(), session = session(overlay), layer = overlay.screenLayer, marks = overlay.marks
         var now = 0.0
-        func show() { marks.show([MarkDay.circle("ring", at: MarkDay.spot(100, 100))], now: now) }
+        func show() { marks.show([MarkDay.circle("ring", at: MarkDay.spot(100, 100), seconds: 6)], now: now) }
         /// After two seconds, enough to fade.
         func isThere() async -> Bool {
             await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
@@ -254,5 +326,90 @@ import WebKit
         layer.isPaused = true
         #expect(try await say("circle 400 300 40") == App.scriptForTakeAway(["chat-Juno"]), "you turned it off: nothing is drawn")
         #expect(done == [true, true, true, false])
+    }
+}
+
+extension DrawingPageTests {
+    @Test func aRestingPenOnAnotherDesktopTakesOnlyButtonClicks() async throws {
+        let layer = ScreenLayerHostController()
+        var here = true
+        layer.opensWindows = false
+        layer.isOnDesktop = { _ in here }
+        let other = DisplayGeometry(id: 8, x: -1200, y: -800, widthPt: 1200, heightPt: 800, scale: 2)
+        layer.rebuild(on: [DrawingPage.left, other], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.last), panel = try #require(layer.hostedPanels.last)
+        for _ in 0..<300 where try await web.evaluateJavaScript("!!window.xdiveLayerBridge") as? Bool != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        layer.inkFrame([["by":"pen", "name":"Blue", "id":"one", "lines":[[[-900,-500],[-750,-500]]],
+                        "width":5, "color":"#3399aa", "part":1, "alpha":1, "save":true]])
+        let line = CGPoint(x: -830, y: -500)
+        for _ in 0..<50 {
+            layer.step(pointer: line, pressed: false)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(panel.ignoresMouseEvents && !layer.isInteractive)
+        let button = try #require(try await web.evaluateJavaScript("""
+            (() => { const r=document.querySelector('.sl-ink-actions button')?.getBoundingClientRect();
+            return r ? [r.x+r.width/2,r.y+r.height/2] : null })()
+            """) as? [Double])
+        let press = CGPoint(x: button[0]-1200, y: button[1]-800)
+        layer.step(pointer: press, pressed: true)
+        #expect(panel.ignoresMouseEvents)
+        layer.step(pointer: press, pressed: false)
+        #expect(!panel.ignoresMouseEvents && !panel.canBecomeKey && layer.hostedPanels[0].ignoresMouseEvents)
+        layer.step(pointer: line, pressed: false)
+        #expect(panel.ignoresMouseEvents)
+        layer.step(pointer: press, pressed: false)
+        here = false
+        layer.step(pointer: press, pressed: false)
+        #expect(panel.ignoresMouseEvents)
+        here = true
+        layer.step(pointer: press, pressed: false)
+        #expect(panel.ignoresMouseEvents)
+    }
+
+    @Test func aReplacementPageGetsTheWholeLiveStroke() async throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        func ready() async throws -> WKWebView {
+            let web = try #require(layer.hostedWebViews.first)
+            for _ in 0..<300 where try await web.evaluateJavaScript("!!window.xdiveLayerBridge") as? Bool != true {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await Task.sleep(for: .milliseconds(80))
+            return web
+        }
+        _ = try await ready()
+        layer.inkFrame([["by":"pen","name":"Blue","id":"line","lines":[[[25,100],[325,100]]],
+                         "width":5,"color":"#3399aa","part":0.4,"alpha":1,"save":false]])
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        let next = try await ready()
+        layer.inkFrame([["by":"pen","id":"line","part":0.7,"alpha":1,"save":false]])
+        #expect(try await next.evaluateJavaScript("document.querySelectorAll('[data-mark-ref]').length") as? Int == 1)
+        #expect(try await next.evaluateJavaScript("window.xdiveLayerBridge.unsaved().length") as? Int == 0)
+        layer.inkFrame([["by":"pen","id":"line","gone":true]])
+        #expect(try await next.evaluateJavaScript("document.querySelectorAll('[data-mark-ref]').length") as? Int == 0)
+    }
+
+    @Test func aTerminatedPageReleasesItsButtonsBeforeReload() async throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.isOnDesktop = { _ in true }
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.first)
+        let panel = try #require(layer.hostedPanels.first)
+        let button = ["x": 42, "y": 212, "width": 80, "height": 32]
+        layer.handleScriptMessage(body: ["type":"ink:places", "payload":["buttons":[button], "hasInk":true]], from:web)
+        layer.step(pointer: CGPoint(x: 60, y: 225), pressed: false)
+        #expect(!panel.ignoresMouseEvents)
+        layer.webViewWebContentProcessDidTerminate(web)
+        #expect(panel.ignoresMouseEvents)
+        layer.step(pointer: CGPoint(x: 60, y: 225), pressed: false)
+        #expect(panel.ignoresMouseEvents)
     }
 }

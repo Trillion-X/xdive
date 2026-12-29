@@ -443,6 +443,10 @@ export interface XdiveLayerBridge {
   getInteractive(): boolean;
   setState(partial: Record<string, unknown>): void;
   getState(): ScreenLayerState;
+  editInk(by: string, request: Record<string, unknown>): unknown;
+  clearInk(by: string, ids: string[], area?: [number, number, number, number]): number;
+  restAt(x?: number, y?: number): void;
+  inkFrame(rows: import('./pen.ts').PenFrame[]): void;
   pushOperation(operation: Record<string, unknown>): void;
   pushStyle(style: Record<string, unknown>): void;
   pushTool(tool: Record<string, unknown>): void;

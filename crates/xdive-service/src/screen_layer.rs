@@ -549,10 +549,11 @@ pub fn ensure_layer_in<'a>(
             }
         });
 
+    let hidden = norm.starts_with("/workspace/pen/") && !layers.is_empty() && layers.iter().all(|l| l["visible"] == false);
     layers.push(json!({
         "path": norm,
         "name": derived_name,
-        "visible": true,
+        "visible": !hidden,
         "locked": false,
         "opacity": 1.0,
         "made_by": if made_by.trim().is_empty() { "actor:local" } else { made_by.trim() },
@@ -597,6 +598,15 @@ pub fn apply_layers_op(
     let mut published: Option<Value> = None;
 
     match action.as_str() {
+        "hide_all" | "view_all" => {
+            let visible = action == "view_all";
+            for layer in layers.iter_mut() {
+                layer["visible"] = json!(visible);
+                if visible && layer["opacity"].as_f64() == Some(0.0) {
+                    layer["opacity"] = json!(1);
+                }
+            }
+        }
         "toggle" => {
             let path = body
                 .get("path")
@@ -1140,6 +1150,19 @@ index 1111111..2222222 100644
         assert_eq!(off["enabled"], false);
         assert_eq!(off["leader_actor_id"], "bob");
         assert!(off["active_focus_target"].is_null());
+    }
+
+    #[test]
+    fn hiding_every_layer_preserves_its_owner_and_the_active_pen() {
+        let mut layers = default_layers_vec();
+        let mut active = DEFAULT_ACTIVE_LAYER.to_string();
+        ensure_layer_in(&mut layers, "/workspace/pen/a", "pen", None);
+        for (action, visible) in [("hide_all", false), ("view_all", true)] {
+            apply_layers_op(&mut layers, &mut active, &Map::new(), action);
+            assert!(layers.iter().all(|layer| layer["visible"] == visible));
+            assert_eq!(layers.last().unwrap()["made_by"], "pen");
+            assert_eq!(active, DEFAULT_ACTIVE_LAYER);
+        }
     }
 
     #[test]

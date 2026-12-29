@@ -359,7 +359,10 @@ public final class ClientSession {
     private func takeMarksOff() {
         guard let overlay else { return }
         overlay.model.clearInk()
-        DispatchQueue.main.async { MainActor.assumeIsolated { overlay.marks.clearAll() } }
+        Task { @MainActor in
+            overlay.marks.clearAll()
+            _ = await overlay.screenLayer.clearInk("", ids: [], area: nil)
+        }
     }
 
     /// What this client tells the brain it can do.

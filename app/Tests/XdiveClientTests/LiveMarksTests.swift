@@ -66,6 +66,26 @@ final class MarkCount: @unchecked Sendable {
 
 @MainActor
 @Suite(.motion(reduced: false)) struct LiveMarksTests {
+    @Test func theLayerReceivesInkAndThenTheHandRests() throws {
+        let day = MarkDay()
+        var rows = [[String: Any]]()
+        day.marks.layer = { rows += $0 }
+        day.marks.show([MarkDay.circle("ring", by: "pen", at: MarkDay.spot(100, 100))], now: day.now)
+        day.pass(3)
+        #expect(rows.first?["lines"] != nil)
+        #expect(rows.last?["save"] as? Bool == true)
+        #expect(rows.last?["part"] as? Double == 1)
+        #expect(day.marks.shown.isEmpty)
+        let count = rows.count
+        day.pass(4)
+        #expect(rows.count == count)
+        #expect(JSONSerialization.isValidJSONObject(rows))
+        day.marks.show([MarkDay.circle("pointer", at: MarkDay.spot(200, 100), seconds: 6)], now: day.now)
+        day.pass(9)
+        #expect(rows.last?["gone"] as? Bool == true)
+        #expect(rows.filter { $0["save"] as? Bool == true }.count == 1)
+    }
+
     @Test func marksOfOneAIAreDrawnOneAfterAnother() {
         let day = MarkDay()
         day.marks.lead = nil
@@ -185,24 +205,31 @@ final class MarkCount: @unchecked Sendable {
         #expect(day.marks.shown.map { $0.id } == ["b"])
     }
 
-    @Test func theThirteenthMarkOfAnAIPushesOutTheFirst() {
+    @Test func aDrawingKeepsItsFirstMark() {
         let day = MarkDay()
         day.marks.lead = nil
         day.marks.show((1...13).map { MarkDay.circle("m\($0)", at: MarkDay.spot(100, 100)) }, now: day.now)
         day.pass(0.5)
-        #expect(day.marks.shown.count == 12)
-        #expect(day.marks.shown.first?.id == "m2")
+        #expect(day.marks.shown.count == 13)
+        #expect(day.marks.shown.first?.id == "m1")
     }
 
-    /// An AI covers a whole list, a dozen lines at a time, and then draws on.
-    @Test func whatCoversSomethingNeverMakesWay() {
-        let day = MarkDay()
-        day.marks.lead = nil
-        let covers = (1...15).map { NewMark(id: "c\($0)", by: "chat-Ada", kind: .cover, at: [MarkDay.spot(100, 100)], says: "Hidden") }
-        day.marks.show(covers + (1...13).map { MarkDay.circle("m\($0)", at: MarkDay.spot(100, 100)) }, now: day.now)
-        day.pass(0.5)
-        #expect(day.marks.shown.filter { $0.kind == .cover }.count == 15)
-        #expect(day.marks.shown.first { $0.kind == .circle }?.id == "m2")
+    /// A finished drawing belongs to the page. What covers something stays with the hand, which keeps it black for friends, until it is taken off.
+    @Test func whatCoversSomethingIsNeverHandedOver() throws {
+        let day = MarkDay(), mask = SecureFieldMask()
+        var rows = [[String: Any]]()
+        day.marks.layer = { rows += $0 }
+        weak var held: SecureFieldMask.Cover?
+        do {
+            let cover = mask.cover(.init(covering: [MarkDay.spot(100, 100)], room: 2)) { _ in }
+            held = cover
+            day.marks.show([NewMark(id: "c", by: "pen", kind: .cover, at: [MarkDay.spot(100, 100)], says: "Hidden", cover: cover)], now: day.now)
+        }
+        day.pass(4)
+        #expect(day.marks.shown.map(\.id) == ["c"] && held != nil)
+        #expect(rows.allSatisfy { $0["save"] as? Bool != true })
+        day.marks.tookOff(ids: ["c"], batches: [try #require(rows.first?["batch"] as? String)])
+        #expect(day.marks.shown.isEmpty && held == nil)
     }
 
     /// A busy app doesn't answer in time.
@@ -423,5 +450,32 @@ final class MarkCount: @unchecked Sendable {
         let encoded = try JSONValue.from(MarkResult(marks: nil, cleared: 2))
         let wanted = try JSONDecoder().decode(JSONValue.self, from: Data(#"{ "cleared": 2 }"#.utf8))
         #expect(encoded == wanted)
+    }
+}
+
+extension LiveMarksTests {
+    @Test func movingOnlyOneEndDoesNotDragTheOther() throws {
+        let day = MarkDay(), start = MarkDay.spot(200,200), end = MarkDay.spot(800,200)
+        let box = MarkPlaceBox(.at(start.rect))
+        day.marks.lead = nil
+        day.marks.show([NewMark(id:"line", by:"pen", kind:.line, at:[MarkSpot(rect:start.rect, look:{ box.place })],
+                                to:end, says:"Line")], now:day.now)
+        day.pass(1)
+        let line = try #require(day.marks.shown.first)
+        let tip = line.shape.pen(at: 1)
+        box.place = .at(start.rect.offsetBy(dx: 90, dy: 0))
+        day.pass(1)
+        #expect(abs(line.shape.pen(at: 1).x - tip.x) < 3)
+    }
+}
+
+extension LiveMarksTests {
+    @Test func aFollowedTargetCanBecomePrivateOrLeaveTheDisplay() {
+        let rect = CGRect(x: 100, y: 200, width: 60, height: 40)
+        let sight = MarkSight(displays: [MarkDay.screen])
+        #expect(sight.tracked(rect, covered: false, fields: []) == .at(rect))
+        #expect(sight.tracked(rect, covered: false, fields: [rect.offsetBy(dx: 20, dy: 0)]) == .hidden)
+        #expect(sight.tracked(rect, covered: true, fields: []) == .hidden)
+        #expect(sight.tracked(rect.offsetBy(dx: 1800, dy: 0), covered: false, fields: []) == .hidden)
     }
 }

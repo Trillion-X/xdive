@@ -390,7 +390,6 @@ final class SurfaceViewerController: ObservableObject {
 
     /// The same cursors and marks that stand on the screens.
     var cursors: LiveCursors? { appState?.overlay.cursors }
-    var marks: LiveMarks? { appState?.overlay.marks }
     var canOpenDesktops: Bool { surfaceHub.desktops.canOpen }
     var screenRecordingGranted: Bool { surfaceHub.screenRecordingGranted }
     /// A few AIs are always looked at from their side.

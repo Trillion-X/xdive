@@ -1,5 +1,5 @@
 {
-  "_what": "Every tool an AI gets from xDive, in the words it reads (mcp_stdio.rs). service_action: what the service is asked to do. always: goes with every call, whatever the AI says. by_hand: said after the answer to an AI that calls from a shell (by_hand.rs). unasked: an AI that xDive wakes or starts may use it without its own program asking, because nobody is there to ask (wake.json). Never on a tool that changes a setting, lets somebody in, or reaches another AI. Write to the AI as you, in plain words, and say what to do next.",
+  "_what": "Every tool an AI gets from xDive, in the words it reads (mcp_stdio.rs). service_action: what the service is asked to do. always: goes with every call, whatever the AI says. by_hand: said after the answer to an AI that calls from a shell (by_hand.rs). unasked: an AI that xDive wakes or starts may use it without its own program asking, because nobody is there to ask (wake.json). Never on a tool that changes a setting, lets somebody in, or reaches another AI. moved: what an AI hears when it calls a tool by a name that is gone. Write to the AI as you, in plain words, and say what to do next.",
   "version": 1,
   "instructions": [
     "You are on the person's screen as a cursor with your name. It follows your work while cursors are shown. If the person turned all cursors off and asks you to hop on screen, call xdive_cursor with show \"all\" (and optionally play \"wave\") to join immediately without unhiding other cursors. When the person asks to hide, move or change cursors, yours or anybody's, call xdive_cursor.",
@@ -11,6 +11,9 @@
     "When they wish for something to happen on their screen, now, whenever something else happens or at a time they say, make it with xdive_moments: coins at a sale, a rooster at seven, a cat that sleeps in the corner, a crown on their pointer, a small game, a mode for writing. xDive waits for what starts it, so you never wait or watch for it.",
     "The person can stop you at any time. A refusal says why, and what to do next."
   ],
+  "moved": {
+    "xdive_surface_draw": "Drawing in a room is part of xdive_mark now. Call it with the surface_id from xdive_surface_list, the same u and v, and kind instead of draw_kind."
+  },
   "tools": [
     {
       "id": "xdive_settings",
@@ -88,6 +91,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "layers": {"type": "boolean", "description": "Include the visible drawing and editable references on this display when the person shares drawings. Returns a whole picture."},
           "changed": {
             "type": "boolean",
             "description": "true shows only what is different since you last looked, and waits for it. With at or box, only what changes there."
@@ -163,6 +167,19 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "color": {"type": "string", "description": "Ink as #RRGGBB. Defaults to your cursor colour."},
+          "width": {"type": "number", "minimum": 0.5, "maximum": 128, "description": "Stroke width in points."},
+          "layer": {"type": "string", "description": "An existing editable layer path. Leave out for your own layer."},
+          "edit": {"type": "object", "description": "Changes what lies there: refs, from xdive_observe with layers. note, sticker, picture and face put something new at x, y.", "properties": {"action": {"type": "string", "enum": ["read", "move", "change", "group", "ungroup", "erase", "undo", "redo", "note", "sticker", "picture", "face"], "description": "undo and redo are for your own changes."}, "refs": {"type": "array", "items": {"type": "string"}}, "color": {"type": "string"}, "content": {"type": "string", "description": "The words of a note, or new words for what refs name."}, "sticker_id": {"type": "string"}, "src": {"type": "string", "description": "A PNG or JPEG as a data URI, for picture and face."}, "width": {"type": "number"}, "dx": {"type": "number", "description": "How far to move it, in points."}, "dy": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}}, "required": ["action"]},
+          "surface_id": {"type": "string", "description": "To draw in a room: the shared screen or window, from xdive_surface_list. kind is circle, box, arrow, line, label or erase then."},
+          "u": {"type": "number", "description": "On a shared surface: how far across, from 0 at the left to 1 at the right."},
+          "v": {"type": "number", "description": "On a shared surface: how far down, from 0 at the top to 1 at the bottom."},
+          "u2": {"type": "number", "description": "Where an arrow or line on a shared surface ends, across like u."},
+          "v2": {"type": "number", "description": "Where an arrow or line on a shared surface ends, down like v."},
+          "radius": {"type": "number", "description": "How big a circle on a shared surface is, in its pixels."},
+          "box_width": {"type": "number", "description": "How wide a box on a shared surface is, in its pixels."},
+          "height": {"type": "number", "description": "How high a box on a shared surface is, in its pixels."},
+          "item_id": {"type": "string", "description": "Your own name for a mark on a shared surface. erase takes away the one with this name."},
           "at": {
             "anyOf": [
               {
@@ -189,7 +206,9 @@
               "line",
               "label",
               "step",
-              "cover"
+              "cover",
+              "draw",
+              "erase"
             ],
             "description": "What to draw. circle without it. cross crosses it out, step numbers the things in at, label only writes text, cover hides something."
           },
@@ -727,45 +746,6 @@
               "control"
             ],
             "description": "What they may do: view, draw or control. draw without it."
-          }
-        }
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false
-      }
-    },
-    {
-      "id": "xdive_surface_draw",
-      "service_action": "surface_draw",
-      "mcp_exposed": true,
-      "description": "Draws on a screen or window that is shared in the room, for everybody there. To draw on your own person's screen, use xdive_mark.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "surface_id": {
-            "type": "string",
-            "description": "The shared screen or window to draw on, from xdive_surface_list. Leave it out for the first one."
-          },
-          "actor_id": {
-            "type": "string",
-            "description": "Who draws. Leave it out for yourself."
-          },
-          "acl_mode": {
-            "type": "string",
-            "description": "What you may do there: view, draw or control. draw without it."
-          },
-          "draw_kind": {
-            "type": "string",
-            "description": "circle, box, arrow, line or label. circle without it."
-          },
-          "u": {
-            "type": "number",
-            "description": "How far across, from 0 at the left to 1 at the right."
-          },
-          "v": {
-            "type": "number",
-            "description": "How far down, from 0 at the top to 1 at the bottom."
           }
         }
       },

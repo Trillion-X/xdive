@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import CoreGraphics
 import Foundation
 import ScreenLookMacChrome
@@ -47,6 +46,9 @@ public struct NewMark {
     /// How long the mark stays once it is drawn. Nil: it stays.
     public var seconds: Double?
     public var says: String
+    var color: String?
+    var width: Double?
+    var layer: String?
     /// What it covers is black for everybody who watches this screen, as long as the mark is there.
     var cover: SecureFieldMask.Cover?
 }
@@ -92,9 +94,9 @@ struct MarkAsk: Sendable {
     var spots: [MarkSpot]
 }
 
-/// One mark on the screen. It is its own ObservableObject, so only the mark that changes is drawn again.
+/// Pending pen motion or a live target. Finished drawings live only on the layer.
 @MainActor
-public final class LiveMark: ObservableObject, Identifiable {
+public final class LiveMark: Identifiable {
     public nonisolated let id: String
     public let by: String
     /// What the AI is called, for the words that say the mark to somebody who cannot see it.
@@ -108,13 +110,13 @@ public final class LiveMark: ObservableObject, Identifiable {
     /// Which of the look's cursor colours is the AI's.
     public let colour: Int
     /// What is drawn, in the points all screens share.
-    @Published public fileprivate(set) var shape: MarkShape
+    public fileprivate(set) var shape: MarkShape
     /// The part of the mark drawn so far (0...1).
-    @Published public fileprivate(set) var drawn = 0.0
+    public fileprivate(set) var drawn = 0.0
     /// How much of the mark shows (0...1).
-    @Published public fileprivate(set) var opacity = 0.0
+    public fileprivate(set) var opacity = 0.0
     /// Where the words go, in the points all screens share.
-    @Published public fileprivate(set) var labelAt: CGPoint?
+    public fileprivate(set) var labelAt: CGPoint?
     /// The thing it marks, in the points all screens share. For a note, its place.
     fileprivate(set) var thing: CGRect
     fileprivate(set) var toRect: CGRect?
@@ -125,6 +127,11 @@ public final class LiveMark: ObservableObject, Identifiable {
     fileprivate let spots: [MarkSpot]
     fileprivate let atCount: Int
     fileprivate let stay: Double?
+    var color = ""
+    var width = 0.0
+    var layer: String?
+    var sent: (part: Double, alpha: Double)?
+    var changed = true
     fileprivate var hidden = false
     /// A cursor takes the pen there, so the pen is drawn with it.
     fileprivate var hand = false
@@ -165,24 +172,32 @@ public final class LiveMark: ObservableObject, Identifiable {
     /// What the mark takes up on the screen: its ink, its thing and its words.
     fileprivate var ink: CGRect { shape.bounds == .zero ? thing : shape.bounds }
 
-    /// Everything the mark takes up, for the screen to draw it or not.
-    public var reach: CGRect {
-        var box = ink.union(thing)
-        if let labelAt { box = box.union(CGRect(origin: labelAt, size: wordsSize)) }
-        return box
+    func frame(save: Bool, gone: Bool) -> [String: Any] {
+        var row: [String: Any] = ["id": id, "by": by, "name": name, "part": drawn, "alpha": opacity, "save": save, "gone": gone]
+        if changed || save {
+            row["lines"] = shape.strokes.map { $0.map { [$0.x, $0.y] } }
+            row["areas"] = shape.areas.map { [$0.minX, $0.minY, $0.width, $0.height] }
+            row["cover"] = shape.covers
+            row["color"] = color
+            row["width"] = width
+            row["layer"] = layer
+            var labels = [[Any]]()
+            if let number { labels.append([String(number), thing.minX - 10, thing.minY - 10, 20]) }
+            if let text, let at = labelAt { labels.append([text, at.x, at.y, 16, wordsSize.width]) }
+            row["labels"] = labels
+        }
+        changed = false
+        sent = (drawn, opacity)
+        return row
     }
 }
 
-/// Marks on the screen: circles, boxes, arrows and words that an AI puts on what it means. Each AI's marks are drawn one
-/// after the other, in the order they came. The model knows nothing of accessibility or windows: what it needs comes in as
-/// values and closures. Nothing here takes a click.
+/// Moves each pen separately. Only the layer paints, picks and keeps the result.
 @MainActor
-public final class LiveMarks: ObservableObject {
-    @Published public private(set) var shown: [LiveMark] = []
-    /// The visible mark currently hovered so the person can dismiss it in one click.
-    @Published public private(set) var hoveredMarkID: String?
-    /// The screen you stepped back from: its marks are on its picture in the room meanwhile.
-    @Published public var away: CGRect?
+public final class LiveMarks {
+    public private(set) var shown: [LiveMark] = []
+    var layer: (([[String: Any]]) -> Void)?
+    private let colours = MacLook.current.rows(CursorLook.self).colours
     /// The AI's cursor flies to `to`; the value is how many seconds until it is there. Nil: it has none on this screen.
     public var lead: ((_ by: String, _ to: CGPoint) -> Double?)?
     /// The AI's pen: its point each frame while one of its marks is drawn, and nil once none is.
@@ -219,13 +234,11 @@ public final class LiveMarks: ObservableObject {
 
     // MARK: What it is told
 
-    /// Puts marks on the screen, in the order they came. An AI with `perAI` marks loses its oldest for the new one, but never what covers something.
+    /// Queue every stroke in order.
     /// `around`: what else is there, as far as anybody knows. Their words hide as little of it as they can.
     public func show(_ marks: [NewMark], around: [CGRect] = [], now: Double) {
         lastNow = now
         for mark in marks {
-            let mine = shown.filter { $0.by == mark.by && $0.leavingSince == nil && $0.kind != .cover }
-            if mark.kind != .cover, mine.count >= look.live.perAI, let oldest = mine.first { leave(oldest, now: now) }
             shown.append(makeMark(mark, around: around))
         }
         layOutWords()
@@ -240,45 +253,19 @@ public final class LiveMarks: ObservableObject {
                 && place.map { $0.contains(CGPoint(x: mark.ink.midX, y: mark.ink.midY)) } != false
         }
         for mark in gone { leave(mark, now: lastNow) }
-        if gone.contains(where: { $0.id == hoveredMarkID }) { hoveredMarkID = nil }
         layOutWords()
         return gone.count
     }
 
-    public func dismiss(_ id: String) {
-        guard let mark = shown.first(where: { $0.id == id && $0.leavingSince == nil }) else { return }
-        leave(mark, now: lastNow)
-        if hoveredMarkID == id { hoveredMarkID = nil }
-        layOutWords()
-    }
-
     public func clearAll() {
         for mark in shown where mark.leavingSince == nil { leave(mark, now: lastNow) }
-        hoveredMarkID = nil
         layOutWords()
-    }
-
-    /// The 24x24 dismiss pill frame at the top-right corner of a mark, in global screen points.
-    public func dismissButtonRect(for mark: LiveMark) -> CGRect {
-        let box = mark.reach
-        let size: CGFloat = 24
-        return CGRect(x: box.maxX - size * 0.35, y: box.minY - size * 0.35, width: size, height: size)
-    }
-
-    /// The active dismiss pill hit rects when the pointer hovers near a visible mark.
-    public var hoveredDismissRects: [CGRect] {
-        guard let id = hoveredMarkID,
-              let mark = shown.first(where: { $0.id == id && $0.leavingSince == nil && $0.opacity > 0.1 }) else {
-            return []
-        }
-        return [dismissButtonRect(for: mark)]
     }
 
     /// Once a frame. Costs nothing while there are no marks.
     public func step(now: Double) {
         guard !shown.isEmpty else {
             lastStep = nil
-            if hoveredMarkID != nil { hoveredMarkID = nil }
             return
         }
         let dt = min(max(now - (lastStep ?? now - 1 / 60), 0), 1 / 20)
@@ -287,12 +274,6 @@ public final class LiveMarks: ObservableObject {
         let reduce = Theme.Motion.reduce
         advance(now: now, reduce: reduce)
         settle(now: now, dt: dt)
-        let nextHover = shown.last(where: { mark in
-            guard mark.leavingSince == nil, mark.opacity > 0.1 else { return false }
-            let hoverZone = mark.reach.insetBy(dx: -24, dy: -24)
-            return hoverZone.contains(pointer) || dismissButtonRect(for: mark).insetBy(dx: -8, dy: -8).contains(pointer)
-        })?.id
-        if nextHover != hoveredMarkID { hoveredMarkID = nextHover }
         if !looking, now >= nextLook { lookAround(now: now) }
     }
 
@@ -305,7 +286,11 @@ public final class LiveMarks: ObservableObject {
         let made = LiveMark(id: mark.id, by: mark.by, name: who?.name ?? mark.by, kind: mark.kind, path: mark.path, view: mark.view, text: mark.text,
                             number: mark.number, says: mark.says, colour: who?.colour ?? 0, shape: shape, thing: thing,
                             toRect: toRect, spots: mark.at + (mark.to.map { [$0] } ?? []), atCount: mark.at.count, stay: mark.seconds)
-        made.wordsSize = mark.text.map { MarkWords.size($0, card: card) } ?? .zero
+        let shade = colours.indices.contains(made.colour) ? colours[made.colour].light : "#3478ea"
+        made.color = shape.covers ? look.cover.surface.light : mark.color ?? shade
+        made.width = mark.width ?? look.ink.width
+        made.layer = mark.layer
+        made.wordsSize = mark.text.map { MarkWords.size($0, card: card, fontSize: 16) } ?? .zero
         made.around = around.map { $0.offsetBy(dx: -thing.minX, dy: -thing.minY) }
         made.cover = mark.cover
         return made
@@ -407,11 +392,19 @@ public final class LiveMarks: ObservableObject {
                 if mark.opacity != next { mark.opacity = next }
             }
         }
+        var rows = [[String: Any]]()
         shown.removeAll { mark in
-            guard let since = mark.leavingSince, now - since >= look.leaveSeconds else { return false }
-            mark.cover = nil
-            return true
+            let gone = mark.leavingSince.map { now - $0 >= look.leaveSeconds } ?? false
+            // What covers something stays with whoever keeps it black for others.
+            let save = layer != nil && mark.cover == nil && mark.finishedAt != nil && mark.stay == nil && mark.leavingSince == nil
+                && mark.opacity == 1 && !mark.spots.contains { $0.look != nil }
+            if layer != nil, mark.startedAt != nil, gone || save || mark.changed || mark.sent?.part != mark.drawn || mark.sent?.alpha != mark.opacity {
+                rows.append(mark.frame(save: save, gone: gone))
+            }
+            if gone { mark.cover = nil }
+            return gone || save
         }
+        if !rows.isEmpty { layer?(rows) }
     }
 
     private func leave(_ mark: LiveMark, now: Double) {
@@ -459,8 +452,7 @@ public final class LiveMarks: ObservableObject {
                 if place(mark, thing: thing, to: toRect, now: now) { changed = true }
             }
         }
-        if changed { objectWillChange.send() }
-        layOutWords()
+        if changed { layOutWords() }
     }
 
     /// Moves a mark to where its thing is. Its ink moves along, and is made new only when the thing changed size.
@@ -470,11 +462,12 @@ public final class LiveMarks: ObservableObject {
         let resize = CGFloat(look.live.resizeMoreThan)
         let resized = abs(thing.width - mark.thing.width) > resize || abs(thing.height - mark.thing.height) > resize
         let isLine = mark.kind == .arrow || mark.kind == .line
-        if resized || (isLine && to != mark.toRect) {
+        if resized || isLine {
             mark.shape = build(kind: mark.kind, path: mark.path, view: mark.view, seed: mark.id, thing: thing, to: to)
         } else {
             mark.shape = mark.shape.moved(by: CGPoint(x: thing.minX - mark.thing.minX, y: thing.minY - mark.thing.minY))
         }
+        mark.changed = true
         mark.thing = thing
         mark.toRect = to
         return true
@@ -486,10 +479,9 @@ public final class LiveMarks: ObservableObject {
     private func layOutWords() {
         let live = shown.filter { $0.leavingSince == nil }
         var taken: [CGRect] = []
-        var changed = false
         for mark in live where mark.hasWords {
             let origin: CGPoint
-            if mark.isNote {
+            if mark.isNote && taken.isEmpty {
                 origin = CGPoint(x: mark.thing.midX - mark.wordsSize.width / 2, y: mark.thing.minY)
             } else {
                 let others = live.filter { $0 !== mark }.map { $0.ink }
@@ -500,10 +492,10 @@ public final class LiveMarks: ObservableObject {
             taken.append(CGRect(origin: origin, size: mark.wordsSize))
             if mark.labelAt != origin {
                 mark.labelAt = origin
-                changed = true
+                mark.changed = true
             }
         }
-        if changed { objectWillChange.send() }
+
     }
 }
 
@@ -523,10 +515,10 @@ extension MarkShape {
 /// Where the words of a mark go, and how large they are.
 enum MarkWords {
     /// The box the words take, as a cursor's card draws its words: one line while they fit, more lines up to the card's width.
-    static func size(_ text: String, card: CursorCardRows) -> CGSize {
+    static func size(_ text: String, card: CursorCardRows, fontSize: CGFloat? = nil) -> CGSize {
         let sides = CGFloat(card.padding + card.wordsLeading)
         let most = CGFloat(card.maxWidth) - sides * 2
-        let font = NSFont.systemFont(ofSize: CGFloat(card.name.size), weight: weight(card.word.weight))
+        let font = NSFont.systemFont(ofSize: fontSize ?? CGFloat(card.name.size), weight: weight(card.word.weight))
         let box = (text as NSString).boundingRect(with: CGSize(width: most, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin],
                                                   attributes: [.font: font])
         let lines = ceil(box.height) + CGFloat(card.wordsLeading) * 2

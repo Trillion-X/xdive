@@ -458,7 +458,7 @@ import Testing
             }
             state.overlay.syncHearsPlace()
             try snap(name, width: size.width, height: size.height) {
-                OverlayRootView(model: model, cursors: cursors, marks: state.overlay.marks, hand: state.overlay.hand,
+                OverlayRootView(model: model, cursors: cursors, hand: state.overlay.hand,
                                 hoverGlanceState: state.overlay.actorHoverGlance.state, displayID: model.hearsDisplay,
                                 origin: .zero, size: size, visibleFrame: bounds)
             }

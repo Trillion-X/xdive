@@ -512,7 +512,7 @@ import Testing
 
         // Even when the overlay renders, no middle card appears and cardRect stays nil.
         let overlayWindow = hidden(
-            OverlayRootView(model: model, cursors: cursors, marks: state.overlay.marks, hand: state.overlay.hand,
+            OverlayRootView(model: model, cursors: cursors, hand: state.overlay.hand,
                             hoverGlanceState: state.overlay.actorHoverGlance.state, displayID: model.cardDisplay,
                             origin: .zero, size: OnePillTests.screen.bounds.size, visibleFrame: OnePillTests.screen.free),
             size: OnePillTests.screen.bounds.size

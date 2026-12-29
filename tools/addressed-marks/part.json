@@ -9,17 +9,6 @@
     "read-data/ink-fade.ts",
     "do-work/marks.mjs",
     "do-work/marks_store.py",
-    "do-work/record-mark-operation.ts",
-    "do-work/record-mark-style.ts",
-    "do-work/record-mark-tool.ts",
-    "show/AddressedMarkOverlay.tsx",
-    "show/MarkInputLayer.tsx",
-    "show/MarkSessionContext.tsx",
-    "show/MarkToolbar.tsx",
-    "show/keep-marks.ts",
-    "show/shown-marks.ts",
-    "show/use-board-ink-svg.ts",
-    "show/AddressedMarkLayer.tsx",
     "starting-marks.json"
   ]
 }

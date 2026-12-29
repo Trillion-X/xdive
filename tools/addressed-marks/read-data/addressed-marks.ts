@@ -31,6 +31,7 @@ export interface MarkCoordinatePoint {
 
 export interface MarkTextContent {
   content: string;
+  maxWidth?: number;
   fontFamily?: string;
   fontSize?: number;
   fontWeight?: string | number;
@@ -134,6 +135,7 @@ export interface MarkToolRecord {
 }
 
 export interface MarkMaterialPath {
+  group?: string;
   ref: string;
   targetKey: string;
   coordinateSet: MarkCoordinateSet;
@@ -323,6 +325,7 @@ function readTextContent(raw: unknown): MarkTextContent | undefined {
       : undefined;
   return {
     content,
+    maxWidth: firstNumber(raw, ['max_width', 'maxWidth']),
     fontFamily: firstText(raw, ['font_family', 'fontFamily', 'font']),
     fontSize,
     fontWeight,
@@ -685,6 +688,20 @@ function applyReferenceEffects(
         style: styles.get(styleRef) ?? path.style,
       });
     }
+  }
+
+  for (const [ref, value] of Object.entries(objectValue(effects.edit_by_ref))) {
+    const path = pathsByRef.get(ref);
+    if (!path) continue;
+    const edit = objectValue(value);
+    const style = mergeOperationStyle(path.style, edit.style);
+    const content = text(edit.content);
+    const fontSize = number(edit.font_size);
+    pathsByRef.set(ref, {
+      ...path, style,
+      ...('group' in edit ? {group: text(edit.group) || undefined} : {}),
+      ...(path.text ? {text: {...path.text, content: content || path.text.content, fontSize: fontSize ?? path.text.fontSize}} : {}),
+    });
   }
 
   const orderByRef = objectValue(effects.order_by_ref ?? effects.orderByRef);

@@ -622,7 +622,7 @@ struct EveryScreenPictures {
                 for isOpen in [false, true] {
                     drewCursor.noticeDetailsOpen = isOpen
                     try await draw("screen-overlay--on-the-cursor-notice-\(isOpen ? "open" : "closed")", .none, size: shotSize) {
-                        OverlayRootView(model: noticeModel, cursors: noticeCursors, marks: noticeOverlay.marks, hand: noticeOverlay.hand,
+                        OverlayRootView(model: noticeModel, cursors: noticeCursors, hand: noticeOverlay.hand,
                                         hoverGlanceState: noticeOverlay.actorHoverGlance.state, displayID: noticeModel.cardDisplay,
                                         origin: .zero, size: shotSize, visibleFrame: bounds).background(desk)
                     }
@@ -654,7 +654,7 @@ struct EveryScreenPictures {
                 hearOverlay.syncHearsPlace()
             }
             try await draw("screen-overlay--on-the-cursor-two-hearers", .none, size: shotSize) {
-                OverlayRootView(model: hearModel, cursors: hearCursors, marks: hearOverlay.marks, hand: hearOverlay.hand,
+                OverlayRootView(model: hearModel, cursors: hearCursors, hand: hearOverlay.hand,
                                 hoverGlanceState: hearOverlay.actorHoverGlance.state, displayID: hearModel.hearsDisplay,
                                 origin: .zero, size: shotSize, visibleFrame: bounds).background(desk)
             }

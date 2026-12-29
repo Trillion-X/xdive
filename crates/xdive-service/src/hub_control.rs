@@ -96,7 +96,6 @@ const SHARED_SURFACE_OPS: &[&str] = &[
     "chime",
     "surface_list",
     "surface_routes",
-    "surface_draw",
     "surface_stop",
     "surface_revoke",
     "share_grant",
@@ -421,16 +420,6 @@ pub fn classify_control_op(
                     .unwrap_or("display");
                 pub_req.insert("kind".to_string(), Value::String(sk.to_string()));
                 out.insert("prepared_req".to_string(), Value::Object(pub_req));
-            } else if other == "surface_draw" {
-                let mut draw_req = req_obj.clone();
-                let dk = req_obj
-                    .get("draw_kind")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .or(kind.as_deref().filter(|s| !s.is_empty()))
-                    .unwrap_or("");
-                draw_req.insert("kind".to_string(), Value::String(dk.to_string()));
-                out.insert("prepared_req".to_string(), Value::Object(draw_req));
             }
         }
         other if PARTY_DROP_OPS.contains(&other) => {

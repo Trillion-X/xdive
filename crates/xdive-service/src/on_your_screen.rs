@@ -274,6 +274,29 @@ mod tests {
     }
 
     #[test]
+    fn a_pen_layer_and_the_persons_edit_survive_a_restart() {
+        let dir = folder("pen-layer");
+        let (state, keeper) = service(&dir);
+        let line = json!({"id":"ring","layer_path":"/workspace/pen/blue","made_by":"blue","maker_name":"Blue",
+            "body":{"coordinate_sets":[{"points":[{"values":[90,100]},{"values":[110,100]}]}],"style":{"stroke":"#3478ea"}}});
+        let edit = json!({"id":"change","made_by":"actor:human","body":{"coordinate_sets":[],
+            "effects":{"edit_by_ref":{"ring:set:0":{"style":{"stroke":"#ff0000"}}}}}});
+        for op in [&line, &edit] {
+            assert_eq!(handle_post_marks(&state, op.to_string().as_bytes()).0, 200);
+        }
+        keeper.end();
+        let (state, keeper) = service(&dir);
+        let snapshot = state.http_state_snapshot();
+        assert_eq!(snapshot["operations"][0]["body"], line["body"]);
+        assert_eq!(snapshot["operations"][1]["body"], edit["body"]);
+        let layer = snapshot["layers"].as_array().unwrap().iter().find(|l| l["path"] == line["layer_path"]).unwrap();
+        assert_eq!(layer["made_by"], "blue");
+        assert_eq!(layer["name"], "Blue");
+        keeper.end();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn every_way_the_page_reads_a_line_survives_a_restart() {
         let dir = folder("sets");
         let (state, keeper) = service(&dir);

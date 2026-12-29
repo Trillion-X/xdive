@@ -32,9 +32,8 @@
   "points": { "thinAbove": 1500, "thinBy": 0.5 },
   "leaveSeconds": 0.3,
   "live": {
-    "_about": "How marks are put on the screen and kept there. fadeSeconds: how long a fade takes, when a mark is hidden by something lying over it, when it comes back, and when it fades in under Reduce Motion. perAI: most marks one AI keeps; the oldest makes room. manyAbove: when more marks than this wait for one AI, each takes manyShare of its time. lookEverySeconds and lookWhileMovingSeconds: how soon the places of marks are asked again, when nothing moved and while something did, and movingSeconds: how long a move counts as moving. resizeMoreThan: a thing that changed size by more than this (points) is drawn again. wordGap: the air between a mark and its words. noteFromTop and noteSide: a note without a thing is a square of noteSide points, centred across the screen the pointer is on, its top at noteFromTop of the screen's height.",
+    "_about": "How marks are put on the screen and kept there. fadeSeconds: how long a fade takes, when a mark is hidden by something lying over it, when it comes back, and when it fades in under Reduce Motion. manyAbove: when more marks than this wait for one AI, each takes manyShare of its time. lookEverySeconds and lookWhileMovingSeconds: how soon the places of marks are asked again, when nothing moved and while something did, and movingSeconds: how long a move counts as moving. resizeMoreThan: a thing that changed size by more than this (points) is drawn again. wordGap: the air between a mark and its words. noteFromTop and noteSide: a note without a thing is a square of noteSide points, centred across the screen the pointer is on, its top at noteFromTop of the screen's height.",
     "fadeSeconds": 0.15,
-    "perAI": 12,
     "manyAbove": 4,
     "manyShare": 0.5,
     "lookEverySeconds": 0.25,

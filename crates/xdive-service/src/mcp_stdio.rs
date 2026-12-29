@@ -461,7 +461,9 @@ pub(crate) fn dispatch_tool_call(ctx: &McpSessionContext, tool_name: &str, args:
         if tool_name == DESKTOP {
             return tool_error_result(crate::computer_rpc::desks::NOT_IN_THIS_VERSION);
         }
-        return tool_error_result(&format!("There is no tool called {tool_name}. Look at the list of tools again."));
+        // A chat that was open before an update still has the old name in its list.
+        let instead = manifest().moved.get(tool_name).cloned();
+        return tool_error_result(&instead.unwrap_or_else(|| format!("There is no tool called {tool_name}. Look at the list of tools again.")));
     }
     let request = Map::from_iter([
         ("tool".into(), json!(tool_name)),
@@ -636,6 +638,19 @@ mod tests {
             }
         });
         (McpSessionContext::new(McpStdioConfig { socket_path, hold_present: false, ..McpStdioConfig::default_from_env() }), told)
+    }
+
+    #[test]
+    fn a_tool_that_moved_says_what_to_call_instead() {
+        let (ctx, told) = connected("moved");
+        for (old, words) in &manifest().moved {
+            assert!(manifest().tools.iter().all(|tool| tool.id != *old), "{old} is still there");
+            assert!(manifest().tools.iter().any(|tool| words.contains(&tool.id)), "{words}");
+            let said = dispatch_tool_call(&ctx, old, &Map::new());
+            assert_eq!((&said["isError"], &said["content"][0]["text"]), (&json!(true), &json!(words)));
+        }
+        assert!(manifest().moved.contains_key("xdive_surface_draw"));
+        assert!(told.try_recv().is_err(), "the service was asked for a tool it no longer has");
     }
 
     #[test]

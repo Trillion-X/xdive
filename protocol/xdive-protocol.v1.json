@@ -5470,6 +5470,7 @@
             "null"
           ]
         },
+        "global": { "type": ["boolean", "null"] },
         "of": {
           "description": "How wide and high the picture is that this was measured in. Without of or drawing, use the newest picture.",
           "type": [
@@ -5512,6 +5513,9 @@
         "id": {
           "type": "string"
         },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "width": { "type": "number", "minimum": 0.5, "maximum": 128 },
+        "layer": { "type": "string" },
         "kind": {
           "enum": [
             "circle",
@@ -5607,6 +5611,7 @@
         "by": {
           "type": "string"
         },
+        "edit": { "type": "object", "required": ["action"] },
         "marks": {
           "type": "array",
           "items": {

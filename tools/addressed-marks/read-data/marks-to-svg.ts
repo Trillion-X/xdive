@@ -5,9 +5,7 @@
 // an OPAQUE overlay without knowing stroke structure — the decoupling contract: the board
 // never imports addressed-marks internals, it only receives this fragment + bounds.
 //
-// The geometry + style here MATCH the on-screen render (show/AddressedMarkLayer.tsx
-// `pathData`/`strokeFor`/`strokeWidthFor`) byte-for-byte so the export looks identical to
-// the canvas: `M x0 y0 L x1 y1 …` (+ ` Z` when closed), round caps, the style's
+// The export uses the geometry and style of the layer paths: `M x0 y0 L x1 y1 …` (+ ` Z` when closed), round caps, the style's
 // stroke/width/opacity, optional DATA-declared head segments (e.g. arrow chevrons), and
 // direct raw SVG `<text>` marks (zero bubble/box unless explicitly requested). Zero glow
 // by default.
@@ -47,7 +45,7 @@ function px(point: MarkCoordinatePoint, axis: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
 }
 
-/** Same `M/L … Z` builder the on-screen MarkPath uses (show/AddressedMarkLayer `pathData`). */
+/** The path in world coordinates. */
 function pathData(points: readonly MarkCoordinatePoint[], closed?: boolean): string {
   return points
     .map((point, index) => `${index === 0 ? 'M' : 'L'} ${px(point, X)} ${px(point, Y)}`)

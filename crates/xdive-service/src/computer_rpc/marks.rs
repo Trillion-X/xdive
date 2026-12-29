@@ -103,6 +103,9 @@ struct Asked {
     /// How wide and high the field is that the path was drawn in. Without it, the drawing's size or 100 by 100.
     view: Option<[f64; 2]>,
     keep: bool,
+    color: Option<String>,
+    width: Option<f64>,
+    layer: Option<String>,
     /// There is no such kind.
     unknown: Option<String>,
 }
@@ -148,7 +151,16 @@ impl Asked {
         if part.is_some() && end.is_empty() {
             end.push(Where::Screen);
         }
+        let color = text(req, "color").map(String::from);
+        if color.as_ref().is_some_and(|s| s.len() != 7 || !s.starts_with('#') || !s[1..].bytes().all(|c| c.is_ascii_hexdigit())) {
+            return Err("Give color as six hex digits after #.".into());
+        }
+        let width = req.get("width").and_then(Value::as_f64);
+        if width.is_some_and(|n| !(0.5..=128.0).contains(&n)) {
+            return Err("Give a width from 0.5 to 128 points.".into());
+        }
         let asked = Self {
+            color, width, layer: text(req, "layer").map(String::from),
             kind,
             at,
             to,
@@ -267,6 +279,7 @@ struct Drawing<'a> {
     by: Asking<'a>,
     client: &'a str,
     signs: String,
+    changes: Vec<String>,
     list: Option<AxSnapshotTable>,
     /// The number of the last step.
     step: u32,
@@ -277,13 +290,23 @@ impl ComputerRpcHub {
     /// why nothing was.
     pub fn op_mark(&self, state: &ServiceState, req: &Map<String, Value>) -> Result<Value, ServiceError> {
         let no = ServiceError::BadRequest;
-        if let Some(ids) = cleared(req.get("clear")) {
-            let gone = self.clear_marks(state, req, &ids, None)?;
+        if req.contains_key("surface_id") {
+            self.check_layer_access(state, req, &self.apps_in_use(), "Draw on the shared screen")?;
+            let connection = client(req);
+            if connection.is_empty() { return Err(no("A shared mark needs a connected pen.".into())); }
+            return state.surfaces_party().mark_on_surface(self, req, &shown_as(state, connection), connection);
+        }
+        self.is_open()?;
+        let clear = cleared(req.get("clear"));
+        if let Some(edit) = req.get("edit").filter(|v| !v.is_null()) {
+            if clear.is_some() { return Err(no("Clear and edit are separate actions.".into())); }
+            return self.layer_edit(state, req, edit);
+        }
+        if let Some(ids) = &clear {
             if ["at", "to", "box", "text", "draw", "marks"].iter().all(|field| req.get(*field).is_none_or(Value::is_null)) {
-                return Ok(Value::String(gone));
+                self.check_layer_access(state, req, &self.apps_in_use(), "Remove drawings from the screen")?;
+                return self.clear_marks(state, req, ids, None).map(Value::String);
             }
-        } else {
-            self.is_open()?;
         }
         let who = who(req);
         let asked = Asked::all(req).map_err(no)?;
@@ -309,12 +332,26 @@ impl ComputerRpcHub {
             self.may_look(None)?;
         }
         let list = if needs_ax { self.things_with(Some("*"), &policy, is_there) } else { None };
-        let mut drawing = Drawing { hub: self, client: client(req), by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
+        let mut drawing = Drawing { hub: self, client: client(req), by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), changes: Vec::new(), list, step: 0 };
         let each: Vec<(&Asked, _)> = asked.iter().flat_map(|mark| mark.each().into_iter().map(move |on| (mark, on))).collect();
+        // The pointing budget must never cut through a drawing.
         let at_once = rows().at_once;
-        let remainder_count = each.len().saturating_sub(at_once);
-        let ready: Vec<Result<Mark, String>> = each.into_iter().take(at_once).map(|(mark, (at, to))| drawing.ready(mark, at, to)).collect();
+        let limit = if each.iter().any(|(mark, _)| mark.keep || mark.path.is_some()) { each.len() } else { at_once };
+        let remainder_count = each.len().saturating_sub(limit);
+        let ready: Vec<Result<Mark, String>> = each.into_iter().take(limit).map(|(mark, (at, to))| drawing.ready(mark, at, to)).collect();
 
+        if clear.is_some() || asked.iter().any(|mark| mark.keep || mark.layer.is_some()) {
+            let question = if clear.is_some() { "Replace drawings on the screen" } else { "Draw on the screen layer" };
+            drawing.changes.extend(self.apps_in_use());
+            // A drawing they gave the AI already has a place. Nothing else on the screen is read.
+            let on_picture = clear.is_none() && asked.iter().all(|mark| mark.layer.is_none() && !mark.at.is_empty() && !mark.needs_look());
+            if on_picture {
+                self.check_mark_rules(state, req, &drawing.changes, question)?;
+            } else {
+                self.check_layer_access(state, req, &drawing.changes, question)?;
+            }
+        }
+        if let Some(ids) = clear { self.clear_marks(state, req, &ids, None)?; }
         let marks: Vec<&Value> = ready.iter().flatten().map(|mark| &mark.wire).collect();
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
         let answer = if marks.is_empty() { Value::Null } else { self.ask_app(client(req), "mark.show", &id, json!({ "cmd_id": id, "by": shown_as(state, &who), "marks": marks }), MAY_TAKE) };
@@ -371,6 +408,86 @@ impl ComputerRpcHub {
         Ok(Value::String(told.join("\n")))
     }
 
+    /// The app owns the current picture and the editor's undo stack. Never read the store
+    /// directly: it includes other displays, invisible layers and erased words.
+    pub(super) fn layer_edit(&self, state: &ServiceState, req: &Map<String, Value>, edit: &Value) -> Result<Value, ServiceError> {
+        let question = if edit["action"] == "read" { "Read the visible drawings" } else { "Change the visible drawings" };
+        self.check_layer_access(state, req, &self.apps_in_use(), question)?;
+        let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
+        let data = json!({"cmd_id": id, "by": shown_as(state, &who(req)), "marks": [], "edit": edit});
+        let answer = self.ask_app(client(req), "mark.show", &id, data, MAY_TAKE);
+        if answer["ok"] != true || answer["observed"]["drawing"].is_null() {
+            return Err(ServiceError::BadRequest("That drawing is unavailable or hidden. Check the visible layer and its permissions.".into()));
+        }
+        Ok(answer["observed"]["drawing"].clone())
+    }
+
+    fn check_layer_access(&self, state: &ServiceState, req: &Map<String, Value>, apps: &[String], question: &str) -> Result<(), ServiceError> {
+        self.may_look(None)?;
+        self.lock().may_look_at(None)?;
+        self.check_mark_rules(state, req, apps, question)
+    }
+
+    fn check_mark_rules(&self, state: &ServiceState, req: &Map<String, Value>, apps: &[String], question: &str) -> Result<(), ServiceError> {
+        if let Some((decision, rule)) = crate::owner_rules::check(state, &signs(state, req), apps, "mark", "") {
+            if decision == "off" { return Err(ServiceError::Forbidden(rule)); }
+            if decision == "ask" {
+                let me = state.whoami(client(req));
+                let who = (client(req), me["name"].as_str().or(me["kind"].as_str()));
+                if self.ask_the_person(who, "", question, "standard", Duration::from_secs(60), None) != Some(true) {
+                    return Err(ServiceError::Forbidden(rule));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The room has already mapped its points onto the owner's displays. The app still checks
+    /// every destination before returning the acknowledgement that allows delivery.
+    pub(crate) fn show_room_mark(&self, client: &str, by: &str, key: &str, kind: &str, mapped: &Value) -> Result<(), ServiceError> {
+        let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
+        if kind == "erase" {
+            let data = json!({"cmd_id":id, "by":by, "ids":[key]});
+            let result = self.ask_app(client, "mark.clear", &id, data, MAY_TAKE);
+            return if result["ok"] == true && result["observed"]["cleared"].as_u64().unwrap_or(0) > 0 {
+                Ok(())
+            } else {
+                Err(ServiceError::BadRequest("No such drawing on your layer.".into()))
+            };
+        }
+        let n = |field: &str| mapped[field].as_f64().ok_or_else(|| ServiceError::BadRequest(format!("Missing {field} on the shared surface.")));
+        let spot = |x:f64, y:f64, w:f64, h:f64| json!({"global":true,"x":x,"y":y,"w":w,"h":h});
+        let mut mark = json!({"id":key, "kind":kind, "says":kind});
+        for field in ["color", "width"] {
+            if let Some(value) = mapped.get(field) { mark[field] = value.clone(); }
+        }
+        let at = if matches!(kind, "arrow" | "line") {
+            mark["to"] = spot(n("screen_x2")?, n("screen_y2")?, 1.0, 1.0);
+            spot(n("screen_x1")?, n("screen_y1")?, 1.0, 1.0)
+        } else {
+            let (x,y) = (n("screen_x")?, n("screen_y")?);
+            match kind {
+                "circle" => {
+                    let r = n("radius_pt")?;
+                    spot(x-r, y-r, 2.0*r, 2.0*r)
+                }
+                "box" => spot(x,y,n("width_pt")?,n("height_pt")?),
+                _ => {
+                    mark["text"] = mapped["text"].clone();
+                    spot(x,y,1.0,1.0)
+                }
+            }
+        };
+        mark["at"] = json!([at]);
+        let data = json!({"cmd_id":id,"by":by,"marks":[mark]});
+        let result = self.ask_app(client, "mark.show", &id, data, MAY_TAKE);
+        let shown = &result["observed"]["marks"][0];
+        if result["ok"] != true || shown["ok"] != true || shown["id"] != key {
+            return Err(ServiceError::BadRequest(shown["why"].as_str().unwrap_or("The shared mark was refused.").into()));
+        }
+        Ok(())
+    }
+
     /// Takes away marks of this AI, all of them when no id is given. With a `place`, only those whose middle lies in it: a page that
     /// comes takes away what the AI drew there, and leaves what it shows somebody elsewhere.
     pub(crate) fn clear_marks(
@@ -423,6 +540,7 @@ impl Drawing<'_> {
             return Err(format!("Nothing was drawn there, because the person has a rule: {rule}."));
         }
 
+        if mark.keep || mark.layer.is_some() { self.changes.extend(apps); }
         let text = mark.text.as_ref().filter(|_| own.is_none());
         let mut did = if from == 0 { kind.without_at.as_ref().unwrap_or(&kind.did) } else { &kind.did }.clone();
         if text.is_some() && !did.contains("{text}") {
@@ -438,7 +556,10 @@ impl Drawing<'_> {
             "n" => step.to_string(),
             _ => format!("\"{}\"", text.map_or("", String::as_str)),
         });
-        let id = format!("m{}", NEXT_MARK_SEQ.fetch_add(1, Ordering::Relaxed));
+        // Saved strokes outlive a service restart.
+        static FIRST: OnceLock<u64> = OnceLock::new();
+        let first = FIRST.get_or_init(|| crate::state::now_unix_ms() as u64 * 1_000_000);
+        let id = format!("m{}", first + NEXT_MARK_SEQ.fetch_add(1, Ordering::Relaxed));
         let mut wire = json!({ "id": id, "kind": kind.id, "at": spots[..from].iter().map(|spot| &spot.wire).collect::<Vec<_>>(), "says": did });
         let view = mark.view.or_else(|| spots.first()?.view);
         for (key, value) in [
@@ -447,6 +568,9 @@ impl Drawing<'_> {
             ("number", kind.counts.then(|| json!(step))),
             ("draw", mark.path.as_ref().map(|path| json!(path))),
             ("view", view.map(|view| json!(view))),
+            ("color", mark.color.as_ref().map(|v| json!(v))),
+            ("width", mark.width.map(|v| json!(v))),
+            ("layer", mark.layer.as_ref().map(|v| json!(v))),
             ("seconds", (!mark.keep).then(|| json!(rows().seconds))),
         ] {
             if let Some(value) = value {

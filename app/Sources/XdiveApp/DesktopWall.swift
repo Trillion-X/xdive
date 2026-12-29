@@ -628,7 +628,6 @@ struct WallSpotView: View {
                 tile: tile,
                 cursors: controller.cursors,
                 screens: controller.ownScreens,
-                marks: controller.marks,
                 fills: true,
                 pinnedDrawings: controller.drawings(for: tile),
                 showsAuthorTags: false
@@ -813,7 +812,6 @@ struct DesktopPicture: View {
     var corner = Theme.Radius.card
     /// This Mac's own, for the place that shows them.
     var screens: OwnScreens?
-    var marks: LiveMarks?
     /// One that nearly has the shape of its place fills it. What is cut off is less than the bars beside it would show.
     var fills = false
     /// Sent drawings pinned on this surface. Wall thumbnails show clean strokes only (`showsAuthorTags = false`).
@@ -841,7 +839,7 @@ struct DesktopPicture: View {
                     }
             } else if let computer = tile.computer {
                 if computer.entry.isThisMac {
-                    if let screens, let cursors, let marks { ThisMacPicture(screens: screens, cursors: cursors, marks: marks, fills: fills) }
+                    if let screens, let cursors { ThisMacPicture(screens: screens, cursors: cursors, fills: fills) }
                 } else if let picture = computer.last?.picture {
                     // What it showed last stays, but nobody takes it for now: it's only clear while the computer answers.
                     StillPicture(image: picture, fills: fills).opacity(computer.state == .answers ? 1 : 0.45)
@@ -892,7 +890,6 @@ private struct MovingPicture: View {
 private struct ThisMacPicture: View {
     @ObservedObject var screens: OwnScreens
     let cursors: LiveCursors
-    let marks: LiveMarks
     var fills = false
 
     var body: some View {
@@ -901,7 +898,7 @@ private struct ThisMacPicture: View {
             let scale = DesktopWall.size(of: whole.size, in: place.size, fills: fills).width / max(1, whole.width)
             let left = (place.size.width - whole.width * scale) / 2, top = (place.size.height - whole.height * scale) / 2
             ForEach(screens.all) { screen in
-                OwnScreenPicture(screen, cursors: cursors, marks: marks, figure: max(scale, 0.45))
+                OwnScreenPicture(screen, cursors: cursors, figure: max(scale, 0.45))
                     .frame(width: screen.frame.width * scale, height: screen.frame.height * scale)
                     .offset(x: left + (screen.frame.minX - whole.minX) * scale, y: top + (screen.frame.minY - whole.minY) * scale)
             }
@@ -1037,7 +1034,6 @@ struct ComputerCard: View {
                             tile: spot.tile,
                             cursors: controller.cursors,
                             screens: controller.ownScreens,
-                            marks: controller.marks,
                             pinnedDrawings: pinnedDrawings,
                             showsAuthorTags: true,
                             onClearDrawing: { id in controller.clearDrawing(id: id, for: spot.tile) }
