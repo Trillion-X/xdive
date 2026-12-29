@@ -114,6 +114,12 @@ import XdiveCore
         #expect(hands.held.isEmpty && poster.log.map(\.0.kind) == [.keyUp])
     }
 
+    @Test func theDockIsKnownByItsProgram() {
+        let rows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        #expect(Set(rows.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t }).filter(Apps.isDock).count == 1)
+        #expect(!Apps.isDock(getpid()))
+    }
+
     /// Another running copy of xDive is xDive as well, and an app of somebody else isn't.
     @Test func whatIsXdive() throws {
         #expect(Apps.isXdive(getpid()) && Apps.isXdive(at: Bundle.main.bundleURL))

@@ -457,7 +457,8 @@ public enum Apps {
         return url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL || Bundle(url: url)?.bundleIdentifier == xdive
     }
 
-    static func isDock(_ pid: pid_t) -> Bool { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock" }
+    /// By its program: macOS doesn't always name the Dock among the running apps.
+    static func isDock(_ pid: pid_t) -> Bool { SecureFieldMask.processPath(pid) == "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock" }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
