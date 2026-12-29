@@ -2852,6 +2852,13 @@
           ],
           "description": "true: its program is closed, and it stands there because the person picked or pinned it. It wakes up when they speak."
         },
+        "can_hear": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the service can send words to this actor now. Omitted or null if unknown."
+        },
         "connections": {
           "description": "Every connection its chat has, and id is the one in use.",
           "type": [
@@ -3238,6 +3245,23 @@
         }
       ]
     },
+    "ElementRef": {
+      "type": "object",
+      "required": [
+        "table",
+        "n"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "WireCommand": {
       "x-swift": "WireCommand",
       "x-direction": "brain-to-client",
@@ -3290,21 +3314,11 @@
           }
         },
         "element": {
-          "type": "object",
-          "required": [
-            "table",
-            "n"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "table": {
-              "type": "string"
-            },
-            "n": {
-              "type": "integer",
-              "minimum": 1
-            }
-          }
+          "$ref": "#/$defs/ElementRef"
+        },
+        "window_element": {
+          "$ref": "#/$defs/ElementRef",
+          "description": "The control that names the window for a coordinate command."
         },
         "ax_only": {
           "description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
@@ -3371,6 +3385,9 @@
         "by": {
           "type": "string",
           "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
+        "element": {
+          "$ref": "#/$defs/ElementRef"
         },
         "cmd_id": {
           "type": "string"
@@ -3967,6 +3984,10 @@
         },
         "text": {
           "type": "string"
+        },
+        "partial": {
+          "type": "boolean",
+          "description": "True while the words may still change."
         },
         "final": {
           "type": "boolean"
