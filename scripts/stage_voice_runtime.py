@@ -1,4 +1,5 @@
 """Stage the pinned Apple silicon runtime before signing nested code."""
+
 import hashlib
 import json
 import shutil
@@ -23,8 +24,9 @@ def stage(row, cache, dest):
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=cache) as scratch:
             partial = Path(scratch) / archive.name
-            subprocess.run(["curl", "-fsSL", "--proto", "=https", "--retry", "2",
-                            "-o", str(partial), row["url"]], check=True)
+            subprocess.run(
+                ["curl", "-fsSL", "--proto", "=https", "--retry", "2", "-o", str(partial), row["url"]], check=True
+            )
             with partial.open("rb") as stream:
                 verify(stream, row["sha256"])
             partial.replace(archive)

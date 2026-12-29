@@ -6,6 +6,7 @@ The first argument is the computer's entry: "jobs", a command that prints the na
 The person's own computer also gets "ais" with each question, the processes that hold the AIs' connections to xdive. It answers with "reached",
 {the address ssh goes to: those of them that have a line to it now}.
 """
+
 import ctypes
 import json
 import math
@@ -67,7 +68,9 @@ def seconds(text):
 
 def programs():
     """{number: (parent, seconds it has run, seconds it has computed, its words)}"""
-    said = subprocess.run(["ps", "-Awwo", "pid=,ppid=,etime=,time=,args="], capture_output=True, text=True, errors="replace").stdout
+    said = subprocess.run(
+        ["ps", "-Awwo", "pid=,ppid=,etime=,time=,args="], capture_output=True, text=True, errors="replace"
+    ).stdout
     found = {}
     for line in said.splitlines():
         parts = line.split(None, 4)
@@ -102,10 +105,15 @@ def jobs():
     if not ENTRY.get("jobs"):
         return []
     try:
-        said = subprocess.run(["sh", "-c", ENTRY["jobs"]], capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL).stdout
+        said = subprocess.run(
+            ["sh", "-c", ENTRY["jobs"]], capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL
+        ).stdout
         named = [(one["what"], one) for one in json.loads(said) if isinstance(one.get("what"), str)]
         # Those somebody gave a name come first.
-        return [{**one, "what": job_name(what)} for what, one in sorted(named, key=lambda each: job_name(each[0]) != each[0])]
+        return [
+            {**one, "what": job_name(what)}
+            for what, one in sorted(named, key=lambda each: job_name(each[0]) != each[0])
+        ]
     except (subprocess.TimeoutExpired, ValueError, TypeError, AttributeError):
         return []
 
@@ -119,7 +127,10 @@ def last_lines(path, most=14):
     except (OSError, TypeError):
         return []
     text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07?", "", text)
-    lines = [re.sub(r"[^\S ]|[^ -~\u00a0-\uffff]", "", line.rsplit("\r", 1)[-1]).rstrip()[:160] for line in text.replace("\r\n", "\n").split("\n")]
+    lines = [
+        re.sub(r"[^\S ]|[^ -~\u00a0-\uffff]", "", line.rsplit("\r", 1)[-1]).rstrip()[:160]
+        for line in text.replace("\r\n", "\n").split("\n")
+    ]
     return [line for line in lines if line][-most:]
 
 
@@ -139,17 +150,30 @@ class Screen:
         self.G, self.I, self.F = (c.CDLL(kit % (name, name)) for name in ("CoreGraphics", "ImageIO", "CoreFoundation"))
         P, L, S = c.c_void_p, c.c_long, c.c_size_t
         for lib, name, back, takes in [
-            (self.G, "CGMainDisplayID", c.c_uint32, []), (self.G, "CGDisplayCreateImage", P, [c.c_uint32]), (self.G, "CGImageRelease", None, [P]),
-            (self.G, "CGImageGetWidth", S, [P]), (self.G, "CGImageGetHeight", S, [P]), (self.G, "CGDisplayIsAsleep", c.c_uint32, [c.c_uint32]),
-            (self.F, "CFDataCreateMutable", P, [P, L]), (self.F, "CFDataGetLength", L, [P]), (self.F, "CFDataGetBytePtr", P, [P]), (self.F, "CFRelease", None, [P]),
-            (self.F, "CFStringCreateWithCString", P, [P, c.c_char_p, c.c_uint32]), (self.F, "CFNumberCreate", P, [P, L, P]),
+            (self.G, "CGMainDisplayID", c.c_uint32, []),
+            (self.G, "CGDisplayCreateImage", P, [c.c_uint32]),
+            (self.G, "CGImageRelease", None, [P]),
+            (self.G, "CGImageGetWidth", S, [P]),
+            (self.G, "CGImageGetHeight", S, [P]),
+            (self.G, "CGDisplayIsAsleep", c.c_uint32, [c.c_uint32]),
+            (self.F, "CFDataCreateMutable", P, [P, L]),
+            (self.F, "CFDataGetLength", L, [P]),
+            (self.F, "CFDataGetBytePtr", P, [P]),
+            (self.F, "CFRelease", None, [P]),
+            (self.F, "CFStringCreateWithCString", P, [P, c.c_char_p, c.c_uint32]),
+            (self.F, "CFNumberCreate", P, [P, L, P]),
             (self.F, "CFDictionaryCreate", P, [P, P, P, L, P, P]),
-            (self.I, "CGImageDestinationCreateWithData", P, [P, P, S, P]), (self.I, "CGImageDestinationAddImage", None, [P, P, P]), (self.I, "CGImageDestinationFinalize", c.c_bool, [P]),
+            (self.I, "CGImageDestinationCreateWithData", P, [P, P, S, P]),
+            (self.I, "CGImageDestinationAddImage", None, [P, P, P]),
+            (self.I, "CGImageDestinationFinalize", c.c_bool, [P]),
         ]:
             call = getattr(lib, name)
             call.restype, call.argtypes = back, takes
         self.jpeg = self.F.CFStringCreateWithCString(None, b"public.jpeg", 0x08000100)
-        self.keys = [P.in_dll(self.I, name) for name in ("kCGImageDestinationImageMaxPixelSize", "kCGImageDestinationLossyCompressionQuality")]
+        self.keys = [
+            P.in_dll(self.I, name)
+            for name in ("kCGImageDestinationImageMaxPixelSize", "kCGImageDestinationLossyCompressionQuality")
+        ]
 
     def look(self, edge):
         c, F = ctypes, self.F
@@ -159,8 +183,14 @@ class Screen:
             return b""
         size, quality = c.c_int(edge), c.c_double(0.6)
         numbers = [F.CFNumberCreate(None, 9, c.byref(size)), F.CFNumberCreate(None, 13, c.byref(quality))]
-        wishes = F.CFDictionaryCreate(None, (c.c_void_p * 2)(*[key.value for key in self.keys]), (c.c_void_p * 2)(*numbers), 2,
-                                      c.addressof(c.c_byte.in_dll(F, "kCFTypeDictionaryKeyCallBacks")), c.addressof(c.c_byte.in_dll(F, "kCFTypeDictionaryValueCallBacks")))
+        wishes = F.CFDictionaryCreate(
+            None,
+            (c.c_void_p * 2)(*[key.value for key in self.keys]),
+            (c.c_void_p * 2)(*numbers),
+            2,
+            c.addressof(c.c_byte.in_dll(F, "kCFTypeDictionaryKeyCallBacks")),
+            c.addressof(c.c_byte.in_dll(F, "kCFTypeDictionaryValueCallBacks")),
+        )
         data = F.CFDataCreateMutable(None, 0)
         to = self.I.CGImageDestinationCreateWithData(data, self.jpeg, 1, None)
         self.I.CGImageDestinationAddImage(to, image, wishes)
@@ -180,7 +210,10 @@ def at_work(before, now, apart):
         if share >= AT_WORK and pid not in own and parent not in own and not words.startswith(THE_SYSTEMS_OWN):
             one = found.setdefault(name_of(words), [0.0, 0.0])
             found[name_of(words)] = [one[0] + share, max(one[1], age)]
-    return [{"name": name, "share": round(100 * share), "seconds": round(age)} for name, (share, age) in sorted(found.items(), key=lambda one: -one[1][0])[:8]]
+    return [
+        {"name": name, "share": round(100 * share), "seconds": round(age)}
+        for name, (share, age) in sorted(found.items(), key=lambda one: -one[1][0])[:8]
+    ]
 
 
 def address_in(words):
@@ -192,7 +225,7 @@ def address_in(words):
             return (host if ":" in host else host + ":" + port).removesuffix(":22")
         takes = next((at for at, letter in enumerate(word) if at and letter in "BbcDEeFIiJkLlmOoPpQRSWw"), None)
         if takes:
-            taken = word[takes + 1:] or next(words, "")
+            taken = word[takes + 1 :] or next(words, "")
             port = taken if word[takes] == "p" else port
 
 
@@ -235,7 +268,15 @@ def main():
                 named, asked = jobs(), time.monotonic()
             told = {
                 "busy": round(100 * (count[0] - load[0]) / max(1, count[1] - load[1])),
-                "jobs": [{"what": one["what"], "seconds": one.get("seconds"), "lines": last_lines(one.get("log")), "chat": one.get("chat")} for one in named],
+                "jobs": [
+                    {
+                        "what": one["what"],
+                        "seconds": one.get("seconds"),
+                        "lines": last_lines(one.get("log")),
+                        "chat": one.get("chat"),
+                    }
+                    for one in named
+                ],
                 "programs": at_work(before, now, max(0.2, apart)),
                 "ready": [name for name, port in ENTRY.get("answers", {}).items() if answers(port)],
                 "reached": reached(now, asks.get("ais", [])),
@@ -245,7 +286,9 @@ def main():
         if edge and MAC:
             screen = screen or Screen()
             picture = screen.look(edge)
-        sys.stdout.buffer.write(json.dumps({**told, "picture": len(picture)}, ensure_ascii=False).encode() + b"\n" + picture)
+        sys.stdout.buffer.write(
+            json.dumps({**told, "picture": len(picture)}, ensure_ascii=False).encode() + b"\n" + picture
+        )
         sys.stdout.buffer.flush()
 
 

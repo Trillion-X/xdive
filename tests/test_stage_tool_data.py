@@ -17,7 +17,9 @@ def pack(tmp_path: Path, script: str) -> subprocess.CompletedProcess[str]:
     for part in ("tools", "crates", "app"):
         (tmp_path / part).symlink_to(ROOT / part)
     (tmp_path / "xdive.app").mkdir()
-    return subprocess.run(["bash", tmp_path / "scripts/stage-tool-data.sh", tmp_path / "xdive.app"], capture_output=True, text=True)
+    return subprocess.run(
+        ["bash", tmp_path / "scripts/stage-tool-data.sh", tmp_path / "xdive.app"], capture_output=True, text=True
+    )
 
 
 def test_everything_a_packed_page_loads_is_packed(tmp_path):
