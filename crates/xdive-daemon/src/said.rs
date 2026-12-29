@@ -95,7 +95,7 @@ impl DaemonState {
     pub fn hand_over_with_epoch(&self, said: &Said, targets: &[String], origin_epoch: Option<u64>) -> Value {
         let effective_epoch = origin_epoch.unwrap_or_else(|| self.current_turn_epoch());
         // What an AI sends stands under its name, and reaches the others as its words, not as the person's.
-        let from = said.from.filter(|_| crate::surfaces_party::is_an_ai(said.from)).map(|ai| self.who(ai).map_or_else(|| "Another AI".to_string(), |who| who.call_name));
+        let from = said.from.map(|ai| self.who(ai).map_or_else(|| "Another AI".to_string(), |who| who.call_name));
         let (words, modality) = match &from {
             Some(name) => (crate::wake::words_of_an_ai(name, said.text), crate::wake::FROM_AN_AI),
             None => (said.text.to_string(), said.modality),

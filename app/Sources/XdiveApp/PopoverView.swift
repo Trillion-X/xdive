@@ -780,7 +780,7 @@ struct PopoverView: View {
                 if !isCutOff { brainProblem }
             } else if let problem = state.peerDispatchError, !problem.isEmpty {
                 NoticeLine(problem, symbol: "exclamationmark.circle", isProblem: true, press: problem == AppState.turnedOff ? "Turn it on" : nil,
-                           act: { if !state.pressedByAnAI() { state.turnMicrophoneOn() } }) { state.peerDispatchError = nil }
+                           act: { if !state.isReplayedInput() { state.turnMicrophoneOn() } }) { state.peerDispatchError = nil }
             }
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 ScreenOpener.open("screen:xdive/talk-moved-notice") { shortcutNotice(note) }
@@ -1366,7 +1366,7 @@ struct PopoverView: View {
 
                 if !isCutOff {
                     ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle, isActive: isLiveOn) {
-                        if !state.pressedByAnAI() { state.setLive(!isLiveOn) }
+                        if !state.isReplayedInput() { state.setLive(!isLiveOn) }
                     }
                     .xdiveTooltip(Self.liveButtonTooltip(isLiveOn: isLiveOn), visibleTriggerLabel: "Live")
 
@@ -1377,7 +1377,7 @@ struct PopoverView: View {
                             isActive: state.isMicOff,
                             tint: state.isMicOff ? P.cutaway : nil
                         ) {
-                            if !state.pressedByAnAI() { state.toggleMicMute() }
+                            if !state.isReplayedInput() { state.toggleMicMute() }
                         }
                         .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicOff))
                         .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicOff))
@@ -1715,7 +1715,7 @@ struct PopoverView: View {
 
     /// Whoever writes already meant to write, and the click only says to whom.
     private func talk(with ids: [String], pressedAFace: Bool = true) {
-        guard !state.pressedByAnAI() else { return }  // an AI may choose somebody, and the microphone stays as it is
+        guard !state.isReplayedInput() else { return }  // an AI may choose somebody, and the microphone stays as it is
         // The card of an AI chooses it, too, on the way to "Message" and "Open in". Those take this back in the same moment.
         pressed?.cancel()
         pressed = Task { @MainActor in
@@ -2448,7 +2448,7 @@ struct PopoverView: View {
             .zIndex(2)
         }
         .onChange(of: inlineChatDraft) { oldValue, newValue in
-            if oldValue.isEmpty && !newValue.isEmpty && !state.pressedByAnAI() { state.startsToWrite() }
+            if oldValue.isEmpty && !newValue.isEmpty && !state.isReplayedInput() { state.startsToWrite() }
             if newValue.isEmpty { state.boxShowsWhatWasSaid() }  // sent, or thrown away
             mentionPickerSuppressed = false
             mentionHighlightedIndex = 0
@@ -2727,7 +2727,7 @@ struct PopoverView: View {
                             Spacer(minLength: 6)
 
                             ScreenLookTactileButton(symbol: "mic.fill", variant: .subtle) {
-                                if !state.pressedByAnAI() { state.startTurnDictation() }
+                                if !state.isReplayedInput() { state.startTurnDictation() }
                             }
                             .accessibilityLabel("Dictate message")
                             .xdiveTooltip("Dictate")

@@ -185,6 +185,27 @@ class RoomDiarizationStore:
             "ignored_clusters": list(self.ignored_clusters.keys()),
         }
 
+    def query_turns(self, turns, *, person=None, cluster=None, start=None, end=None):
+        """Filter a room transcript by reviewed identity or cluster and overlapping time."""
+        if person is not None and cluster is not None:
+            raise ValueError("Choose a person or a cluster.")
+        reviewed = {alias: row for row in self.merged_clusters.values() for alias in row["aliases"]}
+        for turn in turns:
+            voice = turn["voice"]
+            if turn.get("ignored") or voice in self.ignored_clusters:
+                continue
+            if (start is not None and turn["end"] <= start) or (end is not None and turn["start"] >= end):
+                continue
+            if cluster is not None and voice != cluster:
+                continue
+            if voice in reviewed and not turn.get("person"):
+                record = self.prints.get(reviewed[voice]["merged_into_person"])
+                if record:
+                    turn = dict(turn, person=record["person"], who=record["name"], me=bool(record.get("me")))
+            if person is not None and turn.get("person") != person:
+                continue
+            yield turn
+
     def merge_cluster_into_person(
         self,
         voice_id: str,

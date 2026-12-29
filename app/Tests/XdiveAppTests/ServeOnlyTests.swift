@@ -149,7 +149,7 @@ import Testing
 
     @Test func anInjectedPressCannotGiveScreenAccess() {
         let (state, started) = newPerson()
-        state.pressedByAnAI = { true }
+        state.isReplayedInput = { true }
         state.letAIsSee(true)
         #expect(state.consent.accepted == nil && started().isEmpty)
     }

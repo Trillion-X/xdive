@@ -409,6 +409,9 @@ def name_spans(spans, vectors, prints, session=None, rules=None):
         {"start": float(s["start"]), "end": float(s["end"]), "who": None, "score": None, "voice": None, "unsure": []}
         for s in spans
     ]
+    if len(spans) != len(vectors):
+        raise Refused("Each speech segment needs one measurement or None.")
+    vectors = [unit(v, KINDS["voice"]["size"]) if v is not None else None for v in vectors]
     measured = [
         at
         for at, vector in enumerate(vectors)
@@ -446,15 +449,7 @@ def name_spans(spans, vectors, prints, session=None, rules=None):
     for answer in answers:
         if answer["voice"] and not answer["who"]:
             answer["voice"] = voice_of(session, answer["voice"])["id"]
-    # A stretch too short to measure takes the voice of the nearest measured stretch before it, else after it.
-    for index, answer in enumerate(answers):
-        if answer["voice"] is None:
-            order = list(range(index - 1, -1, -1)) + list(range(index + 1, len(answers)))
-            near = next(
-                (answers[at] for at in order if answers[at]["voice"] and answers[at]["score"] is not None), None
-            )
-            if near:
-                answer.update(who=near["who"], voice=near["voice"], unsure=near["unsure"])
+    # A gap may contain a different speaker. It carries no identity evidence.
     return answers, session
 
 
@@ -468,7 +463,7 @@ def speaker_label(answer, words=None):
     if names:
         listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} {words['or']} {names[-1]}"
         return words["unsure"].replace("{names}", listed)
-    return words["unknown"].replace("{voice}", answer.get("voice") or "")
+    return words["unknown"].replace("{voice}", answer["voice"]) if answer.get("voice") else "Unknown speaker"
 
 
 def speakers_of(segments, answers, join_within_seconds=2.0, words=None):
@@ -488,7 +483,7 @@ def speakers_of(segments, answers, join_within_seconds=2.0, words=None):
             "unsure": answer["unsure"],
         }
         last = turns[-1] if turns else None
-        if last and last["voice"] == entry["voice"] and entry["start"] - last["end"] <= join_within_seconds:
+        if last and entry["voice"] and last["voice"] == entry["voice"] and entry["start"] - last["end"] <= join_within_seconds:
             last["end"] = entry["end"]
             last["text"] = f"{last['text']} {entry['text']}".strip()
             last["score"] = (

@@ -9,7 +9,7 @@
 //!   the compiled `xdive-local-session` binary receives `tools[]` in `openai_chat` format +
 //!   shared instructions, executes multi-hop `tool_calls` over the live control socket (`tool_exec`),
 //!   obeys identical `drive_consent` refusal, and persists multi-turn JSONL history.
-//! - Proof 3: All 48 real `daemon-tools.json` schemas pass all 7 wire-lowering formats (Gemini
+//! - Proof 3: All 48 real `tools.json` schemas pass all 7 wire-lowering formats (Gemini
 //!   zero `type` arrays / zero `additionalProperties` / zero `anyOf` / enum budget <= 4096;
 //!   OpenAI strict `additionalProperties: false` + all keys required; MCP standard `annotations`),
 //!   progressive discovery (`xdive_find_tools` / `xdive_run_tool`, non-recursive) works on a
@@ -529,8 +529,8 @@ fn proof_1_unseen_realtime_ws_model_gets_shared_tools_and_enforces_same_gates() 
     assert_eq!(cid_c, "call-decide-forbid");
     assert_eq!(out_c["ok"], false, "xdive_decisions answer MUST be refused: {out_c}");
     assert!(
-        err_text(&out_c).contains("Only the person can answer"),
-        "expected ONLY_THE_PERSON_ANSWERS, got {out_c}"
+        err_text(&out_c).contains("Only the recipient"),
+        "expected a permission refusal, got {out_c}"
     );
 
     // Kick the actor, then verify Call D is REFUSED with KICKED_REFUSAL_ERROR!
@@ -567,7 +567,7 @@ fn proof_2_unseen_local_openai_http_model_executes_shared_tools_via_control_sock
 
     let (req_tx, req_rx) = mpsc::channel::<Value>();
     thread::spawn(move || {
-        for hop in 0..3 {
+        for hop in 0..7 {
             let Ok((mut stream, _)) = http_listener.accept() else { break };
             let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -716,9 +716,34 @@ fn proof_2_unseen_local_openai_http_model_executes_shared_tools_via_control_sock
     let hist_raw = fs::read_to_string(&hist_path).expect("read jsonl history");
     assert!(hist_raw.contains("Who is here and click Send?"));
     assert!(hist_raw.contains("Checked actors and respected drive refusal."));
+
+    // Two conversations, each resumed in a fresh child. Inspect the exact next model request.
+    for (id, words, own, other) in [
+        ("lisa", "Remember the plum", "", "kiwi"),
+        ("linda", "Remember the kiwi", "", "plum"),
+        ("lisa", "Which fruit?", "plum", "kiwi"),
+        ("linda", "Which fruit?", "kiwi", "plum"),
+    ] {
+        let mut child = Command::new(&bin)
+            .args(["--session", id, "--sessions-dir"]).arg(&sessions_dir)
+            .arg("--socket").arg(&sock_path)
+            .env("XDIVE_LOCAL_LLM_URL", &llm_url)
+            .env("XDIVE_LOCAL_LLM_MODEL", "unseen-local-llm-2030")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(words.as_bytes()).unwrap();
+        assert!(child.wait_with_output().unwrap().status.success());
+        let req = req_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let messages = req["messages"].as_array().unwrap();
+        let history: Vec<_> = messages.iter().filter(|m| m["role"] != "system").collect();
+        assert_eq!(history.last().unwrap()["content"], words);
+        assert_eq!(history.len(), if own.is_empty() { 1 } else { 3 });
+        assert!(history[0]["content"].as_str().unwrap().contains(own));
+        assert!(!history.iter().any(|m| m["content"].as_str().unwrap().contains(other)));
+        assert!(req["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "xdive_leave_call"));
+    }
 }
 
-/// Proof 3: All 48 real `daemon-tools.json` schemas pass all 7 wire formats, progressive
+/// Proof 3: All 48 real `tools.json` schemas pass all 7 wire formats, progressive
 /// discovery works on a 200-tool catalog, argument coercion & stale turn blocking work,
 /// and L101/L214 code invariants hold.
 #[test]
@@ -942,4 +967,61 @@ fn proof_3_all_48_schemas_lower_cleanly_progressive_discovery_and_l101_invariant
         .as_str()
         .unwrap_or("")
         .contains("crimson"));
+}
+
+#[test]
+fn permission_follows_the_connection_not_its_label() {
+    use xdive_daemon::grants::Grant;
+    let dir = temp_dir("permissions");
+    let mut cfg = DaemonConfig::default();
+    cfg.socket_path = dir.join("c.sock");
+    cfg.auto_approve_rules_path = dir.join("rules.json");
+    cfg.enable_native_engines = false;
+    let state = DaemonState::new(cfg);
+    for (kind, id) in [("human", "guest"), ("ai", "mcp_70"), ("raccoon", "person")] {
+        let req = json!({"actor":"actor:local","choice_id":"yes","grants":["answer_questions"]});
+        let ask = || dispatch_op(&state, "decision_respond", req.as_object().unwrap(), Some(id), Some(kind));
+        assert!(ask().unwrap_err().message().contains("Only the recipient"));
+        let scope = json!({"actor_id":"actor:local", "mode":"open"});
+        let open = || dispatch_op(&state, "party_set_mode", scope.as_object().unwrap(), Some(id), Some(kind));
+        assert!(open().is_err());
+        state.grants.set(id, [Grant::ManageRoom].into());
+        assert!(open().is_ok());
+        assert!(ask().unwrap_err().message().contains("Only the recipient"));
+        state.grants.set(id, [Grant::AnswerQuestions].into());
+        assert!(open().is_err());
+        assert!(ask().unwrap_err().message().contains("unknown decision"));
+        state.grants.set(id, Default::default());
+        assert!(ask().unwrap_err().message().contains("Only the recipient"));
+    }
+}
+
+#[test]
+fn room_members_are_identified_without_conferring_owner_authority() {
+    let mut cfg = DaemonConfig::default();
+    cfg.enable_native_engines = false;
+    let dir = temp_dir("room");
+    cfg.socket_path = dir.join("c.sock");
+    cfg.auto_approve_rules_path = dir.join("rules.json");
+    let state = DaemonState::new(cfg);
+    let basis = |n: usize| { let mut v = vec![0.0; 256]; v[n] = 1.0; v };
+    let prints: Vec<_> = ["Lisa", "Jibran", "Alec", "Linda"].iter().enumerate()
+        .map(|(i, name)| json!({"person":name, "name":name, "me":i==1, "samples":[basis(i)]})).collect();
+    let query = |vector: Vec<f64>, policy: &str| state.attribute_speaker(&json!({
+        "prints":prints, "vector":vector, "rules":{"room_policy":policy}
+    })).unwrap();
+    for (i, person) in prints.iter().enumerate() {
+        let result = query(basis(i), "enrolled_people");
+        assert_eq!(result["speaker_id"], person["person"]);
+        assert_eq!(result["admitted"], true);
+        assert_eq!(result["is_me"], i == 1);
+        assert_eq!(query(basis(i), "owner_only")["admitted"], i == 1);
+    }
+    let mut tie = basis(0);
+    tie[1] = 1.0;
+    for v in [tie, vec![], basis(5)] {
+        let result = query(v, "enrolled_people");
+        assert_eq!(result["admitted"], false);
+        assert_eq!(result["is_me"], false);
+    }
 }

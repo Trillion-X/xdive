@@ -94,7 +94,7 @@ impl VideoFrame {
     }
 }
 
-/// Open tool specification (matches `read-data/daemon-tools.json` descriptor shape).
+/// Open tool specification (matches `read-data/tools.json` descriptor shape).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveToolSpec {
     pub name: String,

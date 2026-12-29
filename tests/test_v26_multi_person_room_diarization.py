@@ -80,6 +80,10 @@ def test_v26_multi_person_enrolment_diarization_merge_and_ignore(tmp_path) -> No
     assert merged["voice_id"] == "voice-1"
     assert merged["merged_into_person"] == "person-five"
 
+    named = list(rd.RoomDiarizationStore(store_dir=tmp_path).query_turns(res["turns"], person="person-five"))
+    assert len(named) == 1 and named[0]["who"] == "Person Five"
+    assert res["turns"][2]["person"] is None
+
     # Ignore voice-2 & read back
     ignored = store.ignore_cluster("voice-2", reason="hallway_tv")
     assert ignored["voice_id"] == "voice-2"
@@ -124,3 +128,39 @@ def test_v26_sub_ms_speaker_matching_benchmark() -> None:
     mx = latencies_ms[-1]
     print(f"\n[BENCH V26 best_of 4-profile 256-dim 1000-iter] p50={p50:.4f}ms p99={p99:.4f}ms max={mx:.4f}ms")
     assert p50 <= 1.0
+
+
+def test_room_queries_use_measured_speakers_and_leave_gaps_unnamed(tmp_path):
+    store = rd.RoomDiarizationStore(store_dir=tmp_path)
+    names = ["Lisa", "Jibran", "Alec", "Linda"]
+    for i, name in enumerate(names):
+        store.enrol_person(name, [_basis_vec(i)], consent="Synthetic fixture", me=i == 1)
+    store = rd.RoomDiarizationStore(store_dir=tmp_path)
+    spans = [{"start": i * 4, "end": i * 4 + 3, "text": str(i)} for i in range(7)]
+    vectors = [_basis_vec(i) for i in range(4)] + [None, _basis_vec(7), _basis_vec(0)]
+    turns = store.diarize_room(spans, vectors)["turns"]
+    assert [t["who"] for t in turns[:4]] == names
+    assert [t["me"] for t in turns[:4]] == [False, True, False, False]
+    assert turns[4]["person"] is None and turns[4]["voice"] is None
+    assert [t["text"] for t in store.query_turns(turns, person="lisa", start=3)] == ["6"]
+    assert list(store.query_turns(turns, cluster="voice-1", end=20)) == []
+    assert list(store.query_turns(turns, cluster="voice-1")) == [turns[5]]
+    store.ignore_cluster("voice-1")
+    assert list(rd.RoomDiarizationStore(store_dir=tmp_path).query_turns(turns, cluster="voice-1")) == []
+    for invalid in (vectors[:-1], [[1.0]] + vectors[1:]):
+        with pytest.raises(rd.who_is_in.Refused):
+            store.diarize_room(spans, invalid)
+
+
+def test_room_threshold_and_ambiguous_matches():
+    store = rd.RoomDiarizationStore()
+    for i in (0, 1):
+        store.enrol_person(f"Sample {i}", [[float(n == i) for n in range(256)]], consent="Synthetic fixture")
+    def match(x, y):
+        v = [x, y, math.sqrt(1 - x*x - y*y)] + [0.0] * 253
+        return rd.who_is_in.best_of(v, list(store.prints.values()), store.rules)
+    limit = store.rules["person_at_least"]
+    assert match(limit, 0)[0]["id"] == "sample-0"
+    assert match(limit - 0.001, 0)[0] is None
+    who, _, unsure = match(0.69, 0.68)
+    assert who is None and len(unsure) == 2

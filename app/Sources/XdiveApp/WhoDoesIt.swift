@@ -73,12 +73,12 @@ struct WhoDoesIt<Beneath: View>: View {
                     HStack(spacing: Theme.Space.s8) {
                         if let turnOn, server.is_off == true, server.why == nil {
                             ScreenLookTactileButton(title: "Turn on", variant: .secondary) {
-                                guard !state.pressedByAnAI() else { return }
+                                guard !state.isReplayedInput() else { return }
                                 Task { problem = await turnOn(server) }
                             }
                         }
                         ScreenLookTactileButton(symbol: "trash", variant: .destructive, tooltip: "Remove \(server.label)") {
-                            guard !state.pressedByAnAI() else { return }
+                            guard !state.isReplayedInput() else { return }
                             Task { problem = await remove(server.id) }
                         }
                     }
@@ -101,7 +101,7 @@ struct WhoDoesIt<Beneath: View>: View {
             presenting: asking
         ) { asked in
             Button("Use \(asked.name)") {
-                guard !state.pressedByAnAI(), asksFor(asked.pick) == asked.company else { return }
+                guard !state.isReplayedInput(), asksFor(asked.pick) == asked.company else { return }
                 if state.consent.accepted != nil { state.consent.accept([asked.company]) }
                 save(asked.pick)
             }
@@ -112,7 +112,7 @@ struct WhoDoesIt<Beneath: View>: View {
     }
 
     private func choose(_ id: String, called name: String? = nil) {
-        guard !state.pressedByAnAI() else { return }
+        guard !state.isReplayedInput() else { return }
         if canAddServer, id == Self.addsServer {
             (isAdding, problem) = (true, nil)
         } else if let company = asksFor(id) {
@@ -133,7 +133,7 @@ struct WhoDoesIt<Beneath: View>: View {
     private var canAdd: Bool { ![name, address].contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
 
     private func addServer() {
-        guard !state.pressedByAnAI(), canAdd, !isTrying else { return }
+        guard !state.isReplayedInput(), canAdd, !isTrying else { return }
         isTrying = true
         Task {
             let new = await add(name, address, more.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -202,10 +202,10 @@ struct WhoHearsOrSpeaks: View {
         let name = engines.first { $0.id == about?.hears }?.name ?? model
         return SettingsRow(title: name, subtitle: problem ?? about?.bytes.formatted(.byteCount(style: .file)), subtitleColor: problem == nil ? P.ink3 : P.cutaway) {
             ScreenLookTactileButton(symbol: "trash", variant: .destructive, tooltip: "Remove \(name)") {
-                guard !state.pressedByAnAI() else { return }
+                guard !state.isReplayedInput() else { return }
                 Task {
                     let words = BigQuestionWords("Remove \(name)?", text: "You can download it again.", press: "Remove", later: "Keep it", takesAway: true)
-                    guard await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("waveform") }).answer == .press, !state.pressedByAnAI() else { return }
+                    guard await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("waveform") }).answer == .press, !state.isReplayedInput() else { return }
                     await models.remove(model)
                     await store.refresh()
                 }
@@ -239,7 +239,7 @@ struct VoiceChoiceRow<Beside: View>: View {
     let picked: String?
     let options: [ScreenLookDropdownOption<String>]
     @ObservedWhileSeen var store: VoiceStackStore
-    let pressedByAnAI: () -> Bool
+    let isReplayedInput: () -> Bool
     @ViewBuilder let beside: () -> Beside
     @ViewState private var picking: String?
     @ViewState private var problem: String?
@@ -250,7 +250,7 @@ struct VoiceChoiceRow<Beside: View>: View {
                 beside()
                 ScreenLookDropdown(
                     selection: Binding(get: { picking ?? picked ?? "" }, set: { id in
-                        guard !pressedByAnAI() else { return }
+                        guard !isReplayedInput() else { return }
                         picking = id
                         Task {
                             problem = await store.update([key: id])

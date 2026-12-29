@@ -3,7 +3,7 @@
 //! CLI shell, realtime WebSocket sessions, chat-completions HTTP sessions, and in-process helpers).
 //!
 //! Zero vendor, model, voice, or platform proper nouns live here: all tool entries and wire-format
-//! rules come strictly from open DATA (`read-data/daemon-tools.json` and `read-data/tool-wire-formats.json`).
+//! rules come strictly from open DATA (`read-data/tools.json` and `read-data/tool-wire-formats.json`).
 
 use crate::endpoint_cfg::{simple_json_request, NoAnswer};
 use crate::mcp_ops::{build_control_request, format_listen_result, unwrap_control_response};
@@ -23,7 +23,7 @@ pub const RUN_TOOL_NAME: &str = "xdive_run_tool";
 pub const MAY_I_TOOL_NAME: &str = "xdive_may_i";
 pub const VIRTUAL_DISPLAY_TOOL_NAME: &str = "xdive_virtual_display";
 
-const ONLY_THE_PERSON_ANSWERS: &str = "Only the person can answer a question. Their answer comes to you as a message; xdive_decisions with status \"resolved\" lists the answered ones.";
+
 
 fn default_true() -> bool {
     true
@@ -168,7 +168,7 @@ impl ToolsCatalog {
 pub fn catalog() -> &'static ToolsCatalog {
     static CATALOG: OnceLock<ToolsCatalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        ToolsCatalog::from_json_str(include_str!("../read-data/daemon-tools.json"))
+        ToolsCatalog::from_json_str(include_str!("../read-data/tools.json"))
             .expect("valid embedded tool catalog")
     })
 }
@@ -1299,6 +1299,9 @@ pub fn run_tool_with_catalog(
         );
     }
 
+    if caller.client_id.is_none() {
+        return error_outcome(tool_name, "A participant connection is required.".into(), true, started);
+    }
     if tool.id != "xdive_leave_call" {
         if let Some(ref actor) = caller.actor_key {
             let mut probe = Map::new();
@@ -1420,6 +1423,11 @@ fn run_say_tool(
     kind: Option<&str>,
 ) -> Result<Value, String> {
     let wait = ask.remove("wait_s").filter(|w| !w.is_null());
+    if ask.get("synthesize_only") != Some(&Value::Bool(true)) {
+        if let Some(answer) = client.and_then(|id| state.is_answered_for(id)) {
+            return Ok(answer);
+        }
+    }
     let mut said = crate::socket::dispatch_op(state, "say", &ask, client, kind)
         .map_err(|e| e.message().to_string())?;
     let Some(wait) = wait.filter(|_| said["kicked"] != true && said["answered"] != true) else {
@@ -1450,7 +1458,8 @@ fn run_decisions_tool(
 ) -> Result<Value, String> {
     let has = |key: &str| ask.contains_key(key);
     if has("decision_id") && (has("choice_id") || has("decision")) {
-        return Err(ONLY_THE_PERSON_ANSWERS.to_string());
+        return crate::socket::dispatch_op(state, "decision_respond", ask, client, kind)
+            .map_err(|e| e.message().to_string());
     }
     if !has("title") && !has("options") && !has("question") {
         return crate::socket::dispatch_op(state, "decisions_list", ask, client, kind)

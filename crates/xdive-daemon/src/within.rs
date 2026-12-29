@@ -7,8 +7,8 @@ use crate::state::DaemonState;
 use serde_json::{json, Map, Value};
 use std::sync::{Arc, Weak};
 
-/// Named like an AI's connection, so that nobody takes it for the person (`surfaces_party::is_an_ai`).
-const CONNECTION: &str = "mcp_within_";
+/// Reserved for connections made inside this process.
+const CONNECTION: &str = "conversation:";
 
 /// Is this the connection of an AI that lives in here? It is no row of its own: it speaks for a chat that has one.
 pub(crate) fn is_one(client: &str) -> bool {

@@ -68,7 +68,7 @@ fn named_list(args: &Value) -> Option<String> {
 
 /// The person is "You" unless their screen gives a name. An AI is always who its connection says.
 pub(crate) fn who(state: &DaemonState, client: Option<&str>, args: &Value) -> String {
-    if !crate::surfaces_party::is_an_ai(client) {
+    if !client.is_some() {
         return args["by"].as_str().map(str::trim).filter(|by| !by.is_empty()).unwrap_or("You").to_string();
     }
     let known = client.and_then(|client| state.chats().key_of(client)).and_then(|key| state.identities().get_identity(&key));
@@ -77,7 +77,7 @@ pub(crate) fn who(state: &DaemonState, client: Option<&str>, args: &Value) -> St
 
 /// What an AI's steps and tours are found by: its chat's lasting key, which a new name doesn't change.
 pub(crate) fn whose(state: &DaemonState, client: Option<&str>) -> String {
-    match client.filter(|_| crate::surfaces_party::is_an_ai(client)) {
+    match client.filter(|_| client.is_some()) {
         Some(client) => state.chats().key_of(client).unwrap_or_else(|| client.to_string()),
         None => "person".to_string(),
     }

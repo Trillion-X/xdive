@@ -1537,6 +1537,12 @@ impl VoiceRuntime {
         Self::selected_voice(&manifest, &cfg, preferred_id).cloned()
     }
 
+    /// A missing transport must not inherit the default voice of a different conversation.
+    pub(crate) fn voice_for_delivery(&self, id: &str) -> Option<Value> {
+        let manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_voice_engines_path_for(&self.config_path));
+        Self::find_voice_engine(&manifest, id).cloned()
+    }
+
     fn find_voice_engine<'a>(manifest: &'a Value, id_or_alias: &str) -> Option<&'a Value> {
         let engines = manifest["engines"].as_array()?;
         engines

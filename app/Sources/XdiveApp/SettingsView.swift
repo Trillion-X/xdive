@@ -616,7 +616,7 @@ struct SettingsGeneralPane: View {
                     subtitleColor: P.ink2,
                     help: SettingsHelpCatalog.inputMode
                 ) {
-                    ModeSegments(mode: Binding(get: { state.mode }, set: { if !state.pressedByAnAI() { state.mode = $0 } }), driveAllowed: state.driveConsent)
+                    ModeSegments(mode: Binding(get: { state.mode }, set: { if !state.isReplayedInput() { state.mode = $0 } }), driveAllowed: state.driveConsent)
                 }
 
                 SettingsRow(
@@ -749,7 +749,7 @@ struct SettingsSafetyPane: View {
                 SettingsToggleRow(
                     title: SettingsHelpCatalog.allowDrive.title,
                     help: SettingsHelpCatalog.allowDrive,
-                    isOn: Binding(get: { state.driveConsent }, set: { if !state.pressedByAnAI() { state.driveConsent = $0 } })
+                    isOn: Binding(get: { state.driveConsent }, set: { if !state.isReplayedInput() { state.driveConsent = $0 } })
                 )
 
                 SettingsRow(title: "Stop everything") {
@@ -1237,9 +1237,9 @@ struct SettingsVoicePane: View {
                 )
                 WhoHearsOrSpeaks(part: .speaking, state: state, store: store, models: models)
                 if let now = store.snapshot, let voices = now.engine(.speaking, now.picked(.speaking))?.voiceOptions, !voices.isEmpty {
-                    VoiceChoiceRow(title: "Voice", key: "tts_voice", picked: now.active.tts_voice, options: voices, store: store, pressedByAnAI: state.pressedByAnAI) {
+                    VoiceChoiceRow(title: "Voice", key: "tts_voice", picked: now.active.tts_voice, options: voices, store: store, isReplayedInput: state.isReplayedInput) {
                         ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, tooltip: "Play a sample") {
-                            guard !state.pressedByAnAI() else { return }
+                            guard !state.isReplayedInput() else { return }
                             isPlaying = true
                             Task {
                                 // When nobody could say it, the row above says why.
@@ -1280,7 +1280,7 @@ struct SettingsVoicePane: View {
                         VoiceChoiceRow(title: "When they may interrupt you", subtitle: picked.description, key: "ai_interruption_mode", picked: picked.id, options: modes.map {
                             ScreenLookDropdownOption(value: $0.id, label: $0.label, subtitle: $0.description,
                                                      symbol: $0.allow_mid_sentence_interjection == true ? "bubble.left.and.bubble.right" : "hand.raised")
-                        }, store: store, pressedByAnAI: state.pressedByAnAI) {}
+                        }, store: store, isReplayedInput: state.isReplayedInput) {}
                     }
                 }
                 SettingsToggleRow(

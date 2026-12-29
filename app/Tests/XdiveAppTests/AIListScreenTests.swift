@@ -272,7 +272,7 @@ private final class PretendMic: MicrophoneStreaming {
         state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
         state.recordReadiness = { _ in }
         state.overlay.opensWindows = false
-        state.pressedByAnAI = { false }  // other tests run beside this one, and there an AI may be pressing
+        state.isReplayedInput = { false }  // other tests run beside this one, and there an AI may be pressing
         state.session = ClientSession(config: SessionConfig(), overlay: state.overlay)
         state.wire(state.session!)
     }
@@ -417,7 +417,7 @@ extension ActorListScrollTests {
         let state = stage.state
         state.consent = Disclosure.Consent(accepted: Set(state.recipients))
         state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
-        state.pressedByAnAI = { false }
+        state.isReplayedInput = { false }
         state.startAudioWatch = { _ in {} }
         state.recordReadiness = { _ in }
         state.schedulePermissionCheck = { _ in }
@@ -738,11 +738,11 @@ extension ActorListScrollTests {
         stage.letsYouTalk()
         for isOpen in [false, true] {
             if isOpen {
-                stage.state.pressedByAnAI = { false }
+                stage.state.isReplayedInput = { false }
                 try await stage.choose(0)
                 try #require(stage.mic.isOpen)
             }
-            stage.state.pressedByAnAI = { true }
+            stage.state.isReplayedInput = { true }
             try await stage.choose(0)
             #expect(stage.mic.isOpen == isOpen)
             try await stage.choose(0)

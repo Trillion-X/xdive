@@ -523,7 +523,7 @@ final class AppState: ObservableObject {
         let fallback = cleaned.flatMap { $0.isEmpty || $0.lowercased() == "xdive" ? nil : $0 }
         let who = resolveNoticeActor(by: cleaned) ?? fallback
         overlay.model.tell(Self.modeHeldNoticeText, id: Self.modeHeldNoticeID, by: who, button: "Let them") { [weak self] in
-            guard let self, !pressedByAnAI() else { return }
+            guard let self, !isReplayedInput() else { return }
             mode = .background
         }
     }
@@ -841,7 +841,7 @@ final class AppState: ObservableObject {
         // No 'by' here. Even a visible cursor must leave this one in the bell.
         overlay.model.tell("\(whose) isn't here right now. You hear another one until it's back.",
                            id: id, button: "Pick another", close: "OK", isQuiet: true, dismissOnPress: false) { [weak self] in
-            guard let self, !pressedByAnAI() else { return }
+            guard let self, !isReplayedInput() else { return }
             onPickVoice?(change.key)
         }
     }
@@ -855,7 +855,7 @@ final class AppState: ObservableObject {
     @MainActor private func isStuck(_ words: String, until place: String?) {
         guard let pane = SettingsView.Pane.allCases.first(where: { $0.address == place }) else { return overlay.model.clearNotice(id: Self.stuckNoticeID) }
         overlay.model.tell(words, id: Self.stuckNoticeID, button: "Open Settings") { [weak self] in
-            guard let self, !pressedByAnAI() else { return }
+            guard let self, !isReplayedInput() else { return }
             openSettings(pane)
         }
     }
@@ -881,7 +881,7 @@ final class AppState: ObservableObject {
             isQuiet: true
         ) { [weak self] takeBack in
             guard let self else { return nil }
-            guard !self.pressedByAnAI() else { return "Only you can answer this." }
+            guard !self.isReplayedInput() else { return "Only you can answer this." }
             guard let problem = await self.voiceStack.answerExternalChange(takeBack: takeBack, mark: mark) else { return nil }
             return problem == Self.noService ? problem : (takeBack ? "Couldn't undo it. Try again." : "Couldn't save that. Try again.")
         }
@@ -976,7 +976,7 @@ final class AppState: ObservableObject {
     /// The line about a missing permission. It goes when the permission is there.
     private var permissionLine: String?
     /// An AI's press is never the person's choice to be heard. Replaced in tests.
-    var pressedByAnAI: () -> Bool = { InjectedInput.pressed() }
+    var isReplayedInput: () -> Bool = { InjectedInput.pressed() }
     static let turnedOff = "You turned the microphone off, so nobody hears you."
     static let noService = "xdive isn't answering."
     /// Open-DATA peer catalog fetched from `GET /api/peer-catalog`.
@@ -1746,7 +1746,7 @@ final class AppState: ObservableObject {
             self?.resumeTalkingFromPill()
         }
         overlay.model.onTalk = { [weak self] in
-            guard let self, !pressedByAnAI() else { return }
+            guard let self, !isReplayedInput() else { return }
             turnMicrophoneOn()
             if overlay.model.isPenOut, !talkedBeforeThePen { talksWithThePen = live || wantsLive }
         }
@@ -1881,7 +1881,7 @@ final class AppState: ObservableObject {
     /// Settings > "What AIs see and know": whether AIs can see this screen at all. Only the person ever turns it on. Off: whoever looks stops at
     /// once, and whatever needs the screen next asks again.
     func letAIsSee(_ yes: Bool) {
-        guard !pressedByAnAI(), yes != (consent.accepted != nil) else { return }
+        guard !isReplayedInput(), yes != (consent.accepted != nil) else { return }
         (needsDisclosure, wantsLive) = (yes, false)
         if yes { return acceptDisclosure() }
         consent = Disclosure.Consent()  // first, so nothing that is starting right now gets a picture
@@ -4263,7 +4263,7 @@ final class AppState: ObservableObject {
 
     /// A press on one AI in the list opens the microphone now.
     var aPressOpensTheMicrophone: Bool {
-        !live && !listening && voiceCaptureMode != .turnDictate && !isMicMuted && !listeningOff && status == .connected && !pressedByAnAI() && !stayedClosed
+        !live && !listening && voiceCaptureMode != .turnDictate && !isMicMuted && !listeningOff && status == .connected && !isReplayedInput() && !stayedClosed
     }
     /// The last press on an AI didn't open it, so the next one lets them go.
     private var stayedClosed = false
@@ -4384,7 +4384,7 @@ final class AppState: ObservableObject {
     /// The person took the pen out. Showing and saying is one thing: they can talk while they draw, and the screen says who hears them. Not when
     /// they closed it the last time they drew, not when they turned it off, and not while another program has a microphone: that may be a call.
     func tookThePenOut() {
-        guard !live, !listening, voiceCaptureMode == .idle, !isMicMuted, !listeningOff, !staysClosedAtThePen, !pressedByAnAI(), disclosureAccepted,
+        guard !live, !listening, voiceCaptureMode == .idle, !isMicMuted, !listeningOff, !staysClosedAtThePen, !isReplayedInput(), disclosureAccepted,
               currentPermissions().microphone == .allowed, !microphoneIsTaken() else { return }
         setLive(true)
         talksWithThePen = live

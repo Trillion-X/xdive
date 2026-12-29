@@ -16,7 +16,6 @@ mod write;
 
 use crate::chats::LEFT;
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
-use crate::surfaces_party::is_an_ai;
 use happens::{Brings, Work};
 use play_moments::data::Data;
 use play_moments::keeper::{Asker, Keeper, Now, Out, Wrong};
@@ -369,7 +368,7 @@ pub(crate) const APP: &str = "xdive-app";
 /// An AI that asks is known by the lasting key of its chat, and its rows carry its name.
 fn asker(state: &DaemonState, client: Option<&str>) -> Option<Asker> {
     if client == Some(APP) { return None; }
-    let client = client.filter(|_| is_an_ai(client)).unwrap_or("mcp_unknown");
+    let client = client.unwrap_or("unknown");
     let key = state.chats().key_of(client).unwrap_or_else(|| client.split('#').next().unwrap_or(client).to_string());
     let name = state.chats().name_of(client).and_then(|name| happens::name_for_friends(&name)).unwrap_or_else(|| "An AI".to_string());
     Some(Asker { key, name })

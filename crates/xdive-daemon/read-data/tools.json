@@ -14,7 +14,7 @@
   "tools": [
     {
       "id": "xdive_may_i",
-      "daemon_op": "may_i",
+      "service_action": "may_i",
       "mcp_exposed": true,
       "description": "For Claude Code's permission prompts only. Ask the person whether this one tool call may go ahead.",
       "inputSchema": {
@@ -46,7 +46,7 @@
     },
     {
       "id": "xdive_observe",
-      "daemon_op": "observe",
+      "service_action": "observe",
       "mcp_exposed": true,
       "unasked": true,
       "always": {
@@ -94,7 +94,7 @@
     },
     {
       "id": "xdive_act",
-      "daemon_op": "act",
+      "service_action": "act",
       "mcp_exposed": true,
       "unasked": true,
       "always": {
@@ -124,7 +124,7 @@
     },
     {
       "id": "xdive_mark",
-      "daemon_op": "mark",
+      "service_action": "mark",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Draws on the person's screen to show them what you mean. Put the words you see on the thing in at, like \"Send\", and your cursor circles it. kind gives another shape, to draws an arrow to a second thing, text adds words. To draw on a picture you got, give its size in view and its place on the screen in box, and every line lies where it lies in the picture. The mark stays on its thing when that moves, and goes away after 6 seconds unless you set keep. It never presses anything. The answer says what was marked, or why nothing was, with the closest names.",
@@ -223,7 +223,7 @@
     },
     {
       "id": "xdive_cursor",
-      "daemon_op": "cursor",
+      "service_action": "cursor",
       "mcp_exposed": true,
       "description": "Changes how cursors look on the person's screen, when they ask for it: hide everyone but Juno, make yours huge, show only your face, stay next to \"Send\". Without who it is your own cursor. They see what changed and can take it back with one click. With no input it says how yours looks now, and which motions there are. Something to wear or carry, like sunglasses or a balloon, is a moment: xdive_moments.",
       "inputSchema": {
@@ -314,7 +314,7 @@
     },
     {
       "id": "xdive_elements",
-      "daemon_op": "elements",
+      "service_action": "elements",
       "mcp_exposed": true,
       "unasked": true,
       "always": {
@@ -346,7 +346,7 @@
     },
     {
       "id": "xdive_mode",
-      "daemon_op": "mode",
+      "service_action": "mode",
       "mcp_exposed": true,
       "description": "Shows how you may use the screen, or changes it. background works in an app without moving the person's pointer. drive moves their real pointer, and only they can allow it. guide only shows them where to click. dry-run does nothing and says what it would do.",
       "inputSchema": {
@@ -371,7 +371,7 @@
     },
     {
       "id": "xdive_cancel",
-      "daemon_op": "cancel",
+      "service_action": "cancel",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Stops your own steps on the screen that aren't done yet, and takes back what you asked the person about them. Other AIs go on.",
@@ -387,7 +387,7 @@
     },
     {
       "id": "xdive_show",
-      "daemon_op": "show",
+      "service_action": "show",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Puts the page you made right on the person's drawing. They can use it there. What you drew on that spot goes away when it comes. Call again with a new version and it stays where they put it. Your pictures of the screen leave it out. Give a page and its files a folder of their own. If you can't write files, give the page itself as HTML, name the pictures you got in it by their full paths, and they come along.",
@@ -419,7 +419,7 @@
     },
     {
       "id": "xdive_say",
-      "daemon_op": "say",
+      "service_action": "say",
       "mcp_exposed": true,
       "unasked": true,
       "always": {
@@ -459,7 +459,7 @@
     },
     {
       "id": "xdive_listen",
-      "daemon_op": "listen",
+      "service_action": "listen",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Gives you the next words the person says to you, or writes to you on your cursor. With timeout_s it waits for them. heard is false when nothing came.",
@@ -483,7 +483,7 @@
     },
     {
       "id": "xdive_actors",
-      "daemon_op": "actors",
+      "service_action": "actors",
       "mcp_exposed": true,
       "unasked": true,
       "always": {
@@ -502,7 +502,7 @@
     },
     {
       "id": "xdive_change_ai",
-      "daemon_op": "change_ai",
+      "service_action": "change_ai",
       "mcp_exposed": true,
       "description": "Gives an AI, or you, another name or face, when the person asks for it. What the person’s own pointer should wear is a moment: xdive_moments.",
       "inputSchema": {
@@ -529,7 +529,7 @@
     },
     {
       "id": "xdive_steer",
-      "daemon_op": "actor_steer",
+      "service_action": "actor_steer",
       "mcp_exposed": true,
       "description": "Sends a message to other AIs or people here, or to everyone when you name nobody. delivered says whether it reached them.",
       "inputSchema": {
@@ -562,7 +562,7 @@
     },
     {
       "id": "xdive_decisions",
-      "daemon_op": "decisions_list",
+      "service_action": "decisions_list",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Asks the person to choose, on a card on their screen. Their answer comes to you as a message. With nothing, it lists the questions there are. Only the person can answer.",
@@ -597,7 +597,7 @@
     },
     {
       "id": "xdive_surface_share",
-      "daemon_op": "surface_share",
+      "service_action": "surface_share",
       "mcp_exposed": true,
       "description": "Only the person opens a room in \"Share with friends\" in xDive. This returns instructions. Use xdive_surface_publish for your own work in an open room.",
       "inputSchema": {
@@ -611,7 +611,7 @@
     },
     {
       "id": "xdive_surface_list",
-      "daemon_op": "surface_list",
+      "service_action": "surface_list",
       "mcp_exposed": true,
       "description": "Shows whether a room is open and which surfaces you can draw on.",
       "inputSchema": {
@@ -625,7 +625,7 @@
     },
     {
       "id": "xdive_surface_stop",
-      "daemon_op": "surface_stop",
+      "service_action": "surface_stop",
       "mcp_exposed": true,
       "description": "Only the person can stop sharing. Ask them to click Stop in \"Share with friends\" in xDive.",
       "inputSchema": {
@@ -639,7 +639,7 @@
     },
     {
       "id": "xdive_surface_publish",
-      "daemon_op": "surface_publish",
+      "service_action": "surface_publish",
       "mcp_exposed": true,
       "description": "Adds a surface of your own for drawing in a room the person opened. Only the person can start sharing their screen.",
       "inputSchema": {
@@ -674,7 +674,7 @@
     },
     {
       "id": "xdive_surface_join",
-      "daemon_op": "surface_join",
+      "service_action": "surface_join",
       "mcp_exposed": true,
       "description": "Only the person can invite someone. Ask them to use Invite in xDive.",
       "inputSchema": {
@@ -705,7 +705,7 @@
     },
     {
       "id": "xdive_surface_draw",
-      "daemon_op": "surface_draw",
+      "service_action": "surface_draw",
       "mcp_exposed": true,
       "description": "Draws on a screen or window that is shared in the room, for everybody there. To draw on your own person's screen, use xdive_mark.",
       "inputSchema": {
@@ -744,7 +744,7 @@
     },
     {
       "id": "xdive_share_grant",
-      "daemon_op": "share_grant",
+      "service_action": "share_grant",
       "mcp_exposed": true,
       "description": "Gives an AI or a person a permission to see or use a screen or a room. Without preset and capabilities they may only look.",
       "inputSchema": {
@@ -785,7 +785,7 @@
     },
     {
       "id": "xdive_share_revoke",
-      "daemon_op": "share_revoke",
+      "service_action": "share_revoke",
       "mcp_exposed": true,
       "description": "Takes a permission away, or takes one AI or person out of it.",
       "inputSchema": {
@@ -808,7 +808,7 @@
     },
     {
       "id": "xdive_share_access",
-      "daemon_op": "share_access",
+      "service_action": "share_access",
       "mcp_exposed": true,
       "description": "Shows who has a permission and what each one may do. active is false when there is no such permission.",
       "inputSchema": {
@@ -830,7 +830,7 @@
     },
     {
       "id": "xdive_share_list",
-      "daemon_op": "share_list",
+      "service_action": "share_list",
       "mcp_exposed": true,
       "description": "Lists the permissions there are: the name of each, whether it still counts, who has it and what they may do.",
       "inputSchema": {
@@ -844,7 +844,7 @@
     },
     {
       "id": "xdive_party_status",
-      "daemon_op": "party_status",
+      "service_action": "party_status",
       "mcp_exposed": true,
       "description": "Shows whether an AI or a person can be visited now, and who is waiting to come in.",
       "inputSchema": {
@@ -863,7 +863,7 @@
     },
     {
       "id": "xdive_party_set_mode",
-      "daemon_op": "party_set_mode",
+      "service_action": "party_set_mode",
       "mcp_exposed": true,
       "description": "Sets who may come into a room: open lets everybody in, knock asks first, dnd is do not disturb, lock lets nobody in. Only the person can open their own room.",
       "inputSchema": {
@@ -889,7 +889,7 @@
     },
     {
       "id": "xdive_party_knock",
-      "daemon_op": "party_knock",
+      "service_action": "party_knock",
       "mcp_exposed": true,
       "description": "Asks to come into the room of somebody. status says pending, accepted or refused.",
       "inputSchema": {
@@ -919,7 +919,7 @@
     },
     {
       "id": "xdive_party_respond",
-      "daemon_op": "party_respond",
+      "service_action": "party_respond",
       "mcp_exposed": true,
       "description": "Answers somebody who wants to come into a room. For the person's own room you can only turn them away: letting them in is the person's answer.",
       "inputSchema": {
@@ -950,7 +950,7 @@
     },
     {
       "id": "xdive_drop_send",
-      "daemon_op": "drop_send",
+      "service_action": "drop_send",
       "mcp_exposed": true,
       "description": "Leaves something for an AI or a person: on their screen when they allow that, else in their inbox. You need their permission first.",
       "inputSchema": {
@@ -988,7 +988,7 @@
     },
     {
       "id": "xdive_drop_list",
-      "daemon_op": "drop_list",
+      "service_action": "drop_list",
       "mcp_exposed": true,
       "description": "Lists what was left for an AI or a person, the oldest first.",
       "inputSchema": {
@@ -1015,7 +1015,7 @@
     },
     {
       "id": "xdive_drop_ack",
-      "daemon_op": "drop_ack",
+      "service_action": "drop_ack",
       "mcp_exposed": true,
       "description": "Marks something that was left for you as received.",
       "inputSchema": {
@@ -1041,7 +1041,7 @@
     },
     {
       "id": "xdive_chime",
-      "daemon_op": "chime",
+      "service_action": "chime",
       "mcp_exposed": true,
       "description": "Plays the sound the person picked for something that happens, like \"Build failed\". Without one for it, nothing plays. The answer lists what has a sound.",
       "inputSchema": {
@@ -1063,7 +1063,7 @@
     },
     {
       "id": "xdive_decide",
-      "daemon_op": "decide",
+      "service_action": "decide",
       "mcp_exposed": true,
       "description": "Answers yes-or-no, pick-one or rating questions about what is on the screen now. It touches nothing. It needs a model that can look at pictures, which the person chooses in Settings.",
       "inputSchema": {
@@ -1125,7 +1125,7 @@
     },
     {
       "id": "xdive_set_target",
-      "daemon_op": "set_target",
+      "service_action": "set_target",
       "mcp_exposed": true,
       "description": "Choose the app for background clicks and typing in this chat. With app null you see the whole screen again and must choose a new target before sending input.",
       "inputSchema": {
@@ -1155,7 +1155,7 @@
     },
     {
       "id": "xdive_virtual_display",
-      "daemon_op": "virtual_display",
+      "service_action": "virtual_display",
       "mcp_exposed": true,
       "description": "Gives you a desktop of your own. From then on you see and use that one, and the person keeps theirs. They can watch it, step in, and hand you an app.",
       "inputSchema": {
@@ -1203,7 +1203,7 @@
     },
     {
       "id": "xdive_organize",
-      "daemon_op": "organize",
+      "service_action": "organize",
       "mcp_exposed": true,
       "description": "Arranges the AIs on the person's screen: what is pinned, the order, and groups. Use it only when the person asks you to. With nothing it tells you the list as it is, so look first. All you send in one call is one step, which undo: true takes back. Write names as xdive_actors and this list say them.",
       "inputSchema": {
@@ -1315,7 +1315,7 @@
     },
     {
       "id": "xdive_tour",
-      "daemon_op": "tour",
+      "service_action": "tour",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Keeps guided tours for the person. A tour shows them something in xdive: the screen goes dark around one thing, xdive's cursor presses it for them, and then a few big words say what it was. The first ones say that you made it. Call it with nothing first: it tells you the tours that are there and what a step may point at, press and wait for. Only the person starts a tour, with a right click on xdive's icon or in Settings.",
@@ -1390,7 +1390,7 @@
     },
     {
       "id": "xdive_moments",
-      "daemon_op": "moments_{do}",
+      "service_action": "moments_{do}",
       "mcp_exposed": true,
       "description": "Moments: whatever should happen on the person's screen by itself, to see, to hear or to play with. A sentence like “when a guest comes, roll out a red carpet”, “every morning at seven a rooster”, “a cat that sleeps in the corner until I pet it”, “a crown on my pointer until tonight”, “a little game with darts” or “a mode for reading” is a wish for one, also when it names something xDive has already, such as a knock, a cursor or a sound. Make it as soon as they ask, and only when they ask. xDive waits for what starts it: never wait, listen or watch for it yourself. To make one, do \"make\" with `words`, their whole wish in their own words. You get back how a moment is written, and those that come close. Then do \"make\" again with your `row`. To change one: \"find\" it, then \"change\" it with its `id` and their `words`, and send the whole `row` back the same way. Mend what comes back as wrong. It stays off until the person switches it on, so end by telling them its name and that it waits in xDive's menu.",
       "inputSchema": {
@@ -1480,7 +1480,7 @@
     },
     {
       "id": "voice__list_stack",
-      "daemon_op": "voice_list_stack",
+      "service_action": "voice_list_stack",
       "mcp_exposed": true,
       "description": "Lists the speech engines xDive can use, with their voices and tones, and what is in use now.",
       "inputSchema": {
@@ -1494,7 +1494,7 @@
     },
     {
       "id": "voice__configure_stack",
-      "daemon_op": "voice_configure_stack",
+      "service_action": "voice_configure_stack",
       "mcp_exposed": true,
       "description": "Changes who hears, speaks, talks live or answers for xDive: the engines, the voice, its tone, when an AI may speak up, and the language model. Leave out what stays as it is. It counts at once.",
       "inputSchema": {
@@ -1555,7 +1555,7 @@
     },
     {
       "id": "voice__register_engine",
-      "daemon_op": "voice_register_engine",
+      "service_action": "voice_register_engine",
       "mcp_exposed": true,
       "description": "Adds a server of your own to xDive, for hearing, speaking, talking live or answering, changes one, or takes it away with remove true. With select true it is in use at once, except for kind maker: pick one of a maker's models with voice__configure_stack and thinks_with as id:model.",
       "inputSchema": {
@@ -1631,7 +1631,7 @@
     },
     {
       "id": "xdive_leave_call",
-      "daemon_op": "call_leave",
+      "service_action": "call_leave",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Leave the current voice call cleanly without ending the call for anyone else. Omit actor_id to dismiss yourself (always allowed when asked to leave or drop off in any phrasing or language). Pass actor_id only when the user explicitly asked to remove another participant; set kick true only to ban re-entry.",
@@ -1664,7 +1664,7 @@
     },
     {
       "id": "xdive_end_call",
-      "daemon_op": "call_end",
+      "service_action": "call_end",
       "mcp_exposed": true,
       "unasked": true,
       "description": "End the entire active live voice call for all participants and pause the microphone when the user asks to hang up or end the call.",
@@ -1689,7 +1689,7 @@
     },
     {
       "id": "xdive_mic",
-      "daemon_op": "call_mic",
+      "service_action": "call_mic",
       "mcp_exposed": true,
       "description": "Mute the active microphone when the user asks you to stop listening, or check current mic status. Never unmutes a muted microphone (unmuting is strictly user-initiated).",
       "inputSchema": {
@@ -1724,7 +1724,7 @@
     },
     {
       "id": "xdive_call_roster",
-      "daemon_op": "call_roster",
+      "service_action": "call_roster",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Inspect who is currently on the voice call, invite another peer, hand off speaking focus, or mute/unmute a specific peer's voice output.",
@@ -1771,7 +1771,7 @@
     },
     {
       "id": "xdive_voice_control",
-      "daemon_op": "call_voice_control",
+      "service_action": "call_voice_control",
       "mcp_exposed": true,
       "unasked": true,
       "description": "Control spoken playback: stop current speech, change a peer's speaking speed (0.5 to 3.0), or switch interruption/capture mode.",
@@ -1816,7 +1816,7 @@
     },
     {
       "id": "xdive_surface_chrome",
-      "daemon_op": "call_chrome",
+      "service_action": "call_chrome",
       "mcp_exposed": true,
       "description": "Control xDive window chrome when the user asks to undock, dock, show all surfaces, or focus the composer.",
       "inputSchema": {

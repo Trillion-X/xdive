@@ -1124,28 +1124,29 @@ impl SurfacesPartyStore {
         req: &Map<String, Value>,
         client: Option<&str>,
     ) -> Result<Value, DaemonError> {
-        let ai = client.filter(|_| is_an_ai(client));
+        let session = crate::grants::resolve_user_session(state, client);
+        let restricted = !session.may(crate::grants::Grant::ManageRoom);
         let room_grant = || {
             req.get("target_type").or_else(|| req.get("scope")).and_then(Value::as_str).map(str::trim) == Some("surface-room")
                 || req.get("grant").and_then(Value::as_str).is_some_and(|g| g.trim().starts_with("grant:surface-room:"))
         };
         match op {
-            "surface_share" if ai.is_some() => Ok(json!({
+            "surface_share" if !session.may(crate::grants::Grant::PublishScreen) => Ok(json!({
                 "ok": false, "shared": false,
                 "message": "Ask the person to open \"Share with friends\" in xDive. Use xdive_surface_publish for your own work in their room."
             })),
-            "share_grant" | "share_revoke" if ai.is_some() && room_grant() => Err(DaemonError::Forbidden(
+            "share_grant" | "share_revoke" if restricted && room_grant() => Err(DaemonError::Forbidden(
                 "Only the person changes who may join their room.".into(),
             )),
             "surface_stop" | "surface_revoke" | "surface_join" | "surface_acl"
-                if ai.is_some() => Err(DaemonError::Forbidden("Only the person controls their room and its invitations in xDive.".into())),
-            "surface_list" if ai.is_some() || req.get("status_only") == Some(&Value::Bool(true)) => self.shared_surfaces(req),
-            "surface_routes" if ai.is_some() => Err(DaemonError::Forbidden("Only the person chooses a server in xDive.".into())),
+                if restricted => Err(DaemonError::Forbidden("Only the person controls their room and its invitations in xDive.".into())),
+            "surface_list" if restricted || req.get("status_only") == Some(&Value::Bool(true)) => self.shared_surfaces(req),
+            "surface_routes" if restricted => Err(DaemonError::Forbidden("Only the person chooses a server in xDive.".into())),
             "surface_share" => self.op_surface_share(state, req),
             "surface_list" => self.op_surface_list(req),
             "surface_routes" => self.op_surface_routes(req),
             "surface_stop" | "surface_revoke" => self.op_surface_stop(req),
-            "surface_publish" => self.op_surface_publish(state, req, ai),
+            "surface_publish" => self.op_surface_publish(state, req, client),
             "surface_join" => self.op_surface_join(req),
             "surface_acl" => self.op_surface_acl(req),
             "surface_draw" => self.op_surface_draw(state, req, client),
@@ -2572,7 +2573,7 @@ impl SurfacesPartyStore {
             .and_then(|v| v.as_str())
             .unwrap_or("draw")
             .to_ascii_lowercase();
-        let is_owner = !is_an_ai(client) && req.get("is_owner").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_owner = client.is_none() && req.get("is_owner").and_then(|v| v.as_bool()).unwrap_or(false);
         let draw_kind = req
             .get("draw_kind")
             .or_else(|| req.get("kind"))
@@ -3025,7 +3026,7 @@ impl SurfacesPartyStore {
     ) -> Result<Value, DaemonError> {
         match op {
             "party_status" => self.op_party_status(req),
-            "party_set_mode" => self.op_party_set_mode(req, client),
+            "party_set_mode" => self.op_party_set_mode(req, client, crate::grants::resolve_user_session(state, client).may(crate::grants::Grant::ManageRoom)),
             "party_knock" => {
                 let reply = self.op_party_knock(req, client)?;
                 if reply["knock"]["status"] == "pending" {
@@ -3035,7 +3036,7 @@ impl SurfacesPartyStore {
                 Ok(reply)
             }
             "party_respond" => {
-                let reply = self.op_party_respond(req, client)?;
+                let reply = self.op_party_respond(req, client, crate::grants::resolve_user_session(state, client).may(crate::grants::Grant::ManageRoom))?;
                 // Answered without the owner's card, so the card goes too.
                 if let Some(knock_id) = reply["knock"]["knock_id"].as_str() {
                     let _ = state.delete_decision(knock_id);
@@ -3117,6 +3118,7 @@ impl SurfacesPartyStore {
         &self,
         req: &Map<String, Value>,
         client: Option<&str>,
+        manages_room: bool,
     ) -> Result<Value, DaemonError> {
         let actor_id = req
             .get("actor_id")
@@ -3145,7 +3147,7 @@ impl SurfacesPartyStore {
             let words = rows.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
             return Err(DaemonError::BadRequest(format!("there is no mode \"{raw_posture}\": use one of {words}")));
         }
-        if configured == "open" && actor_id == OWNER && is_an_ai(client) {
+        if configured == "open" && !manages_room && client != Some(actor_id.as_str()) {
             return Err(DaemonError::Forbidden(ONLY_THE_OWNER_OPENS.to_string()));
         }
         let sched = req.get("schedule_availability").cloned();
@@ -3302,13 +3304,14 @@ impl SurfacesPartyStore {
     /// The owner's answer from the card of `ask_owner`.
     pub(crate) fn answer_knock(&self, knock_id: &str, accept: bool) -> Result<Value, DaemonError> {
         let req = json!({ "knock_id": knock_id, "accept": accept, "responded_by": OWNER });
-        self.op_party_respond(req.as_object().expect("an object"), None)
+        self.op_party_respond(req.as_object().expect("an object"), None, true)
     }
 
     fn op_party_respond(
         &self,
         req: &Map<String, Value>,
         client: Option<&str>,
+        manages_room: bool,
     ) -> Result<Value, DaemonError> {
         let knock_id = req
             .get("knock_id")
@@ -3355,7 +3358,7 @@ impl SurfacesPartyStore {
         if knocker.contains(&Some(responder.as_str())) || (client.is_some() && knocker.contains(&client)) {
             return Err(DaemonError::Forbidden("a knock is answered by the one it was for".to_string()));
         }
-        if accept && to_actor == OWNER && is_an_ai(client) {
+        if accept && !manages_room && client != Some(to_actor.as_str()) {
             return Err(DaemonError::Forbidden(ONLY_THE_OWNER_OPENS.to_string()));
         }
 
@@ -3698,7 +3701,7 @@ impl SurfacesPartyStore {
             // 2. Resolve recipient effective posture (lock > dnd > knock > open)
             let effective_posture = if let Some(rp) = req
                 .get("recipient_posture")
-                .filter(|_| !is_an_ai(client)) // whether somebody is free is theirs to say
+                .filter(|_| client.is_none()) // whether somebody is free is theirs to say
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -3951,8 +3954,8 @@ impl SurfacesPartyStore {
             .ok_or_else(|| DaemonError::BadRequest("drop_id is required".to_string()))?;
         // An AI answers for itself, whatever name it gives.
         let said = req.get("actor_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
-        let actor_id = client.filter(|_| is_an_ai(client)).or(said).or(client).unwrap_or(OWNER).to_string();
-        let its_names = is_an_ai(client).then(|| names_of(state, &actor_id)).unwrap_or_default();
+        let actor_id = client.or(said).unwrap_or(OWNER).to_string();
+        let its_names = client.is_some().then(|| names_of(state, &actor_id)).unwrap_or_default();
         let ts = req
             .get("now")
             .and_then(|v| v.as_str())
@@ -4353,11 +4356,6 @@ const OWNER: &str = "actor:local";
 
 const ONLY_THE_OWNER_OPENS: &str =
     "Only the person can let somebody into their room. Their card is waiting in xDive. You can turn somebody away, or lock the room.";
-
-/// An AI's connection, as `McpStdioConfig` and the service's own MCP address name it.
-pub(crate) fn is_an_ai(client: Option<&str>) -> bool {
-    client.is_some_and(|name| name.starts_with("mcp_"))
-}
 
 /// Everything a connected AI can be addressed by.
 fn names_of(state: &DaemonState, client: &str) -> Vec<String> {

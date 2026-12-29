@@ -544,7 +544,7 @@ pub fn take(mut app: UnixStream, state: &Arc<DaemonState>, over: &AtomicBool, cl
     let nonce = said("owner_nonce").filter(|nonce| nonce.ends_with(FOR_THIS));
     let proof = verify_owner_proof(state.owner_token(), nonce, said("owner_proof"), &HashSet::new());
     let refused = match &hub {
-        _ if crate::surfaces_party::is_an_ai(client) => Some("Only the xDive app shows the screen."),
+        _ if client.is_some() => Some("Only the xDive app shows the screen."),
         _ if state.owner_token().is_some() && proof.is_none() => Some("That is not the app this service belongs to."),
         None => Some("There is no such session."),
         Some(_) => None,

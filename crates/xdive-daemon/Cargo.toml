@@ -20,6 +20,7 @@ name = "xdive-local-session"
 path = "src/bin/xdive-local-session.rs"
 
 [dependencies]
+speaker-attribution = { path = "../../tools/know-who-is-in-this/do-work/rust" }
 bootstrap-workspace = { path = "../../tools/bootstrap-a-workspace-in-one-step/do-work/rust" }
 play-moments = { path = "../../tools/play-moments/do-work/rust", default-features = false }
 keep-lists-of-rows = { path = "../../tools/keep-lists-of-rows/do-work/rust" }

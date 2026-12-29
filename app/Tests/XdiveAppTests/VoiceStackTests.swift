@@ -291,7 +291,7 @@ import Testing
         var now = 100.0
         state.overlay.model.clock = { now }
         state.overlay.model.injectedReason = { nil }
-        state.pressedByAnAI = { false }
+        state.isReplayedInput = { false }
         state.autoStartBrain = true
         state.brainURL = "ws://127.0.0.1:8765/v1/session"
         state.ensureBrain = { _, done in done(.started) }
@@ -369,7 +369,7 @@ import Testing
         var now = 100.0
         state.overlay.model.clock = { now }
         state.overlay.model.injectedReason = { nil }
-        state.pressedByAnAI = { false }
+        state.isReplayedInput = { false }
         state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
 
         state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 1, hears: "mine", changedByOther: changeJSON)))
@@ -394,7 +394,7 @@ import Testing
         var now = 100.0
         state.overlay.model.clock = { now }
         state.overlay.model.injectedReason = { nil }
-        state.pressedByAnAI = { false }
+        state.isReplayedInput = { false }
         state.mode = .guide
 
         state.modeHeld()
@@ -517,7 +517,7 @@ import Testing
         var now = 100.0
         state.overlay.model.clock = { now }
         state.overlay.model.injectedReason = { nil }
-        state.pressedByAnAI = { false }
+        state.isReplayedInput = { false }
         state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
 
         state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 1, hears: "mine", changedByOther: emmaJSON)))
@@ -573,7 +573,7 @@ import Testing
         var now = 100.0
         state.overlay.model.clock = { now }
         state.overlay.model.injectedReason = { nil }
-        state.pressedByAnAI = { false }
+        state.isReplayedInput = { false }
         state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
         var deleted: [String] = []
         state.deleteSavedKey = { deleted.append($0) }

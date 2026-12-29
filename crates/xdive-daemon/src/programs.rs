@@ -32,9 +32,9 @@ pub use system::{at_the_other_end, folder, started_at};
 
 /// Is this the person's own app? It started this service, or lies beside it in the same app. Nobody else speaks for the person,
 /// whatever they call themselves. Where a computer doesn't say who calls, this can't be asked.
-pub fn is_the_persons(caller: Option<u32>) -> bool {
+pub fn is_owner_app(caller: Option<u32>) -> bool {
     if !cfg!(target_os = "macos") {
-        return true;
+        return false;
     }
     let beside = || Some(std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("xdive"));
     caller.is_some_and(|pid| {

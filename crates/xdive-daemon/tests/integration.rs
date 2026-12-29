@@ -174,7 +174,7 @@ fn a_program_without_a_name_does_not_speak_for_the_person() {
         serde_json::from_str(&heard).unwrap()
     };
     for name in [json!({}), json!({ "client": "person" }), json!({ "client": "xdive" })] {
-        assert_eq!(by_another(&answer(name.clone()))["error"], "Only the person can answer a question. An AI can ask it.", "{name}");
+        assert_eq!(by_another(&answer(name.clone()))["error"], "Only the recipient or someone they chose can answer this question.", "{name}");
     }
     assert!(by_another(&json!({ "op": "status" }))["value"].is_object(), "whoever only looks still can");
     assert!(!send_socket(h.sock(), &json!({ "op": "actors_live" })).to_string().contains("mcp_other"), "it isn't somebody who is here");

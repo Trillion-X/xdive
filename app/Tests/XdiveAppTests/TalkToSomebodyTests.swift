@@ -47,7 +47,7 @@ import Testing
             state.recordReadiness = { _ in }
             state.schedulePermissionCheck = { _ in }
             state.overlay.opensWindows = false
-            state.pressedByAnAI = { false }  // other tests run beside these, and there an AI may be pressing
+            state.isReplayedInput = { false }  // other tests run beside these, and there an AI may be pressing
             state.talkModes = modes
             state.onSoundCue = { [weak self] in self?.cues.append($0) }
             state.audioClock = { [weak self] in self?.now ?? 0 }
@@ -211,7 +211,7 @@ import Testing
         press()
         #expect(list.picked.isEmpty, "and that keeps nobody picked for good")
         desk.microphone = .allowed
-        desk.state.pressedByAnAI = { true }
+        desk.state.isReplayedInput = { true }
         #expect(!desk.state.aPressOpensTheMicrophone, "an AI's press opens nothing")
     }
 
@@ -548,10 +548,10 @@ import Testing
         try await says(.init(words: "Say a name"), "drawing changes nothing while somebody hears them")
         state.setLive(false)
         try await says(.init(words: "Nobody hears you", isOpen: false), "they draw, and the microphone is closed")
-        state.pressedByAnAI = { true }
+        state.isReplayedInput = { true }
         pill.onTalk?()
         #expect(!desk.isListening, "an AI never opens it")
-        state.pressedByAnAI = { false }
+        state.isReplayedInput = { false }
         list.hears(["ai:ada"])
         pill.onTalk?()
         try await says(.init(who: ["ada"], words: "Ada hears you"))
@@ -584,11 +584,11 @@ import Testing
         #expect(!desk.isListening, "they may be on a call")
         putsItAway()
         state.microphoneIsTaken = { false }
-        state.pressedByAnAI = { true }
+        state.isReplayedInput = { true }
         takesThePen()
         #expect(!desk.isListening, "an AI never opens it")
         putsItAway()
-        state.pressedByAnAI = { false }
+        state.isReplayedInput = { false }
         takesThePen()
         #expect(desk.isListening)
         putsItAway()

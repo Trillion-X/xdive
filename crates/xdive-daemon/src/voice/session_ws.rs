@@ -71,7 +71,7 @@ struct TurnQueueInner<T> {
 struct SessionTurnQueue<T> {
     /// Whether the person's own app is at the other end. Only then a word or a sound there does what they bound to it: that
     /// can be a yes.
-    is_the_persons: AtomicBool,
+    is_owner_session: AtomicBool,
     inner: Mutex<TurnQueueInner<T>>,
     cvar: Condvar,
 }
@@ -79,7 +79,7 @@ struct SessionTurnQueue<T> {
 impl<T> SessionTurnQueue<T> {
     fn new() -> Self {
         Self {
-            is_the_persons: AtomicBool::new(false),
+            is_owner_session: AtomicBool::new(false),
             inner: Mutex::new(TurnQueueInner {
                 next_seq: 1,
                 next_dispatch_seq: 1,
@@ -365,7 +365,7 @@ fn emit_user_partial_transcript(
 
 /// What they said is over, and nobody listens to it any more. Another program has said nothing, so it changes nothing.
 fn nobody_listens(state: &DaemonState, queue: &SessionTurnQueue<QueuedTurn>) {
-    if queue.is_the_persons.load(Ordering::Acquire) { state.listen(Vec::new()); }
+    if queue.is_owner_session.load(Ordering::Acquire) { state.listen(Vec::new()); }
 }
 
 fn say_it_listens_again(tx: &SessionOutboundTx, session_id: &str, started: Instant, why: &str) {
@@ -428,7 +428,7 @@ fn execute_queued_turn(
         return;
     }
     // Another program's words are not the person's, so nobody gets them.
-    if !queue.is_the_persons.load(Ordering::Acquire) {
+    if !queue.is_owner_session.load(Ordering::Acquire) {
         send_envelope(tx, "error", Some(&job.session_id), started, json!({ "code": "not_the_person", "message": "xDive takes words only from the person's own app." }));
         return;
     }
@@ -2763,7 +2763,7 @@ fn handle_binary_frame(
     drain_pending_capture_mode(state, sess, audio_cap, turn_queue, tx, started);
 
     // Another program's sound is not the person's voice, so nobody hears it.
-    if !turn_queue.is_the_persons.load(Ordering::Acquire) {
+    if !turn_queue.is_owner_session.load(Ordering::Acquire) {
         return;
     }
     let live_input_epoch = state.live_input_epoch();
@@ -2892,7 +2892,7 @@ fn handle_binary_frame(
                 silence_live_voices(state, &sess.peer_streams, tx, &sev.operation);
                 send_envelope(tx, "live.activity", Some(&sess.session_id), started, json!({ "who": "agent", "active": false, "interrupted": true }));
             }
-            if turn_queue.is_the_persons.load(Ordering::Acquire) {
+            if turn_queue.is_owner_session.load(Ordering::Acquire) {
                 let bound_ops = state.sound_gestures().bound_operations("sound", &sev.template_id);
                 if bound_ops.is_empty() {
                     let ok = crate::sound_gestures::dispatch_sound_gesture_operation(
@@ -3349,7 +3349,7 @@ fn handle_text_frame(
                 }
             }
 
-            turn_queue.is_the_persons.store(sess.is_owner || state.owner_token().is_none(), Ordering::Release);
+            turn_queue.is_owner_session.store(sess.is_owner || state.owner_token().is_none(), Ordering::Release);
 
             // Only the person's own app shows an AI's desktop. It is a screen and hands, and nothing else of a session.
             if let Some(desk) = data.get("desktop").and_then(|v| v.as_str()) {
@@ -4041,7 +4041,7 @@ fn handle_text_frame(
 
         // Whom the person picked while the service was away. Only their own app says that.
         "audience.set" => {
-            if let Some(whom) = data.as_object().filter(|_| turn_queue.is_the_persons.load(Ordering::Acquire)) {
+            if let Some(whom) = data.as_object().filter(|_| turn_queue.is_owner_session.load(Ordering::Acquire)) {
                 let _ = state.set_targeted_actors(whom);
             }
         }
@@ -4077,7 +4077,7 @@ fn handle_text_frame(
         }
 
         "input.audio.cancel" => {
-            if turn_queue.is_the_persons.load(Ordering::Acquire) {
+            if turn_queue.is_owner_session.load(Ordering::Acquire) {
                 discard_pending_mic(&sess.peer_streams);
             }
             audio_cap.cancel();
@@ -4272,7 +4272,7 @@ fn handle_text_frame(
         }
 
         // Only the person's own app says yes or no for them.
-        "confirm.reply" if turn_queue.is_the_persons.load(Ordering::Acquire) => {
+        "confirm.reply" if turn_queue.is_owner_session.load(Ordering::Acquire) => {
             let cid = data
                 .get("confirm_id")
                 .and_then(|v| v.as_str())
@@ -6850,7 +6850,27 @@ mod tests {
         assert!(talk.sent("live.activity").iter().any(|said| said["who"] == "agent" && said["interrupted"] == true), "it went on");
         assert_eq!(told.recv_timeout(Duration::from_secs(5)).unwrap(), "input_audio_buffer.append", "and it hears why");
         person_finished.send(()).unwrap();
-        assert_eq!(plays(&talk), 3, "nothing more of the old answer, and then the next one");
+        // The interrupted and late replies used sample values 1 and 2. Count every
+        // sample after the stop, including any queued behind the new response.
+        let until = Instant::now() + Duration::from_secs(5);
+        let (mut old, mut next) = (0, 0);
+        while next < 2_400 || !talk.rx.audio_out.is_empty() {
+            if let Some(chunk) = talk.rx.audio_out.pop_front() {
+                for sample in chunk.pcm16_le.chunks_exact(2) {
+                    match i16::from_le_bytes([sample[0], sample[1]]) {
+                        1 | 2 => old += 1,
+                        3 => next += 1,
+                        _ => {}
+                    }
+                }
+            } else {
+                assert!(Instant::now() < until, "only {next} samples of the next answer arrived");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert_eq!(old, 0, "audio left over after the interruption");
+        assert_eq!(next, 2_400);
+        eprintln!("After interruption: {old} old samples at 24000 Hz, {next} new samples");
         talk.gets("live.stop", json!({}));
         server.join().unwrap();
     }
@@ -7004,10 +7024,10 @@ mod tests {
         assert!(talk.sent("voice_gate_rejected").is_empty());
         let desk = talk.state.list_desk_events(None, None);
         assert_eq!(desk["events"][1]["speaker_verified"], false);
-        assert_eq!(desk["events"][1]["speaker"], json!({"name":"Pilot","sure":false,"checked":true}));
+        assert_eq!(desk["events"][1]["speaker"], json!({"name":null,"sure":false,"checked":true}));
         let lines = talk.got(3);
         assert_eq!(lines.len(), 3, "{lines:?}");
-        assert!(lines[2].starts_with("[voice · probably Pilot,") && lines[2].ends_with("] Second question?"), "{lines:?}");
+        assert!(lines[2].starts_with("[voice · unknown speaker,") && lines[2].ends_with("] Second question?"), "{lines:?}");
         assert!(!lines.join(" ").contains(rejected));
     }
 
@@ -7905,7 +7925,7 @@ mod tests {
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
         let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
-        turn_queue.is_the_persons.store(true, Ordering::Release);
+        turn_queue.is_owner_session.store(true, Ordering::Release);
 
         // Simulate two overlapping STT turns resolving OUT OF ORDER (turn 2 before turn 1).
         let t1 = turn_queue.reserve();
@@ -8027,7 +8047,7 @@ mod tests {
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
         let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
-        turn_queue.is_the_persons.store(true, Ordering::Release);
+        turn_queue.is_owner_session.store(true, Ordering::Release);
 
         turn_queue.interrupt_older_turns(); // cancel_epoch = 1
         let h = SpeculativeResultHandle::new();
@@ -8098,7 +8118,7 @@ mod tests {
         let (playing, cancel, paused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
         let queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
-        queue.is_the_persons.store(true, Ordering::Release);
+        queue.is_owner_session.store(true, Ordering::Release);
         queue.enqueue_immediate(QueuedTurn {
             origin: Origin::Voice(Speaker::default()),
             session_id: "s".into(), turn_event_id: "turn:s:1".into(), capture_mode: "live_duplex".into(),
@@ -8193,7 +8213,7 @@ mod tests {
             slot.connect_cancel.clone()
         };
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
-        turn_queue.is_the_persons.store(true, Ordering::Release);
+        turn_queue.is_owner_session.store(true, Ordering::Release);
 
         // Register an active speculative epoch to verify rollback fires cleanly on trigger.
         let _rec = spec_ledger
@@ -8306,7 +8326,7 @@ mod tests {
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
         let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
-        turn_queue.is_the_persons.store(true, Ordering::Release);
+        turn_queue.is_owner_session.store(true, Ordering::Release);
 
         // 1. Empty transcript in live_duplex -> stay_quiet (zero hardcoded English lone-filler lists per L244!).
         let filler_job = QueuedTurn {
@@ -8538,7 +8558,7 @@ mod tests {
             let mut cap = AudioCapturePipeline::new(16_000, 950, None, Arc::clone(&flags[0]), Arc::clone(&flags[1]));
             cap.set_modality_policy(&state.modality_routing_policy());
             let queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
-            queue.is_the_persons.store(true, Ordering::Release);
+            queue.is_owner_session.store(true, Ordering::Release);
             let (done, thoughts) = mpsc::channel();
             let waits = Arc::clone(&queue);
             thread::spawn(move || {
@@ -9730,7 +9750,7 @@ mod tests {
         talk.wants("live");
         talk.state.listen(vec![emma.clone()]);
         talk.to_the_app.try_iter().count();
-        talk.queue.is_the_persons.store(false, Ordering::Release);
+        talk.queue.is_owner_session.store(false, Ordering::Release);
         talk.hears(2_000, LOUD);
         talk.hears(3_000, 0.0);
         assert!(talk.thoughts.recv_timeout(Duration::from_millis(500)).is_err(), "nobody hears its sound");
@@ -9743,7 +9763,7 @@ mod tests {
         assert!(talk.state.targeted_actor_ids_snapshot().is_empty() && talk.state.is_listened_to(&[]) && !talk.state.tts_echo().somebody_talks());
         assert!(!talk.to_the_app.try_iter().any(|said| said.contains("room:")), "nor does it change what the screen shows");
         assert!(talk.got(0).is_empty());
-        talk.queue.is_the_persons.store(true, Ordering::Release);
+        talk.queue.is_owner_session.store(true, Ordering::Release);
         talk.gets("input.text.append", json!({ "text": "Emma, how far are you?" }));
         assert_eq!(talk.hands_on(talk.is_over().pop().unwrap())[0]["targets"], json!([emma]));
     }

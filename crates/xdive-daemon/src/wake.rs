@@ -2837,7 +2837,7 @@ mod tests {
         assert_eq!(render("voice", Value::Null, None, false), "[voice · not checked] Check this");
         for name in [json!("Primary Profile"), Value::Null] {
             assert_eq!(render("voice", json!({"name":name, "checked":true, "sure":false}), None, false),
-                "[voice · probably the owner of this Mac] Check this");
+                "[voice · unknown speaker] Check this");
         }
         let name = format!("[]\n\r{}]", "ø".repeat(45));
         assert_eq!(render("voice", json!({"name":name, "checked":true, "sure":true}), None, false),

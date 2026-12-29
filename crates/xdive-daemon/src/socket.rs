@@ -151,11 +151,20 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
             return;
         }
     }
-    // Only the person's app speaks for the person. Any other program counts as an AI, also without a name or with a made-up one.
-    let who = if crate::surfaces_party::is_an_ai(client.as_deref()) || crate::programs::is_the_persons(caller) {
-        client.clone()
+    // Only a verified app may use the internal owner path. A supplied name is never proof.
+    let owner_app = crate::programs::is_owner_app(caller) && client.is_none();
+    if let Some(id) = client.as_deref() {
+        if (id.starts_with("turn:") && state.grants.turn(id).is_none())
+            || (named.is_some() && caller.is_none() && state.grants.has_permissions(id)) {
+            write_json_line(&mut stream, &json!({"error":"This connection is no longer active."}));
+            return;
+        }
+    }
+    let who = if owner_app {
+        None
     } else {
-        Some(format!("mcp_other_{}", caller.unwrap_or(0)))
+        Some(client.clone().filter(|id| !id.trim().is_empty() && id != crate::moments::APP)
+            .unwrap_or_else(|| format!("guest:{}", caller.unwrap_or_default())))
     };
     let kind = req.remove("kind").and_then(|v| v.as_str().map(String::from));
     if let Some(asked) = req.remove("asked_kind") {
@@ -204,7 +213,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         crate::live_pictures::take(stream, &state, &shutdown, who.as_deref(), &req);
         return;
     }
-    if op == "observe" {
+    if op == "observe" || (op == "tool_exec" && req.get("tool").and_then(Value::as_str) == Some("xdive_observe")) {
         crate::live_pictures::somebody_waits();
         crate::live_pictures::give_room(&stream);
     }
@@ -255,7 +264,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
                 .or_insert_with(|| Value::Object(w.clone()));
         }
     } else if let Some(ref c) = client {
-        if !c.trim().is_empty() {
+        if !c.trim().is_empty() && state.grants.turn(c).is_none() {
             state.touch_client(c, kind.as_deref(), where_map.as_ref());
             if op == "say" && req.get("synthesize_only") != Some(&Value::Bool(true)) {
                 is_answered = state.is_answered_for(c);
@@ -263,10 +272,8 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         }
     }
 
-    let who = if op.starts_with("moment:") || op.starts_with("moments_") {
-        if crate::surfaces_party::is_an_ai(who.as_deref()) { who }
-        else if caller.is_some() && crate::programs::is_the_persons(caller) { Some(crate::moments::APP.into()) }
-        else { None }
+    let who = if owner_app && (op.starts_with("moment:") || op.starts_with("moments_")) {
+        Some(crate::moments::APP.into())
     } else { who };
     let answer = crate::computer_rpc::answering(&stream, || is_answered.map_or_else(|| dispatch_op(&state, &op, &req, who.as_deref(), kind.as_deref()), Ok));
     // Record `spoke` for the raw socket client only AFTER `say` passes validation (non-stale,
@@ -397,23 +404,46 @@ fn dispatch_op_inner(
     kind: Option<&str>,
     voice_requested: bool,
 ) -> Result<Value, DaemonError> {
+    use crate::grants::{resolve_user_session, Grant};
+    let session = resolve_user_session(state, client);
+    let tool_caller = || {
+        let turn = client.and_then(|id| state.grants.turn(id));
+        let session_turn = turn.as_ref().map(|(_, number)| *number);
+        let client = turn.as_ref().map(|(id, _)| id.as_str()).or(client);
+        crate::shared_tools::ToolCaller {
+            client_id: client.map(String::from),
+            actor_key: client.map(|id| state.chats().key_of(id).unwrap_or_else(|| id.to_owned())),
+            kind: kind.map(String::from),
+            we_run_it: client.and_then(|id| state.chats().is_ours(id)) == Some(true),
+            turn_epoch: session_turn.or_else(|| client.and_then(|id| state.actor_origin_epoch(id))).or_else(|| req.get("turn_epoch").and_then(Value::as_u64)),
+            allowed_tool_globs: None,
+            denied_tool_globs: Vec::new(),
+        }
+    };
     match op {
-        // Only the person answers a question. An AI's connection (named mcp_…) can ask one, not answer it.
-        "decision_respond" | "look_later" | "confirm_reply" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
-            "Only the person can answer a question. An AI can ask it.".to_string(),
+        "set_participant_permissions" => {
+            if client.is_some() {
+                return Err(DaemonError::Forbidden("Only the owner can change permissions.".into()));
+            }
+            let id = req.get("connection").and_then(Value::as_str).unwrap_or_default();
+            let grants = serde_json::from_value(req.get("permissions").cloned().unwrap_or_default())
+                .map_err(|_| DaemonError::BadRequest("Choose permissions from the list.".into()))?;
+            state.set_permissions(id, grants)?;
+            Ok(json!({"ok":true}))
+        }
+        "decision_respond" | "look_later" | "confirm_reply" if !session.may(Grant::AnswerQuestions) => Err(DaemonError::Forbidden(
+            "Only the recipient or someone they chose can answer this question.".to_string(),
         )),
-        // Their gestures, sounds and words are their own hand: they click where the person looks, turn listening on, open the
-        // room and let the emergency stop go. An AI neither does one nor changes what one does.
+        // Shortcuts can start listening and change access to a room.
         "trigger_fire" | "profile_set_gesture" | "sound_gesture_record_start" | "sound_gesture_record_sample" | "sound_gesture_record_save"
-        | "sound_gesture_delete" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
+        | "sound_gesture_delete" if !session.may(Grant::ManageShortcuts) => Err(DaemonError::Forbidden(
             "Gestures and sounds are the person's own. Ask them, or use the screen with xdive_act.".to_string(),
         )),
         // It says which company reads what the person's new chats are called.
-        "capabilities_set_preferences" if crate::surfaces_party::is_an_ai(client) && req.contains_key(crate::lists::arrive::SORTED_BY) => {
+        "capabilities_set_preferences" if !session.may(Grant::EditLists) && req.contains_key(crate::lists::arrive::SORTED_BY) => {
             Err(DaemonError::Forbidden("Only the person says who sorts new chats.".to_string()))
         }
-        // An AI sorts the list by names, with its own tool, and takes back only what that tool lets it.
-        "lists_undo" | "lists_redo" | "lists_remove" if crate::surfaces_party::is_an_ai(client) => {
+        "lists_undo" | "lists_redo" | "lists_remove" if !session.may(Grant::EditLists) => {
             Err(DaemonError::Forbidden("Only the person takes something out of the list or takes a change back here. Use xdive_organize.".to_string()))
         }
         "sink_register" | "sink_heartbeat" | "sink_unregister" | "sink_set_policy" | "device_attention_set"
@@ -436,8 +466,8 @@ fn dispatch_op_inner(
         "change_ai" => crate::change_ai::change_ai(state, req, client),
         "actors" | "actors_live" => {
             let mut listed = state.list_actors(Some(req));
-            // An AI hears who is here, not which folders the others work in.
-            if crate::surfaces_party::is_an_ai(client) {
+            // Working folders require a separate permission.
+            if !session.may(Grant::SeeWorkingFolders) {
                 listed["actors"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).for_each(|row| drop(row.remove("cwd")));
             }
             Ok(listed)
@@ -529,7 +559,7 @@ fn dispatch_op_inner(
                 .filter(|s| !s.is_empty());
             Ok(state.list_decisions(status_filter))
         }
-        "decision_put" | "proactive_suggest" if crate::surfaces_party::is_an_ai(client) => {
+        "decision_put" | "proactive_suggest" if client.is_some() => {
             state.ask_in_words(req, None)
         }
         "decision_put" | "proactive_suggest" => state.put_decision(req),
@@ -544,11 +574,7 @@ fn dispatch_op_inner(
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let modality = req.get("modality").and_then(|v| v.as_str());
-            let actor = req
-                .get("actor")
-                .and_then(|v| v.as_str())
-                .or(client)
-                .or(Some("actor:local"));
+            let actor = client.or(Some("actor:local"));
             if let Some(card) = req.get("card").and_then(Value::as_str) {
                 return state.answer_a_card(card, choice_id, modality, actor);
             }
@@ -1468,18 +1494,18 @@ fn dispatch_op_inner(
                 }));
             }
             let modality = req.get("modality").and_then(|v| v.as_str()).unwrap_or("text");
-            let takers = if modality == "voice" && !crate::surfaces_party::is_an_ai(client) {
+            let takers = if modality == "voice" && session.may(Grant::OpenTurns) {
                 state.who_takes(&allowed_targets, text)
             } else {
                 crate::voice::room::Takers { who: allowed_targets.clone(), room: allowed_targets.clone(), ..Default::default() }
             };
             let (targets, called_by_name) = (takers.who, takers.called_by_name);
-            let is_person_turn = !crate::surfaces_party::is_an_ai(client);
+            let opens_turn = session.may(Grant::OpenTurns);
             let wakes = req.get("invoke_bridge").and_then(|v| v.as_bool()).unwrap_or(true);
-            let opened = (is_person_turn && wakes && !targets.is_empty() && crate::hub_ops::is_somebody(&targets))
+            let opened = (opens_turn && wakes && !targets.is_empty() && crate::hub_ops::is_somebody(&targets))
                 .then(|| state.open_user_turn_for_dispatch(None, &targets, true, true));
             let turn_epoch = opened.as_ref().map(|turn| turn.epoch)
-                .or_else(|| is_person_turn.then(|| state.revoke_user_turn()));
+                .or_else(|| opens_turn.then(|| state.revoke_user_turn()));
             let said = crate::said::Said {
                 speaker: None,
                 called_by_name,
@@ -1508,7 +1534,7 @@ fn dispatch_op_inner(
             let dry_run = req.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
             let wait_for_spawns = req.get("wait_for_spawns").and_then(|v| v.as_bool()).unwrap_or(false);
             // Whom the person calls stays in the room. No AI can bring one that does.
-            let stays = req.get("stays") == Some(&json!(true)) && !crate::surfaces_party::is_an_ai(client);
+            let stays = req.get("stays") == Some(&json!(true)) && session.may(Grant::KeepInRoom);
             let project = req.get("project").and_then(|v| v.as_str());
             let harness = req.get("harness").and_then(|v| v.as_str());
             let (trigger, options) = crate::flow_dispatch::build_trigger_request(
@@ -1592,15 +1618,7 @@ fn dispatch_op_inner(
                 .and_then(Value::as_str)
                 .unwrap_or("mcp_jsonrpc");
             let wire_fmt = crate::shared_tools::wire_format_by_name(wire_name);
-            let caller = crate::shared_tools::ToolCaller {
-                client_id: client.map(String::from),
-                actor_key: req.get("actor_id").and_then(Value::as_str).map(String::from),
-                kind: kind.map(String::from),
-                we_run_it: req.get("we_run_it").and_then(Value::as_bool).unwrap_or(false),
-                turn_epoch: req.get("turn_epoch").and_then(Value::as_u64),
-                allowed_tool_globs: None,
-                denied_tool_globs: Vec::new(),
-            };
+            let caller = tool_caller();
             let formatted = crate::shared_tools::format_tools(
                 crate::shared_tools::catalog(),
                 &wire_fmt,
@@ -1636,15 +1654,7 @@ fn dispatch_op_inner(
                 .get("wire_format")
                 .and_then(Value::as_str)
                 .unwrap_or("mcp_jsonrpc");
-            let caller = crate::shared_tools::ToolCaller {
-                client_id: client.map(String::from),
-                actor_key: req.get("actor_id").and_then(Value::as_str).map(String::from),
-                kind: kind.map(String::from),
-                we_run_it: req.get("we_run_it").and_then(Value::as_bool).unwrap_or(false),
-                turn_epoch: req.get("turn_epoch").and_then(Value::as_u64),
-                allowed_tool_globs: None,
-                denied_tool_globs: Vec::new(),
-            };
+            let caller = tool_caller();
             let outcome = crate::shared_tools::run_tool(state, &caller, tool_name, &raw_args);
             Ok(crate::shared_tools::format_tool_result(&outcome, wire_name))
         }
@@ -1680,6 +1690,41 @@ mod tests {
         cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
         cfg.enable_native_engines = false;
         (Arc::new(DaemonState::new(cfg)), dir)
+    }
+
+    #[test]
+    fn only_the_owner_can_lend_a_permission_and_it_ends_on_disconnect() {
+        let (state, dir) = temp_state("grant");
+        let id = format!("mcp_rust_test_{}", std::process::id());
+        let request = json!({"connection":id,"permissions":["manage_room"]});
+        let grant = |from| dispatch_op(&state, "set_participant_permissions", request.as_object().unwrap(), from, None);
+        assert!(grant(None).is_err());
+        state.register_present(&id, &Map::new()).unwrap();
+        assert!(grant(Some(&id)).is_err());
+        grant(None).unwrap();
+        let session = crate::grants::resolve_user_session(&state, Some(&id));
+        assert!(session.may(crate::grants::Grant::ManageRoom));
+        assert!(!session.may(crate::grants::Grant::AnswerQuestions));
+        state.release_present(&id);
+        assert!(!session.may(crate::grants::Grant::ManageRoom));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tools_from_a_local_session_keep_the_original_turn_after_interruption() {
+        let (state, dir) = temp_state("bound");
+        let actor = "peer:voice";
+        let original = state.open_user_turn(&[actor.into()], false, false);
+        let turn = state.grants.for_turn(actor, original);
+        let current = state.open_user_turn(&[actor.into()], false, false);
+        let request = json!({"tool":"xdive_mark", "turn_epoch":current, "actor_id":"somebody-else", "we_run_it":true});
+        let result = dispatch_op(&state, "tool_exec", request.as_object().unwrap(), Some(&turn.connection), None).unwrap();
+        assert_eq!(result["isError"], true);
+        assert!(result["content"][0]["text"].as_str().unwrap().contains("stale turn"), "{result}");
+        let id = turn.connection.clone();
+        drop(turn);
+        assert!(state.grants.turn(&id).is_none());
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// An AI can add, pick and remove servers anywhere through the control socket, and the person is told and can take it back.
@@ -2064,7 +2109,7 @@ mod tests {
             })
             .as_object()
             .unwrap(),
-            Some("person"),
+            None,
             None,
         )
         .unwrap();
@@ -2084,7 +2129,7 @@ mod tests {
             })
             .as_object()
             .unwrap(),
-            Some("person"),
+            None,
             None,
         )
         .unwrap();
@@ -2253,7 +2298,7 @@ mod tests {
         while !state.voice_runtime().somebody_listens() {
             thread::sleep(Duration::from_millis(1));
         }
-        let told = dispatch_op(&state, "actor_steer", json!({ "text": "now", "targeted_actor_ids": ["bot-here"] }).as_object().unwrap(), Some("person"), None).unwrap();
+        let told = dispatch_op(&state, "actor_steer", json!({ "text": "now", "targeted_actor_ids": ["bot-here"] }).as_object().unwrap(), None, None).unwrap();
         assert_eq!((&told["dispatched"], &told["delivered"]), (&json!([{ "actor_id": "bot-here", "mode": "heard" }]), &json!(true)));
         assert_eq!((listens.join().unwrap().as_deref(), heard(&state, "bot-here")), (Some("now"), None));
         let _ = fs::remove_dir_all(&dir);
@@ -2289,7 +2334,7 @@ mod tests {
         state.register_present("bot-here", json!({ "name": "Here" }).as_object().unwrap()).unwrap();
         let told = |text: &str| {
             let ask = json!({ "text": text, "targeted_actor_ids": ["bot-here"], "invoke_bridge": false });
-            dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), Some("person"), None).unwrap();
+            dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), None, None).unwrap();
             heard(&state, "bot-here").unwrap()
         };
         let asked = "What is this?\n[On their screen they circled: a part of the screen. Picture: /home-of-sam/.xdive/dropped-photos/8a.jpg]";
@@ -2307,7 +2352,7 @@ mod tests {
             "session_id": "chat-9", "cwd": "/workspace/site", "status": "working", "lifecycle": "active", "on_call": true, "where": { "CODEX_SESSION_ID": "chat-9" } })]);
         assert!(state.list_actors(None)["actors"].as_array().unwrap().iter().any(|a| a["id"] == "session:chat-9"), "it is there to be seen");
 
-        let steer = |ask: Value| dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), Some("person"), None).unwrap()["targets"].clone();
+        let steer = |ask: Value| dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), None, None).unwrap()["targets"].clone();
         assert_eq!(steer(json!({ "text": "hello", "invoke_bridge": false })), json!(["bot-here"]));
         assert_eq!(state.collect_broadcast_actor_targets(None), ["bot-here"]);
         assert_eq!(state.list_rooms_payload()["rooms"][0]["peer_count"], 1);

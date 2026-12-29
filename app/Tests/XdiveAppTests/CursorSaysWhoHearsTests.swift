@@ -48,7 +48,7 @@ import Testing
             state.recordReadiness = { _ in }
             state.schedulePermissionCheck = { _ in }
             state.overlay.opensWindows = false
-            state.pressedByAnAI = { false }
+            state.isReplayedInput = { false }
             state.onSoundCue = { _ in }
             state.talkModes = [TalkMode(id: "hold", name: "Hold to talk", starts: [.keyDown], stops: [.keyUp])]
             state.actors = [

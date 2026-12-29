@@ -267,7 +267,7 @@ fn may_change(state: &DaemonState, rows: &[Value], id: &Value, client: Option<&s
         DaemonError::NotFound(format!("Take an id from the list of tours, or none for a new tour: there is no {id}."))
     })?;
     let tour = &rows[at];
-    if crate::surfaces_party::is_an_ai(client) && !same(state, &whose(state, client), text(tour, "whose")) {
+    if client.is_some() && !same(state, &whose(state, client), text(tour, "whose")) {
         return Err(DaemonError::Forbidden(format!("Leave “{}” as it is: only {} and the person can change it.", text(tour, "title"), text(tour, "by"))));
     }
     Ok(at)
@@ -285,7 +285,7 @@ fn save(state: &DaemonState, said: &Value, client: Option<&str>) -> Result<Value
     let others = || built_in().iter().chain(&rows).filter(|tour| tour["id"] != was["id"]);
     // Two with one title can't be told apart in the person's list, and an AI that asks twice gets one tour, not two.
     if let Some(there) = others().find(|tour| id_for(text(tour, "title")) == id_for(title)) {
-        let own = crate::surfaces_party::is_an_ai(client) && same(state, &whose(state, client), text(there, "whose"));
+        let own = client.is_some() && same(state, &whose(state, client), text(there, "whose"));
         let (title, id) = (text(there, "title"), text(there, "id"));
         return Err(refuse(if own {
             format!("Send the id {id} along to change your tour “{title}”, or give this one another title.")
@@ -484,8 +484,8 @@ fn in_words(state: &DaemonState, client: Option<&str>) -> String {
 
 pub(crate) fn op(state: &DaemonState, req: &Map<String, Value>, client: Option<&str>) -> Result<Value, DaemonError> {
     let refuse = DaemonError::BadRequest;
-    let ai = crate::surfaces_party::is_an_ai(client);
-    if ai && state.is_kicked_request(client, req) {
+    let ai = !crate::grants::resolve_user_session(state, client).may(crate::grants::Grant::RunTours);
+    if client.is_some() && state.is_kicked_request(client, req) {
         return Err(DaemonError::Forbidden(crate::hub_ops::KICKED_REFUSAL_ERROR.to_string()));
     }
     if ai && ["start", "facts", "step", "go_on", "stop"].iter().any(|ask| req.contains_key(*ask)) {

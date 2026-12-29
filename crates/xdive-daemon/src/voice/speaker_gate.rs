@@ -67,7 +67,12 @@ pub struct Speaker {
 impl Speaker {
     pub(crate) fn from_gate(gate: Option<&SpeakerGateDecision>, name: Option<&str>) -> Self {
         let Some(g) = gate.filter(|g| g.score.is_some()) else { return Self::default() };
-        Self { name: Self::clean_name(name), sure: g.decision == "me" && g.is_me && g.admitted, checked: true }
+        if !g.is_me {
+            let known = g.speaker_id.is_some() && matches!(g.decision.as_str(), "other" | "enrolled");
+            let other = known.then(|| Self::clean_name(g.speaker_name.as_deref())).flatten();
+            return Self { sure: other.is_some(), name: other, checked: true };
+        }
+        Self { name: Self::clean_name(name), sure: g.decision == "me" && g.admitted, checked: true }
     }
 
     pub(super) fn is_verified_owner(&self) -> bool {
@@ -83,7 +88,9 @@ impl Speaker {
 
     pub(crate) fn label(speaker: &Value) -> String {
         if speaker["checked"] != true { return "not checked".into(); }
-        let name = Self::clean_name(speaker["name"].as_str()).unwrap_or_else(|| "the owner of this Mac".into());
+        let Some(name) = Self::clean_name(speaker["name"].as_str()) else {
+            return if speaker["sure"] == true { "the owner of this Mac" } else { "unknown speaker" }.into();
+        };
         if speaker["sure"] == true { name } else { format!("probably {name}") }
     }
 }
@@ -1147,6 +1154,10 @@ mod tests {
         guest.pressed_to_talk();
         assert!(guest.admitted);
         assert_eq!(json!(Speaker::from_gate(Some(&guest), None)), json!({"name":null,"sure":false,"checked":true}));
+        guest.speaker_id = Some("guest".into());
+        guest.speaker_name = Some("Guest".into());
+        assert_eq!(json!(Speaker::from_gate(Some(&guest), Some("Pilot"))), json!({"name":"Guest","sure":true,"checked":true}));
+        assert!(!guest.is_me);
         for engine in ["short_bypass", "open_no_prints", "gate_unavailable", "fallback", "bypass"] {
             let open = SpeakerGateDecision::allow_open("test", 0.0, engine);
             let speaker = Speaker::from_gate(Some(&open), Some("Primary Profile"));

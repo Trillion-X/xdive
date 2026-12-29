@@ -3,7 +3,7 @@
 //!     backing harness (`xdive-local-session` / `claude-code` / etc.), preserving multi-turn session
 //!     continuity across real OS process turns, with `turn_epoch` barge-in fencing rejecting stale replies
 //!     even when `turn_epoch` is omitted.
-//! (b) Pillar 2: All 6 MCP call/presence/voice/chrome tools exist in `daemon-tools.json`; server-held
+//! (b) Pillar 2: All 6 MCP call/presence/voice/chrome tools exist in `tools.json`; server-held
 //!     user-turn grants prevent unprompted sibling kicks & unprompted AI `call_end`; `call_roster("list")`
 //!     never exposes `turn_epoch`; `call_mic("mute")` & `call_end` stop live session capture directly;
 //!     `call_mic("unmute")` is hard-blocked; `call_voice_control("set_speed")` updates real playback speed keys.
@@ -545,9 +545,9 @@ fn pillar1_real_local_session_harness_connected_stream_and_barge_in_fencing() {
 fn pillar2_authority_grants_live_capture_stop_and_real_playback_speed() {
     let (dir, state) = make_temp_state("p2");
 
-    // 1. Verify all 6 Pillar 2 tools exist in `daemon-tools.json` and `xdive_mic` schema forbids "unmute".
+    // 1. Verify all 6 Pillar 2 tools exist in `tools.json` and `xdive_mic` schema forbids "unmute".
     let manifest: Value =
-        serde_json::from_str(include_str!("../read-data/daemon-tools.json")).expect("valid daemon-tools.json");
+        serde_json::from_str(include_str!("../read-data/tools.json")).expect("valid tools.json");
     let tools = manifest["tools"].as_array().unwrap();
     for want_id in [
         "xdive_leave_call",
@@ -1378,6 +1378,7 @@ fn review4_heard_listener_turn2_canonical_alias_grants_and_stream_epoch_drain() 
         .remove("cascaded_duplex")
         .unwrap();
     d_lisa.id = "gpt_live".into();
+    d_lisa.session_policy.supports_text_turns = true;
     {
         let mut streams = state.peer_streams().lock().unwrap();
         streams
@@ -1642,6 +1643,7 @@ fn review6_generation_gated_streams_monotonic_steer_and_explicit_hand_over_epoch
             .remove("cascaded_duplex")
             .unwrap();
         desc.id = "gpt_live".into();
+        desc.session_policy.supports_text_turns = true;
         Arc::new(LocalCascadeTransport::new(desc))
     };
 
@@ -2266,7 +2268,7 @@ fn review8_pending_teardown_scoped_revoke_stop_peer_and_live_stop_ownership() {
         &state,
         "call_end",
         &Map::new(),
-        Some("person"),
+        None, // verified owner session
         None,
     )
     .unwrap();

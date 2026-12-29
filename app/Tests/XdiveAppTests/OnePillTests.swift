@@ -48,7 +48,7 @@ import Testing
             state.recordReadiness = { _ in }
             state.schedulePermissionCheck = { _ in }
             state.overlay.opensWindows = false
-            state.pressedByAnAI = { false }
+            state.isReplayedInput = { false }
             state.onSoundCue = { _ in }
             state.overlay.model.clock = { [weak self] in self?.now ?? 1000.0 }
             state.overlay.model.injectedReason = { nil }

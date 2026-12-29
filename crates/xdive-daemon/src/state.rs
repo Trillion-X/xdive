@@ -2218,6 +2218,7 @@ pub struct DaemonState {
     config: DaemonConfig,
     actual_http_port: RwLock<u16>,
     engines: NativeEngines,
+    pub grants: Arc<crate::grants::GrantSet>,
     inner: Arc<RwLock<InnerState>>,
     pub(crate) room: Mutex<crate::voice::room::Room>,
     live_halves: Arc<crate::live_half::LiveHalves>,
@@ -2442,6 +2443,7 @@ impl DaemonState {
             config,
             actual_http_port: RwLock::new(initial_port),
             engines,
+            grants: Arc::default(),
             inner: Arc::new(RwLock::new(InnerState {
                 listeners: BTreeMap::new(),
                 spawned_peers: init_spawned_peers,
@@ -3653,69 +3655,12 @@ impl DaemonState {
             }
             return Ok(out);
         }
-        // Pure-Rust fallback cosine similarity against prints when dylib is disabled
-        let vec_arr = req
-            .get("vector")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<f64>>())
-            .unwrap_or_default();
-        let prints = req
-            .get("prints")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if vec_arr.is_empty() || prints.is_empty() {
-            return Ok(json!({
-                "decision": "admitted",
-                "admitted": true,
-                "is_me": true,
-                "reason": "no_prints_open",
-                "engine": "rust_fallback",
-            }));
-        }
-        let mut best_score = -1.0_f64;
-        let mut best_me = false;
-        let mut best_id = String::new();
-        let mut best_name = String::new();
-        for p in &prints {
-            let is_me = p.get("me").and_then(|v| v.as_bool()).unwrap_or(false);
-            let pid = p.get("person").and_then(|v| v.as_str()).unwrap_or("");
-            let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
-            if let Some(samples) = p.get("samples").and_then(|v| v.as_array()) {
-                for s in samples {
-                    if let Some(s_arr) = s.as_array() {
-                        let sv: Vec<f64> = s_arr.iter().filter_map(|x| x.as_f64()).collect();
-                        if sv.len() == vec_arr.len() {
-                            let dot: f64 = vec_arr.iter().zip(&sv).map(|(a, b)| a * b).sum();
-                            let na: f64 = vec_arr.iter().map(|a| a * a).sum::<f64>().sqrt();
-                            let nb: f64 = sv.iter().map(|b| b * b).sum::<f64>().sqrt();
-                            let cos = if na > 1e-12 && nb > 1e-12 {
-                                dot / (na * nb)
-                            } else {
-                                0.0
-                            };
-                            if cos > best_score {
-                                best_score = cos;
-                                best_me = is_me;
-                                best_id = pid.to_string();
-                                best_name = pname.to_string();
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let admitted = best_me && best_score >= 0.54;
-        Ok(json!({
-            "decision": if admitted { "me" } else { "other" },
-            "admitted": admitted,
-            "speaker_id": best_id,
-            "speaker_name": best_name,
-            "is_me": best_me,
-            "score": best_score,
-            "reason": if admitted { "matched_me" } else { "below_threshold_or_other" },
-            "engine": "rust_fallback",
-        }))
+        // Use the identical scoring, ambiguity margin and room rules without a loaded library.
+        let request = serde_json::from_value(req.clone()).map_err(|e| e.to_string())?;
+        let mut result = serde_json::to_value(speaker_attribution::attribute(&request))
+            .map_err(|e| e.to_string())?;
+        result["engine"] = json!("rust_fallback");
+        Ok(result)
     }
 
     /// Whether the owner's saved voice may learn from this sample: their voice for sure, and nobody else's.
@@ -4364,6 +4309,15 @@ impl DaemonState {
         self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client).is_some_and(|l| l.present == 1)
     }
 
+    pub(crate) fn set_permissions(&self, id: &str, grants: std::collections::HashSet<crate::grants::Grant>) -> Result<(), DaemonError> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if crate::at_work::pid_of_client(id).is_none() || !guard.listeners.get(id).is_some_and(|l| l.present > 0) {
+            return Err(DaemonError::Forbidden("Choose a connected participant.".into()));
+        }
+        self.grants.set(id, grants);
+        Ok(())
+    }
+
     pub fn release_present(&self, client: &str) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let conn = guard.listeners.get_mut(client);
@@ -4373,6 +4327,7 @@ impl DaemonState {
             conn.present
         });
         if still_here == 0 {
+            self.grants.set(client, Default::default());
             self.chats.left(client);
             // Reading titles can take a moment, and nobody else should wait for that.
             drop(guard);
@@ -6198,19 +6153,6 @@ impl DaemonState {
         trimmed.to_string()
     }
 
-    fn is_ai_caller(client: Option<&str>) -> bool {
-        let Some(c) = client.map(str::trim).filter(|s| !s.is_empty()) else {
-            return false;
-        };
-        if crate::surfaces_party::is_an_ai(Some(c)) {
-            return true;
-        }
-        !matches!(
-            c.to_ascii_lowercase().as_str(),
-            "person" | "app" | "trigger" | "sound_gesture" | "user_trigger" | "actor:person" | "actor:local" | "call_end" | "call_mic" | "call_chrome"
-        )
-    }
-
     /// Pillar 2 (`xdive_leave_call` / `call_leave`):
     /// - Self-leave (`actor_id` omitted or matches caller): always allowed (`unasked: true`) — closes
     ///   ONLY caller's stream and marks it off-call without touching sibling peers or ending the call.
@@ -6249,7 +6191,7 @@ impl DaemonState {
             }
             (Some(_), None) => false,
         };
-        if !is_self && Self::is_ai_caller(client) {
+        if !is_self && !crate::grants::resolve_user_session(self, client).may(crate::grants::Grant::ManageCall) {
             if !self.has_user_turn_grant(client, req_epoch, true, false) {
                 return json!({
                     "ok": false,
@@ -6314,7 +6256,7 @@ impl DaemonState {
                 "current_epoch": self.current_turn_epoch(),
             });
         }
-        if Self::is_ai_caller(client) && !self.has_user_turn_grant(client, req_epoch, false, true) {
+        if !crate::grants::resolve_user_session(self, client).may(crate::grants::Grant::ManageCall) && !self.has_user_turn_grant(client, req_epoch, false, true) {
             return json!({
                 "ok": false,
                 "error": "E_CALL_END_REQUIRES_USER_TURN",
@@ -8336,23 +8278,16 @@ impl DaemonState {
                 own = peer.adapter_id.as_deref().and_then(|id| self.own_adapter(id));
                 let own_command = own.as_ref().and_then(|a| a["command"].as_str()).map(split_command).filter(|words| !words.is_empty());
                 let is_own = own_command.is_some();
-                let is_stream = !is_own && (peer.capabilities.iter().any(|c| {
-                    let cl = c.to_ascii_lowercase();
-                    cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
-                }) || peer.harness_kind.eq_ignore_ascii_case("stream"));
                 let mut effective_harness = adapter.to_string();
-                if is_stream {
-                    // Check local voice transport identity FIRST before attempting direct `transport.send_text`,
-                    // because `LocalCascadeTransport::send_text` only emits `TranscriptIn` without generating a reply.
-                    // Pillar 1 (Zero custom memory in xDive): local Parakeet + Kokoro/Caramel peers and any voice peer
-                    // with a backing harness route through their real harness in `agent-harnesses.json` / `wake.json`.
-                    let voice_tid = peer.voice_transport_id.as_deref().or(peer.adapter_id.as_deref());
-                    let resolved_engine = self.voice_runtime.resolve_voice_engine_entry(voice_tid);
-                    let uses_local_voice_transport = resolved_engine
-                        .as_ref()
-                        .and_then(|e| e.get("wire_dialect").and_then(|v| v.as_str()))
-                        == Some("local_cascade_inproc");
-                    if uses_local_voice_transport || peer.backing_harness_id.is_some() {
+                let voice = peer.voice_transport_id.as_deref().unwrap_or(adapter);
+                let engine = self.voice_runtime.voice_for_delivery(voice);
+                let connected = self.peer_streams.lock().ok()
+                    .and_then(|g| g.get(&peer.id).and_then(|slot| slot.current_transport()));
+                if !is_own && (peer.backing_harness_id.is_some() || engine.is_some() ||
+                        peer.voice_transport_id.is_some() || connected.is_some()) {
+                    let accepts_text = connected.as_ref().map(|t| t.descriptor().session_policy.supports_text_turns)
+                        .or_else(|| engine.as_ref()?.get("supports_text_turns")?.as_bool());
+                    if peer.backing_harness_id.is_some() || accepts_text == Some(false) {
                         effective_harness = self.resolve_backing_harness_for_voice_peer(peer);
                         if let Some(bsid) = peer
                             .backing_session_id
@@ -8371,15 +8306,15 @@ impl DaemonState {
                             );
                         }
                     } else {
-                        // Active connected full-duplex neural transport in `self.peer_streams`
-                        let live_transport = self
-                            .peer_streams
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.get(&peer.id).and_then(|slot| slot.current_transport()));
-                        if let Some(transport) = live_transport {
+                        if let Some(transport) = connected {
                             let elsewhere = self.device_sync().replies_play_on().is_some();
+                            if !elsewhere {
+                                self.record_actor_turn_epoch(&peer.id, origin_epoch);
+                            }
                             let delivered = !elsewhere && transport.send_text(text).is_ok();
+                            if !elsewhere && !delivered {
+                                self.complete_actor_turn_epoch(&peer.id, origin_epoch);
+                            }
                             let mut receipt = json!({
                                 "actor_id": peer.id,
                                 "mode": "live_ws_stream",
@@ -8580,6 +8515,8 @@ impl DaemonState {
                                 // A separately started session may still use its explicitly supplied address.
                                 let manual_url = local_session && !is_xdive_partner && std::env::var("XDIVE_LOCAL_LLM_URL").is_ok_and(|url| !url.trim().is_empty());
                                 let choice = (local_session && !manual_url).then(|| crate::voice::thinks_with::chosen_now(&voice_bg));
+                                let session = local_session.then(|| service_bg.owner()).flatten()
+                                    .map(|state| state.grants.for_turn(&actor_bg, active_epoch));
                                 let scoped_local_env = local_session.then(|| {
                                     let mut envs = DaemonState::local_session_child_env_for(choice.as_ref(), &local_url, &data_dir_bg);
                                     if let Some(owner) = service_bg.owner() {
@@ -8587,7 +8524,9 @@ impl DaemonState {
                                         if let Some(ref token) = owner.config().token {
                                             envs.push(("XDIVE_CONTROL_TOKEN".into(), token.clone()));
                                         }
-                                        envs.push(("XDIVE_CLIENT_ID".into(), format!("mcp_local_{}", &crate::state::sha256_hex(key_bg.as_bytes())[..12])));
+                                        if let Some(session) = &session {
+                                            envs.push(("XDIVE_CLIENT_ID".into(), session.connection.clone()));
+                                        }
                                     }
                                     envs
                                 });
@@ -8630,6 +8569,7 @@ impl DaemonState {
                                         ((Some(res), failed), went_well)
                                     })
                                 };
+                                drop(session);
                                 drop(progress);
                                 if is_steer {
                                     if let Some(state) = service_bg.owner() {
@@ -10245,7 +10185,7 @@ impl DaemonState {
             .get_mut(&resolved_id)
             .ok_or_else(|| DaemonError::NotFound(format!("unknown decision: {resolved_id}")))?;
         // Not by comparing with who asked: anyone can write that name, and the person's own answer would be refused.
-        if crate::surfaces_party::is_an_ai(Some(&norm_actor)) {
+        if !matches!(norm_actor.as_str(), "actor:local" | "user" | "person" | "actor:person") && !crate::grants::resolve_user_session(self, Some(&norm_actor)).may(crate::grants::Grant::AnswerQuestions) {
             return Err(DaemonError::Forbidden("Only the person can answer a question.".to_string()));
         }
 
