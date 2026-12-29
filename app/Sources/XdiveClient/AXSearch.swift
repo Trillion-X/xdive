@@ -442,13 +442,13 @@ extension AXSearch {
         let front = Apps.frontmost?.processIdentifier
         let pids = programs(front: front, windows: windows, display: display, isClosed: isClosed)
         let menuBar = windows.firstIndex { $0.layer == Int(CGWindowLevelForKey(.mainMenuWindow)) } ?? 0
-        let dockWindow = windows.firstIndex { $0.layer == Int(CGWindowLevelForKey(.dockWindow)) } ?? 0
         var reads: [(Date) -> ScreenPart] = pids.map { pid in
             let isFront = pid == front
             return { end in readProgram(pid, front: isFront, bar: menuBar, view: view, until: end) }
         }
-        if let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier {
-            reads.append { end in readDock(dock, own: dockWindow, view: view, until: end) }
+        // By its window: macOS doesn't always name the Dock among the running apps.
+        if let window = windows.firstIndex(where: { $0.layer == Int(CGWindowLevelForKey(.dockWindow)) && Apps.isDock($0.pid) }) {
+            reads.append { end in readDock(windows[window].pid, own: window, view: view, until: end) }
         }
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy != .prohibited && app.processIdentifier != me
             && !withoutExtras.has(app.processIdentifier) && !isClosed(app.processIdentifier) {
