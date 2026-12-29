@@ -746,7 +746,12 @@ mod tests {
         let registry = SttRegistry::load_from_json_str(&data.to_string()).unwrap();
         let all = everybody(&registry, &Value::Null);
         assert!(check("preview", &all, &Now::default()).is_err());
-        for (pick, backend, variant) in [("", "fluidaudio_coreml", "coreml_ane_fluidaudio"), ("parakeet-tdt-0.6b-v3", "onnx_asr", "onnx_int8")] {
+        let default_pick = if cfg!(target_os = "macos") {
+            ("fluidaudio_coreml", "coreml_ane_fluidaudio")
+        } else {
+            ("onnx_asr", "onnx_int8")
+        };
+        for (pick, backend, variant) in [("", default_pick.0, default_pick.1), ("parakeet-tdt-0.6b-v3", "onnx_asr", "onnx_int8")] {
             let listener = Listener::of(all.clone(), &json!({ "stt_engine_id": pick }), Arc::default(), Arc::clone(registry.lexicon()));
             let Ears::OnThisMac(ears) = &listener.engines[0].ears else { panic!("expected local recognition") };
             assert_eq!((ears.backend(), ears.variant_id()), (backend, variant));
