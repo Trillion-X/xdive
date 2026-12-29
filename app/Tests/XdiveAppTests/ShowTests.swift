@@ -337,6 +337,43 @@ import XdiveRoomKit
         }
         let meanLeft = lampLeft.cursors.map(\.aimDeg).reduce(0, +) / 3, meanRight = lampRight.cursors.map(\.aimDeg).reduce(0, +) / 3
         #expect(meanLeft > meanRight + 10, "they follow the light: left=\(meanLeft), right=\(meanRight)")
+
+        // Canonical blue-left, orange-center-front (largest), pink-right seat order matching `xdive-mark.png`.
+        let blue = try #require(lampLeft.cursors.first { $0.id == "blue" })
+        let orange = try #require(lampLeft.cursors.first { $0.id == "orange" })
+        let pink = try #require(lampLeft.cursors.first { $0.id == "pink" })
+        #expect(blue.tip.x < orange.tip.x && orange.tip.x < pink.tip.x, "seat order matches xdive-mark.png: blue < orange < pink")
+        #expect(orange.tall > blue.tall && orange.tall > pink.tall && orange.zOrder > blue.zOrder && orange.zOrder > pink.zOrder)
+
+        // Clean non-overlapping lanes during the `to-the-steps` ascent (`t = 21.9..23.5`).
+        for time in stride(from: 22.0, through: 23.5, by: 0.1) {
+            let rise = show.trio(at: time, alive: time, on: stage, light: show.light(at: time, on: stage), motion: motion)
+            let cs = rise.cursors
+            for i in cs.indices {
+                for j in (i + 1)..<cs.count {
+                    let sep = hypot(cs[i].tip.x - cs[j].tip.x, cs[i].tip.y - cs[j].tip.y)
+                    #expect(sep > 42 * stage.unit, "\(cs[i].id) and \(cs[j].id) overlap at \(time): \(sep)")
+                }
+            }
+        }
+    }
+
+    @Test func `one smooth spotlight leads the gaze across the onboarding film and yields to the hall`() throws {
+        let stage = stage(Self.screens[0])
+        #expect(show.spotlight(at: 0.1, on: stage) == nil)
+        let onPointer = try #require(show.spotlight(at: 3.5, on: stage))
+        let pointerFrame = try #require(onPointer.frame)
+        #expect(onPointer.share > 0.99 && hypot(pointerFrame.midX - stage.pointer.x, pointerFrame.midY - stage.pointer.y) < 1)
+        let onHero = try #require(show.spotlight(at: 10.5, on: stage))
+        #expect(onHero.frame == nil && onHero.yieldsDaylight < 0.01, "hero ring keeps soft backdrop + daylight shaft without desktop cutout")
+        let onClaude = try #require(show.spotlight(at: 16.8, on: stage))
+        let claudeLight = show.light(at: 16.8, on: stage), codexLight = show.light(at: 19.3, on: stage)
+        #expect(onClaude.frame == nil && onClaude.yieldsDaylight > 0.99 && claudeLight.on.x < stage.middle.x && codexLight.on.x > stage.middle.x)
+        let onDraw = try #require(show.spotlight(at: 33.0, on: stage))
+        #expect(onDraw.frame != nil && onDraw.share > 0.99, "desktop drawing scene opens a real LightOn spotlight on the desktop")
+        let onPage = try #require(show.spotlight(at: 38.0, on: stage))
+        #expect(onPage.frame == nil && onPage.yieldsDaylight > 0.99, "opaque Friday dinner card stays over soft blurred dark backdrop")
+        #expect(show.spotlight(at: 45.2, on: stage) == nil && show.spotlight(at: 60.0, on: stage) == nil, "yields cleanly to hall and waiting ring")
     }
 
     // MARK: The three cursors with a face

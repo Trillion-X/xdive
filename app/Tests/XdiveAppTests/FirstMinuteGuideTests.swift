@@ -665,7 +665,12 @@ import XdiveCore
         for at in 1...240 { light.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit) }
         #expect(abs(light.light.dark - goal.light.dark) < 0.01 && hypot(light.light.on.x - there.x, light.light.on.y - there.y) < 1 && light.mark.seen > 0.99)
         light.rise(at: 4)
-        for at in 241...(240 + Int(StepsLight.day * 60) + 1) { light.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit) }
+        var sawMorph = false
+        for at in 241...(240 + Int(StepsLight.day * 60) + 1) {
+            light.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit)
+            if light.markBlend > 0.5 && light.mark.seen > 0.5 { sawMorph = true }
+        }
+        #expect(sawMorph, "flying home into the menu bar morphs the painted trio into the canonical faceless mark")
         #expect(light.light.dark < 0.01 && light.soft.share < 0.01 && light.mark.seen == 0 && hypot(light.mark.at.x - home.x, light.mark.at.y - home.y) < 1, "the mark is in its icon, and the desktop is as it was")
     }
 
@@ -699,6 +704,8 @@ import XdiveCore
         func goal(_ card: String) -> StepsLight.Goal { StepsLight.Goal(SampleFirstMinute.guide(showing: card), after: film, show, places, at: 0) { $0 } }
         let before = goal("hands"), asks = goal("hands-on"), window = CGRect(x: 500, y: 200, width: 480, height: 400)
         #expect(before.lit.isEmpty && asks.lit == [LitThing(window, corner: LitThing.windowCorner)])
+        // Sample `hands-on` places `macSwitch` at (896, 300, 44, 22) -> midpoint (918, 311).
+        #expect(abs(asks.light.on.x - 918) < 1 && abs(asks.light.on.y - 311) < 1, "beam aims directly at the switch inside System Settings")
         var light = StepsLight(after: film, isLit: true), at = 0.0, least = 1.0
         func pass(_ goal: StepsLight.Goal, _ frames: Int) -> [Double] {
             (0..<frames).map { _ in
@@ -751,10 +758,11 @@ import XdiveCore
     /// While it is said what an AI sees, the light goes from one of their windows to the next and has the shape of each. Of one with another
     /// in front of it, the part that is to be seen is lit.
     @Test func theLightGoesFromWindowToWindow() {
+        #expect(StepsPlaces.lookEach >= 2.5, "the eye spotlight dwells long enough to follow calmly")
         let size = CGSize(width: 1470, height: 956), front = CGRect(x: 100, y: 80, width: 500, height: 300), covered = CGRect(x: 300, y: 200, width: 600, height: 300), free = CGRect(x: 950, y: 90, width: 420, height: 800)
         func seen(_ windows: [CGRect]) -> [LitThing] {
             let places = StepsPlaces(stage: ShowStage(size: size, pointer: .zero, windows: windows))
-            return (0..<8).map { places.looks(at: Double($0) * 1.7 + 0.1).thing }
+            return (0..<8).map { places.looks(at: Double($0) * StepsPlaces.lookEach + 0.1).thing }
         }
         let all = seen([front, covered, free]), words = StepsPlaces(stage: ShowStage(size: size, pointer: .zero)).words
         #expect(Set(all.map(\.frame.minX)) == [front.minX, front.maxX, free.minX] && all.contains { $0.frame == CGRect(x: 600, y: 200, width: 300, height: 300) })
@@ -775,6 +783,7 @@ import XdiveCore
         for size in sizes {
             let stage = ShowStage(size: size, pointer: .zero), places = StepsPlaces(stage: stage)
             let free = CGRect(x: 0, y: size.height * 0.08, width: size.width, height: places.words - size.height * 0.08)
+            let roundTopClear = max(size.height * 0.165, 140 * stage.unit)
             let unit = Double(stage.unit)
             let you = CGRect(x: places.middle.x - 150 * unit, y: places.middle.y - 40 * unit, width: 300 * unit, height: 80 * unit)
             func check(_ tips: [CGPoint], _ big: Double, _ signs: [CGRect], round: Bool) {
@@ -785,7 +794,7 @@ import XdiveCore
                     let wide = ShowPicture.wide(name, cursor, size: big)
                     let out = CGRect(origin: pair.0, size: CGSize(width: wide, height: card.y + card.height))
                     let one = pair.1.union(out)
-                    #expect(free.contains(one) && (!round || !one.intersects(you)), "\(count) on \(size): \(one)")
+                    #expect(free.contains(one) && (!round || (!one.intersects(you) && one.minY >= roundTopClear)), "\(count) on \(size): \(one)")
                     for other in taken { #expect(!one.intersects(other), "\(count) on \(size): \(one) and \(other)") }
                     taken.append(one)
                 }

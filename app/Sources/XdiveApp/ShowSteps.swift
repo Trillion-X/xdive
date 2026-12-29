@@ -51,7 +51,10 @@ struct StepsPlaces {
     func round(_ names: [String]) -> (tips: [CGPoint], size: Double) {
         let look: CursorLook = MacLook.current.rows(), many = names.count
         var size: Double = (many < 4 ? 1.9 : many < 6 ? 1.55 : 1.15) * stage.unit
-        let wide: CGFloat = 0.3 * stage.size.width, high: CGFloat = 0.22 * stage.size.height
+        let wide: CGFloat = 0.3 * stage.size.width
+        // Leave clear breathing room under the top sky-hole trio while staying clear of the person's own card in the middle.
+        let topClear = max(stage.size.height * 0.215, 195 * stage.unit)
+        let high: CGFloat = min(0.145 * stage.size.height, max(middle.y - topClear, 96 * stage.unit))
         let centres: [CGPoint] = names.indices.map { at in
             let angle: Double = many < 2 ? .pi : .pi * (1 - Double(at) / Double(many - 1))
             return CGPoint(x: middle.x + cos(angle) * wide, y: middle.y - sin(angle) * high)
@@ -101,8 +104,9 @@ struct StepsPlaces {
             .compactMap { open($0, under: fronts) }.max { $0.width * $0.height < $1.width * $1.height }
     }
 
-    /// The moment to look at where nothing may move.
+    /// The moment to look at where nothing may move, and how many seconds the eye spotlight dwells on each window.
     static let still = 1.4
+    static let lookEach = 2.8
 
     /// Where an AI looks now, and what it sees there: it goes from one of the person's windows to the next, and where there are none, over
     /// the desktop. Of a window behind another one the part that is to be seen is lit, so no other one's edge is in its light.
@@ -119,7 +123,7 @@ struct StepsPlaces {
             }.filter { spot in stops.allSatisfy { !$0.frame.intersects(spot.frame) } }
         }
         func middle(_ one: LitThing) -> CGPoint { CGPoint(x: one.frame.midX, y: one.frame.midY) }
-        let each = 1.7, step = time / each, at = Int(step) % stops.count, part = ShowEase.swing((step - step.rounded(.down)) / 0.5)
+        let each = Self.lookEach, step = time / each, at = Int(step) % stops.count, part = ShowEase.swing((step - step.rounded(.down)) / 0.32)
         return (Show.mix(middle(stops[(at + stops.count - 1) % stops.count]), middle(stops[at]), part), stops[at])
     }
 }
@@ -151,8 +155,16 @@ struct StepsLight {
                 light.on = CGPoint(x: somebody.midX, y: somebody.midY)
             }
             mark = (film.trio.middle, film.trio.size)
-            // It is theirs to press, so nothing else is in the light then.
-            if !guide.macWindows.isEmpty { lit = guide.macWindows.map { LitThing($0, corner: LitThing.windowCorner) } }
+            // It is theirs to press, so nothing else is in the light then. Aim the gentle beam directly toward the switch when AX finds it.
+            if !guide.macWindows.isEmpty {
+                lit = guide.macWindows.map { LitThing($0, corner: LitThing.windowCorner) }
+                if let toggle = guide.macSwitch.map(onStage) {
+                    light.on = CGPoint(x: toggle.midX, y: toggle.midY)
+                    (light.beam, light.pool, light.wide) = (0.42, 0.22, 160)
+                } else if let first = guide.macWindows.first.map(onStage) {
+                    light.on = CGPoint(x: first.midX, y: first.midY)
+                }
+            }
         }
     }
     private struct Ring { var from: CGPoint, began: Double, far: CGFloat, strong: Double }
@@ -165,6 +177,8 @@ struct StepsLight {
     private(set) var shade = 0.0
     /// How much of the softness is left. As it gets day it goes with the dark.
     private var left = 1.0
+    /// 0..1 morph from the three painted faces into the canonical faceless menu-bar mark while flying home.
+    private(set) var markBlend = 0.0
     private var rings: [Ring] = []
     /// When the three top light-beam cursors last swirled and clicked each other to initiate a new step.
     private var burstAt: Double?
@@ -216,11 +230,13 @@ struct StepsLight {
             } else {
                 (light.dark, left) = (min(light.dark, 0.72) * (1 - ShowEase.glide(part)), 1 - ShowEase.glide(part))
             }
-            // It goes home in a bow.
+            // It goes home in a bow, morphing cleanly into the canonical faceless mark at menu-bar size.
             let bow = sin(way * .pi) * 60 * unit
-            mark = (CGPoint(x: Show.mix(rises.from.x, home.x, way), y: Show.mix(rises.from.y, home.y, way) + bow), Show.mix(rises.size, 7 * unit, way), now - rises.at >= Self.toHome ? 0 : 1)
+            markBlend = ShowEase.glide(min(max((way - 0.30) / 0.50, 0), 1))
+            mark = (CGPoint(x: Show.mix(rises.from.x, home.x, way), y: Show.mix(rises.from.y, home.y, way) + bow), Show.mix(rises.size, 20 * unit, way), now - rises.at >= Self.toHome ? 0 : 1)
             on.go(to: [], by: seconds)
         } else {
+            markBlend = 0
             (light.dark, light.beam, light.pool, light.wide) = (near(light.dark, goal.light.dark, 2.6), near(light.beam, goal.light.beam, 4), near(light.pool, goal.light.pool, 4), near(light.wide, goal.light.wide, 4))
             (light.on, light.lamp) = (near(light.on, goal.light.on, 4.2), near(light.lamp, goal.light.lamp, 5))
             mark = (near(mark.at, goal.mark.at, 3.4), near(mark.size, goal.mark.size, 3.4), near(mark.seen, 1, 2.4))
@@ -247,7 +263,8 @@ struct StepsLight {
             burstSince: burstSince,
             isCalm: isCalm,
             pointer: pointer,
-            motion: motion
+            motion: motion,
+            markBlend: markBlend
         )
         if picture.trio.seen > 0.01 {
             picture.glows = picture.trio.cursors.map { cursor in

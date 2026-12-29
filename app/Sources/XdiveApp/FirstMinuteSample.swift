@@ -159,15 +159,16 @@ import XdiveCore
         if let window = guide.macWindows.first {
             sheet.settings(window, eyes: guide.minute.beat == .eyes, add: guide.world.asksWhichApps)
         }
+        let stepDaylight = now.trio.daylight * (1 - 0.88 * steps.shade)
         return sheet.picture(now, soft: steps.soft, atLeast: steps.light.dark, shade: steps.shade, ZStack(alignment: .topLeading) {
-            ShowSkyHoleView(layer: .daylightGround, stageSize: size, holeOpen: now.trio.holeOpen, daylight: now.trio.daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
+            ShowSkyHoleView(layer: .daylightGround, stageSize: size, holeOpen: now.trio.holeOpen, daylight: stepDaylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
                 if case .them(_, let size) = world.stands { cursor(of: somebody, size: size).environment(\.colorScheme, .dark) } else if world.stands == nil { cursor(of: somebody) }
             }
             StepsView(guide: guide, places: places, isStill: true, passed: passed ?? 10)
-            ShowSkyHoleView(layer: .skyBehind, stageSize: size, holeOpen: now.trio.holeOpen, daylight: now.trio.daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
+            ShowSkyHoleView(layer: .skyBehind, stageSize: size, holeOpen: now.trio.holeOpen, daylight: stepDaylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             ShowTrioView(trio: now.trio, stageSize: size, unit: stage.unit, isStill: true)
-            ShowSkyHoleView(layer: .edgeInFront, stageSize: size, holeOpen: now.trio.holeOpen, daylight: now.trio.daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
+            ShowSkyHoleView(layer: .edgeInFront, stageSize: size, holeOpen: now.trio.holeOpen, daylight: stepDaylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
     }
@@ -178,7 +179,26 @@ import XdiveCore
         var now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam", isCalm: isCalm, motion: LivingCursorAssets.motion)
         now.waited = waited
         if now.hall != nil { sheet.light.hang(ShowDesks.pictures(sheet.show, stage: sheet.stage, wallpaper: desk, windows: [], isDark: isDark)) }
-        return sheet.picture(now, soft: LightOnNow(share: now.light.soft), atLeast: 0, shade: 0, ZStack {
+        let soft: LightOnNow
+        let dark: Double
+        let shade: Double
+        if let spot = now.spotlight, spot.share > 0.002 {
+            if let frame = spot.frame {
+                var spotMotion = LightOnMotion(MacLook.current.rows(), isCalm: true)
+                spotMotion.go(to: [LitThing(frame, corner: spot.corner)], by: 100)
+                var current = spotMotion.now
+                current.share = max(now.light.soft, spot.share)
+                soft = current
+                dark = now.light.dark
+                shade = spot.share
+                now.light.dark = max(0, 1 - (1 - dark) / max(1 - soft.share * shade * dark, 0.001))
+            } else {
+                (soft, dark, shade) = (LightOnNow(share: max(now.light.soft, spot.share)), 0, 0)
+            }
+        } else {
+            (soft, dark, shade) = (LightOnNow(share: now.light.soft), 0, 0)
+        }
+        return sheet.picture(now, soft: soft, atLeast: dark, shade: shade, ZStack {
             ShowPicture(show: sheet.show, now: now, isStill: true)
             ShowCue(cue: sheet.show.cue, now: now, isCalm: isCalm)
             ShowButton(button: sheet.show.button, now: now) {}

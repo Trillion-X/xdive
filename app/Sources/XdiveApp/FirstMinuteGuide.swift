@@ -676,7 +676,7 @@ enum OnStage: Equatable {
     }
 
     /// The switch of macOS counts only after you asked for it here: its window may still be open from something else.
-    private var macSwitch: CGRect? { askedMac ? world.macSwitch : nil }
+    var macSwitch: CGRect? { askedMac ? world.macSwitch : nil }
     /// What macOS shows now because you asked for it here. The light opens around it.
     var macWindows: [CGRect] { askedMac ? world.macWindows : [] }
 
