@@ -1,6 +1,7 @@
 //! Who a voice sounds like, as far as the list of its engine tells. Which fields and words tell it stands in `voice-traits.json`.
 
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -37,15 +38,29 @@ pub(crate) fn sex(voice: &Value) -> Option<&'static str> {
     said(voice, "sex_fields").into_iter().chain(names.into_iter().flatten().filter_map(Value::as_str)).find_map(sex_in)
 }
 
-/// The language and the accent, when the list says them.
-pub(crate) fn language(voice: &Value) -> Option<String> {
-    Some(said(voice, "language_fields").join(" ")).filter(|said| !said.is_empty())
+/// The first word that is a language: `en` in `en-us-m2`, `ja` in "Japanese 2".
+fn language_in(words: &str) -> Option<&'static str> {
+    let languages = table()["languages"].as_object()?;
+    words.to_lowercase().split(|c: char| !c.is_alphanumeric()).find_map(|word| {
+        let is = |names: &Value| names.as_array().is_some_and(|names| names.iter().any(|name| name == word));
+        languages.iter().find(|(code, names)| *code == word || is(names)).map(|(code, _)| code.as_str())
+    })
 }
 
-/// How much two of them have in common: `en-GB` and `en-US` one thing, `en-GB` and `en_gb` two.
-pub(crate) fn in_common(one: &str, other: &str) -> usize {
+/// The language and the accent when the list says them, else the language that its id or name says.
+pub(crate) fn language(voice: &Value) -> Option<String> {
+    let names = [Some(voice), voice.get("id"), voice.get("name"), voice.get("label")];
+    let said = Some(said(voice, "language_fields").join(" ")).filter(|said| !said.is_empty());
+    said.or_else(|| names.into_iter().flatten().filter_map(Value::as_str).find_map(language_in).map(String::from))
+}
+
+/// How far a voice is from the language that is wanted: 0 has it, 1 may have it, 2 has another. Among those the one with more in
+/// common is closer: to `en-GB` that is `en_gb` before `en-US`.
+pub(crate) fn from_language(wanted: Option<&str>, is: Option<&str>) -> (u8, Reverse<usize>) {
     let parts = |said: &str| said.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty()).map(String::from).collect::<HashSet<_>>();
-    parts(one).intersection(&parts(other)).count()
+    let in_common = wanted.zip(is).map_or(0, |(wanted, is)| parts(wanted).intersection(&parts(is)).count());
+    let far = wanted.and_then(language_in).zip(is.and_then(language_in)).map_or(1, |(wanted, is)| if wanted == is { 0 } else { 2 });
+    (far, Reverse(in_common))
 }
 
 #[cfg(test)]
@@ -80,9 +95,25 @@ mod tests {
     }
 
     #[test]
-    fn a_language_is_known_only_where_the_list_says_it() {
-        assert_eq!(language(&json!({ "id": "en-us-f" })), None);
-        assert_eq!(language(&json!({ "language": "en", "labels": { "accent": "british" } })).as_deref(), Some("en british"));
-        assert_eq!((in_common("en-GB", "en_gb"), in_common("en-GB", "en-US"), in_common("en", "de")), (2, 1, 0));
+    fn the_language_of_a_voice_is_what_its_list_says_else_what_its_id_or_name_says() {
+        let table = [
+            (json!({ "language": "en", "labels": { "accent": "british" } }), Some("en british")),
+            (json!({ "id": "ja-f", "language": "Korean" }), Some("Korean")),
+            (json!("ja-f"), Some("ja")),
+            (json!("en-us-m2"), Some("en")),
+            (json!("es-ar"), Some("es")),
+            (json!("record:voice:pokka-fa"), Some("fa")),
+            (json!({ "id": "x", "name": "German 2" }), Some("de")),
+            // Words that only look like it.
+            (json!("af_heart"), None),
+            (json!("fable"), None),
+            (json!("voice-no-3"), None),
+        ];
+        for (voice, is) in table {
+            assert_eq!(language(&voice).as_deref(), is, "{voice}");
+        }
+        let far = |is: Option<&str>| from_language(Some("en-GB"), is);
+        assert!(far(Some("en_gb")) < far(Some("English")) && far(Some("en-US")) < far(None) && far(None) < far(Some("de")));
+        assert_eq!(from_language(None, Some("de")).0, 1, "nobody said what is wanted");
     }
 }

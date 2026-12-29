@@ -126,7 +126,7 @@ impl DaemonState {
             };
             let ears = format!("{}:{}", local.engine_id(), local.variant_id());
             let speaker = state.voice_runtime().speaker();
-            let offered = speaker.engine_on_this_mac().map(|engine| state.offered_by(&speaker, engine, true)).unwrap_or_default();
+            let offered = speaker.engine_on_this_mac().map(|engine| state.offered_by(&speaker, engine)).unwrap_or_default();
             let mut mouths = mouths(&offered);
             let listed = state.list_actors(None);
             for name in listed["actors"].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()) {

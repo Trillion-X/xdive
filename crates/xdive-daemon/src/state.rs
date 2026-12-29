@@ -3926,8 +3926,8 @@ impl DaemonState {
         let chosen = new_voice.map(|voice| {
             let speaker = self.voice_runtime().speaker();
             let engine = speaker.engine().ok_or_else(|| DaemonError::BadRequest("Nobody can speak on this computer.".to_string()))?;
-            let offered = self.offered_by(&speaker, engine, false);
-            let id = if offered.is_empty() { Some(voice.to_string()) } else { crate::voice::speaks_with::named(voice, &offered) };
+            let find = |offered: &[Value]| if offered.is_empty() { Some(voice.to_string()) } else { crate::voice::speaks_with::named(voice, offered) };
+            let id = find(&self.offered_by(&speaker, engine)).or_else(|| find(&self.ask_for_voices(&speaker, engine)));
             let id = id.ok_or_else(|| DaemonError::BadRequest(format!("{} has no voice called {voice}.", speaker.name().unwrap_or(engine))))?;
             Ok::<_, DaemonError>((engine.to_string(), id))
         }).transpose()?;
@@ -5144,7 +5144,8 @@ impl DaemonState {
         let speaker = self.voice_runtime().speaker();
         let who = actor.map(|actor| self.line_key(actor, &mut None));
         let whose = |engine: &str, usual: Option<&str>| self.voice_of_line(&speaker, engine, who.as_deref(), voice, usual);
-        speaker.say_as(words, &whose, self.voice_volume(actor), silently).shown(self.computer_rpc())
+        let heard = |engine: &str, voice: &str| self.identities.was_heard(who.as_deref().unwrap_or_default(), engine, voice);
+        speaker.say_as(words, &whose, &heard, self.voice_volume(actor), silently).shown(self.computer_rpc())
     }
 
     pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {

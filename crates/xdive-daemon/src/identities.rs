@@ -7,7 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use crate::voice::traits::{from_language, language as language_of, sex};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
@@ -333,11 +334,27 @@ pub struct PeerIdentity {
     pub last_seen_at_ms: i64,
 }
 
-/// The voice an AI has with one engine, and whether the person chose it.
+/// The voice an AI speaks with now, and whether the person chose it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItsVoice {
     pub id: String,
     pub by_person: bool,
+    /// It has none of its own with this engine yet, and this one fits best.
+    is_new: bool,
+}
+
+/// Everybody who was heard out loud within this time is in one conversation.
+const ONE_CONVERSATION_MS: i64 = 3_600_000;
+
+/// The voice somebody was heard with last, for each engine. `''` is xdive itself.
+#[derive(Clone)]
+struct Heard {
+    key: String,
+    engine: String,
+    voice: String,
+    by_person: bool,
+    since_ms: i64,
+    last_ms: i64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -505,9 +522,10 @@ fn made_up_name(key: &str, free_since: impl Fn(&str) -> Option<i64>) -> String {
     }
 }
 
-/// The voice of these that is closest to who an AI is: first its sex, then one that nobody `here` has, then its language, then the
-/// one the fewest have. What is still equal is decided by its key, so it's the same every time.
-fn closest_voice<'a>(offered: &'a [Value], sex: Option<&str>, language: Option<&str>, here: &HashMap<&str, usize>, used: &HashMap<String, usize>, key: &str) -> Option<&'a str> {
+/// The voice of these that is closest to who an AI is: first its sex, then one that none of the `others` is heard with, then the one
+/// it was heard with last, then the language, then the one the fewest have. What is still equal is decided by its key, so it's the
+/// same every time.
+fn closest_voice<'a>(offered: &'a [Value], (sex, language): (Option<&str>, Option<&str>), last: Option<&str>, others: &HashMap<&str, usize>, used: &HashMap<String, usize>, key: &str) -> Option<&'a str> {
     let start = fnv1a_64(key.as_bytes()) as usize % offered.len().max(1);
     let far = |(at, voice): &(usize, &'a Value)| {
         let id = voice["id"].as_str().unwrap_or_default();
@@ -516,9 +534,9 @@ fn closest_voice<'a>(offered: &'a [Value], sex: Option<&str>, language: Option<&
             (Some(_), None) => 1,
             (None, _) => 0,
         };
-        let in_common = language.zip(voice["language"].as_str()).map_or(0, |(its, is)| crate::voice::traits::in_common(its, is));
+        let language = from_language(language, voice["language"].as_str());
         let of = |counts: Option<&usize>| counts.copied().unwrap_or(0);
-        (other_sex, of(here.get(id)), std::cmp::Reverse(in_common), of(used.get(id)), (at + offered.len() - start) % offered.len())
+        (other_sex, of(others.get(id)), last != Some(id), language, of(used.get(id)), (at + offered.len() - start) % offered.len())
     };
     offered.iter().enumerate().min_by_key(far)?.1["id"].as_str()
 }
@@ -530,6 +548,8 @@ fn closest_voice<'a>(offered: &'a [Value], sex: Option<&str>, language: Option<&
 pub struct IdentityStore {
     conn: Mutex<SqliteConn>,
     db_path: Option<PathBuf>,
+    /// Locked after `conn`.
+    heard: Mutex<Vec<Heard>>,
 }
 
 const SCHEMA_SQL: &str = r#"
@@ -610,9 +630,6 @@ CREATE INDEX IF NOT EXISTS idx_peer_aliases_canonical
 const ITS_CHARACTERS: &str = "FROM peer_identity_characters WHERE (canonical_key = ?1 OR canonical_key IN \
     (SELECT alias_key FROM peer_identity_aliases WHERE canonical_key = ?1))";
 
-const VOICES_FROM_BEFORE: &str = "INSERT OR IGNORE INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) \
-    SELECT canonical_key, '', voice_locked, voice_id, 0 FROM peer_identities WHERE voice_id <> ''";
-
 impl IdentityStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         let _ = fs::create_dir_all(data_dir);
@@ -624,13 +641,40 @@ impl IdentityStore {
         let store = Self {
             conn: Mutex::new(conn),
             db_path: Some(db_path),
+            heard: Mutex::default(),
         };
         let legacy_seats = data_dir.join("seats.json");
         if legacy_seats.is_file() {
             let _ = store.migrate_legacy_seats_if_empty(&legacy_seats);
         }
-        store.conn.lock().map_err(|_| "identity db mutex poisoned")?.exec_batch(VOICES_FROM_BEFORE)?;
+        let settings = crate::voice::fast_reply::read_coordinator_config_at(&data_dir.join("voice-config.json"));
+        if let Err(problem) = store.bring_voices_from_before(settings["tts_language"].as_str()) {
+            eprintln!("xdive-daemon: the voices from before stay where they are: {problem}");
+        }
         Ok(store)
+    }
+
+    /// An older xdive had one voice for all engines. What the person chose comes along. What xdive gave comes along if it fits who
+    /// has it, as long as that one has no voice of its own yet.
+    fn bring_voices_from_before(&self, language: Option<&str>) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let stmt = conn.prepare(
+            "SELECT canonical_key, voice_id, voice_locked, sex FROM peer_identities AS one WHERE voice_id <> '' AND NOT EXISTS \
+             (SELECT 1 FROM peer_voices WHERE canonical_key = one.canonical_key AND by_person = one.voice_locked AND (by_person = 0 OR engine = ''))",
+        )?;
+        let mut come = Vec::new();
+        while stmt.step()? {
+            let (id, by_person, its) = (stmt.col_text(1), stmt.col_i64(2) != 0, stmt.col_opt_text(3));
+            let is = json!(id);
+            let other_sex = its.zip(sex(&is)).is_some_and(|(its, is)| !its.eq_ignore_ascii_case(is));
+            if by_person || !other_sex && from_language(language, language_of(&is).as_deref()).0 < 2 {
+                come.push((stmt.col_text(0), id, by_person));
+            }
+        }
+        if come.is_empty() {
+            return Ok(());
+        }
+        Self::together(&conn, || come.iter().try_for_each(|(key, id, by_person)| Self::keep_voice_locked(&conn, key, "", id, *by_person)))
     }
 
     pub fn open_in_memory() -> Result<Self, String> {
@@ -639,6 +683,7 @@ impl IdentityStore {
         Ok(Self {
             conn: Mutex::new(conn),
             db_path: None,
+            heard: Mutex::default(),
         })
     }
 
@@ -886,8 +931,10 @@ impl IdentityStore {
     fn carry_over(conn: &SqliteConn, from: &PeerIdentity, to: &PeerIdentity, newer: bool) -> Result<(), String> {
         let (theirs, own) = (Self::weight_of_name(from), Self::weight_of_name(to));
         let name = if theirs > own || (newer && theirs == own && theirs > 0) { from } else { to };
-        for (by_person, or) in [(1, if newer { "REPLACE" } else { "IGNORE" }), (0, "IGNORE")] {
-            let stmt = conn.prepare(&format!("UPDATE OR {or} peer_voices SET canonical_key = ?1 WHERE canonical_key = ?2 AND by_person = {by_person}"))?;
+        // A voice from before counts before others, so it never comes to one that has a voice of its own.
+        let has_none = "by_person = 0 AND engine = '' AND NOT EXISTS (SELECT 1 FROM peer_voices WHERE canonical_key = ?1 AND by_person = 0)";
+        for (or, which) in [(if newer { "REPLACE" } else { "IGNORE" }, "by_person = 1"), ("IGNORE", has_none), ("IGNORE", "by_person = 0 AND engine <> ''")] {
+            let stmt = conn.prepare(&format!("UPDATE OR {or} peer_voices SET canonical_key = ?1 WHERE canonical_key = ?2 AND {which}"))?;
             stmt.bind_text(1, &to.canonical_key)?;
             stmt.bind_text(2, &from.canonical_key)?;
             stmt.step()?;
@@ -1148,8 +1195,10 @@ impl IdentityStore {
         }
     }
 
+    /// The person can choose again. Its own voice is written once.
     fn keep_voice_locked(conn: &SqliteConn, key: &str, engine: &str, voice: &str, by_person: bool) -> Result<(), String> {
-        let stmt = conn.prepare("INSERT OR REPLACE INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        let or = if by_person { "REPLACE" } else { "IGNORE" };
+        let stmt = conn.prepare(&format!("INSERT OR {or} INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)"))?;
         stmt.bind_text(1, key)?;
         stmt.bind_text(2, engine)?;
         stmt.bind_i64(3, i64::from(by_person))?;
@@ -1165,18 +1214,17 @@ impl IdentityStore {
         Self::keep_voice_locked(&conn, &key, engine, voice, true)
     }
 
-    /// The voice it has with an engine, if that offers it: the person's choice before its own. Without a list any one counts.
-    fn voice_it_has(conn: &SqliteConn, key: &str, engine: &str, offered: &[Value]) -> Result<Option<ItsVoice>, String> {
-        let stmt = conn.prepare("SELECT voice_id, by_person FROM peer_voices WHERE canonical_key = ?1 AND engine IN (?2, '') ORDER BY by_person DESC, engine DESC")?;
+    /// What it has with an engine: the voice, whether the person chose it, and whether that was with this engine. The person's choice comes
+    /// first, the newer one before the older one, then its own, the older one before the newer one.
+    fn voices_it_has(conn: &SqliteConn, key: &str, engine: &str) -> Result<Vec<(String, bool, bool)>, String> {
+        let stmt = conn.prepare("SELECT voice_id, by_person, engine <> '' FROM peer_voices WHERE canonical_key = ?1 AND engine IN (?2, '') ORDER BY by_person DESC, (engine = '') = by_person")?;
         stmt.bind_text(1, key)?;
         stmt.bind_text(2, engine)?;
+        let mut has = Vec::new();
         while stmt.step()? {
-            let voice = stmt.col_text(0);
-            if let Some(id) = if offered.is_empty() { Some(voice) } else { crate::voice::speaks_with::named(&voice, offered) } {
-                return Ok(Some(ItsVoice { id, by_person: stmt.col_i64(1) != 0 }));
-            }
+            has.push((stmt.col_text(0), stmt.col_i64(1) != 0, stmt.col_i64(2) != 0));
         }
-        Ok(None)
+        Ok(has)
     }
 
     /// The sex and the language that a new voice for it should have: of the voice the person chose, then of its name, then of any voice it has.
@@ -1187,8 +1235,7 @@ impl IdentityStore {
         while stmt.step()? {
             let id = json!(stmt.col_text(0));
             let voice = Self::voices_said_locked(conn, &stmt.col_text(2))?.into_iter().find(|voice| voice["id"] == id).unwrap_or(id);
-            let sex = voice["sex"].as_str().or(crate::voice::traits::sex(&voice)).map(String::from);
-            has.push((stmt.col_i64(1) != 0, sex, voice["language"].as_str().map(String::from)));
+            has.push((stmt.col_i64(1) != 0, sex(&voice).map(String::from), language_of(&voice)));
         }
         let chosen = has.iter().filter(|(by_person, ..)| *by_person).find_map(|(_, sex, _)| sex.clone());
         let by_name = || Self::read_identity_locked(conn, key).ok().flatten()?.sex;
@@ -1196,70 +1243,99 @@ impl IdentityStore {
         Ok((sex, has.into_iter().find_map(|(.., language)| language)))
     }
 
-    /// The one place where it's decided in which voice an AI speaks: each of `who` with this engine, which offers these voices.
-    /// Its voice is chosen once and stays. `here` are those who are connected now, whoever came first first: no two of them have the
-    /// same voice while another one that fits is free. Then the one that came later gets that one and keeps it, but never one
-    /// for whom the person chose.
-    pub fn voices_with(&self, engine: &str, offered: &[Value], here: &[String], who: &[String]) -> Result<HashMap<String, ItsVoice>, String> {
+    /// The one place where it's decided in which voice an AI speaks: each of `who` now, with this engine, which offers these voices, to a
+    /// person who speaks this language. Its own voice is chosen once and stays. While the engine doesn't list it, or somebody else in
+    /// this conversation is heard with it, another one stands in. What the person chose only gives way to an engine that doesn't have it.
+    pub fn voices_with(&self, engine: &str, offered: &[Value], language: Option<&str>, who: &[String]) -> Result<HashMap<String, ItsVoice>, String> {
         let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
-        let mut all: Vec<(String, Option<ItsVoice>)> = Vec::new();
-        let mut keys: HashMap<&str, usize> = HashMap::new();
-        let mut are_here = 0;
-        for (n, name) in here.iter().chain(who).enumerate() {
-            if let Some(key) = Self::resolve_key_locked(&conn, name)? {
-                let known = all.iter().position(|(known, _)| *known == key);
-                if known.is_none() {
-                    let voice = Self::voice_it_has(&conn, &key, engine, offered)?;
-                    all.push((key, voice));
-                }
-                keys.insert(name, known.unwrap_or(all.len() - 1));
-            }
-            if n < here.len() {
-                are_here = all.len();
+        let since = now_epoch_ms() - ONE_CONVERSATION_MS;
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        heard.retain(|it| it.engine == engine && it.last_ms > since);
+        for it in &mut heard {
+            // Two may have turned out to be one.
+            it.key = Self::resolve_key_locked(&conn, &it.key)?.unwrap_or_default();
+        }
+        let used = Self::how_many_have(&conn, engine)?;
+        let mut voices = HashMap::new();
+        for name in who {
+            let Some(key) = Self::resolve_key_locked(&conn, name)? else { continue };
+            if let Some(voice) = Self::voice_now(&conn, &key, engine, offered, language, &heard, &used)? {
+                voices.insert(name.clone(), voice);
             }
         }
-        // Nobody can choose from a list that nobody knows.
-        let mut order: Vec<usize> = if offered.is_empty() { Vec::new() } else { (0..all.len()).collect() };
-        order.sort_by_key(|&one| (one >= are_here, !all[one].1.as_ref().is_some_and(|voice| voice.by_person)));
-        let mut taken: HashSet<String> = HashSet::new();
-        let mut used: Option<HashMap<String, usize>> = None;
-        for one in order {
-            let is_here = one < are_here;
-            let is_shared = is_here && all[one].1.as_ref().is_some_and(|voice| !voice.by_person && taken.contains(&voice.id));
-            if is_shared || all[one].1.is_none() {
-                let key = &all[one].0;
-                let used = match &mut used {
-                    Some(used) => used,
-                    None => used.insert(Self::how_many_have(&conn, engine)?),
-                };
-                let mut others: HashMap<&str, usize> = HashMap::new();
-                for voice in (0..are_here).filter(|other| *other != one).filter_map(|other| all[other].1.as_ref()) {
-                    *others.entry(&voice.id).or_default() += 1;
-                }
-                let (sex, language) = Self::sounds_like(&conn, key)?;
-                let closest = closest_voice(offered, sex.as_deref(), language.as_deref(), &others, used, key);
-                if let Some(id) = closest.filter(|id| !is_shared || !others.contains_key(id)).map(String::from) {
-                    Self::keep_voice_locked(&conn, key, engine, &id, false)?;
-                    if let Some(before) = all[one].1.take() {
-                        used.entry(before.id).and_modify(|n| *n = n.saturating_sub(1));
-                    }
-                    *used.entry(id.clone()).or_default() += 1;
-                    all[one].1 = Some(ItsVoice { id, by_person: false });
-                }
-            }
-            if let (true, Some(voice)) = (is_here, &all[one].1) {
-                taken.insert(voice.id.clone());
+        Ok(voices)
+    }
+
+    fn voice_now(conn: &SqliteConn, key: &str, engine: &str, offered: &[Value], language: Option<&str>, heard: &[Heard], used: &HashMap<String, usize>) -> Result<Option<ItsVoice>, String> {
+        let has = Self::voices_it_has(conn, key, engine)?;
+        // Without a list any one counts.
+        let offers = |id: &str| if offered.is_empty() { Some(id.to_string()) } else { crate::voice::speaks_with::named(id, offered) };
+        let of = |by_person: bool| has.iter().filter(|it| it.1 == by_person).find_map(|it| offers(&it.0));
+        if let Some(id) = of(true) {
+            return Ok(Some(ItsVoice { id, by_person: true, is_new: false }));
+        }
+        let me = heard.iter().find(|it| it.key == key);
+        let mut others: HashMap<&str, usize> = HashMap::new();
+        for it in heard.iter().filter(|it| it.key != key) {
+            // Of two that were heard with the same one, the later one gives way.
+            let is_later = me.is_some_and(|me| me.voice == it.voice && !it.by_person && me.since_ms < it.since_ms);
+            if !is_later {
+                *others.entry(&it.voice).or_default() += 1;
             }
         }
-        Ok(who.iter().filter_map(|name| Some((name.clone(), all[*keys.get(name.as_str())?].1.clone()?))).collect())
+        let own = of(false);
+        let is_free = |id: &String| !others.contains_key(id.as_str());
+        if own.as_ref().is_some_and(is_free) {
+            return Ok(own.map(|id| ItsVoice { id, by_person: false, is_new: false }));
+        }
+        let (sex, theirs) = Self::sounds_like(conn, key)?;
+        let fits = (sex.as_deref(), language.or(theirs.as_deref()));
+        let closest = closest_voice(offered, fits, me.map(|me| me.voice.as_str()), &others, used, key).map(String::from);
+        let is_new = own.is_none() && closest.is_some() && !has.iter().any(|it| it.2);
+        // One that somebody else is heard with too is no better than its own.
+        Ok(closest.filter(|id| own.is_none() || is_free(id)).or(own).map(|id| ItsVoice { id, by_person: false, is_new }))
+    }
+
+    /// The voice of the line that `who` says now. The first one with an engine is its own from then on.
+    pub fn voice_to_speak(&self, engine: &str, offered: &[Value], language: Option<&str>, who: &str) -> Result<Option<ItsVoice>, String> {
+        let its = self.voices_with(engine, offered, language, &[who.to_string()])?.remove(who);
+        if let Some(voice) = its.as_ref().filter(|voice| voice.is_new) {
+            let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+            let key = Self::resolve_key_locked(&conn, who)?;
+            if let Err(problem) = key.map_or(Ok(()), |key| Self::keep_voice_locked(&conn, &key, engine, &voice.id, false)) {
+                eprintln!("xdive-daemon: the voice of {who} with {engine} isn't kept: {problem}");
+            }
+        }
+        Ok(its)
+    }
+
+    /// Somebody was heard out loud with this voice just now. `''` is xdive itself, and the person picks its voice.
+    pub fn was_heard(&self, who: &str, engine: &str, voice: &str) {
+        let Ok(conn) = self.conn.lock() else { return };
+        let key = Self::resolve_key_locked(&conn, who).ok().flatten().unwrap_or_default();
+        if key.is_empty() && !who.is_empty() {
+            return;
+        }
+        let is_it = |id: &str| crate::voice::speaks_with::named(id, &[json!({ "id": voice })]).is_some();
+        let by_person = key.is_empty() || Self::voices_it_has(&conn, &key, engine).is_ok_and(|has| has.iter().any(|it| it.1 && is_it(&it.0)));
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_epoch_ms();
+        let before = heard.iter().find(|it| it.key == key && it.engine == engine && it.voice == voice && it.last_ms > now - ONE_CONVERSATION_MS);
+        // Of two within one millisecond one was first too.
+        let since_ms = before.map_or_else(|| heard.iter().map(|it| it.since_ms + 1).fold(now, i64::max), |before| before.since_ms);
+        heard.retain(|it| it.last_ms > now - ONE_CONVERSATION_MS && (it.key != key || it.engine != engine));
+        heard.push(Heard { key, engine: engine.to_string(), voice: voice.to_string(), by_person, since_ms, last_ms: now });
+    }
+
+    /// Everything that was heard was heard an hour earlier, for a test that can't wait.
+    #[cfg(test)]
+    pub(crate) fn an_hour_goes_by(&self) {
+        self.heard.lock().unwrap().iter_mut().for_each(|it| it.last_ms -= ONE_CONVERSATION_MS);
     }
 
     /// How many AIs have each voice of an engine.
     fn how_many_have(conn: &SqliteConn, engine: &str) -> Result<HashMap<String, usize>, String> {
-        let stmt = conn.prepare(
-            "SELECT voice_id, COUNT(*) FROM peer_voices AS one WHERE engine = ?1 OR (engine = '' AND NOT EXISTS \
-             (SELECT 1 FROM peer_voices WHERE canonical_key = one.canonical_key AND engine = ?1)) GROUP BY voice_id",
-        )?;
+        let stmt = conn.prepare("SELECT voice_id, COUNT(*) FROM peer_voices WHERE engine IN (?1, '') GROUP BY voice_id")?;
         stmt.bind_text(1, engine)?;
         let mut have = HashMap::new();
         while stmt.step()? {
@@ -1698,28 +1774,40 @@ impl IdentityStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     /// What two made-up engines offer. The first has many voices, the second few, and its ids are of another kind.
     const MANY: [&str; 7] = ["x-af_ada", "x-af_bea", "x-af_cleo", "x-bf_dora", "x-am_ed", "x-am_finn", "x-bm_gus"];
     const FEW: [&str; 3] = ["en-us-f", "en-us-f2", "en-us-m"];
 
     fn offers(ids: &[&str]) -> Vec<Value> {
-        ids.iter().map(|id| json!({ "id": id, "sex": crate::voice::traits::sex(&json!(id)) })).collect()
+        ids.iter().map(|id| json!({ "id": id, "sex": sex(&json!(id)), "language": language_of(&json!(id)) })).collect()
     }
 
     fn comes(store: &IdentityStore, key: &str, name: &str) {
         store.resolve_or_assign(ResolveIdentityReq { canonical_key: key.into(), explicit_name: Some(name.into()), ..Default::default() }).unwrap();
     }
 
-    /// The voice each of `here` has while they are all connected, in this order.
-    fn voices(store: &IdentityStore, engine: &str, offered: &[Value], here: &[&str]) -> Vec<String> {
-        let here: Vec<String> = here.iter().map(|key| key.to_string()).collect();
-        let voices = store.voices_with(engine, offered, &here, &here).unwrap();
-        here.iter().map(|key| voices.get(key).map(|voice| voice.id.clone()).unwrap_or_default()).collect()
+    /// What xdive's own engine says of itself on December 28, 2026: thirty ids and nothing else.
+    const POKKA: &str = "en-us-f en-us-f2 en-us-m en-us-m2 en-gb-m en-gb-f en-gb-m2 en-gb-m3 en-au-m en-intl-f en-intl-m fr de es es-m it pt ru ru-f ar zh ja ja-f ko ko-f hi hi-m cs uk fa";
+
+    /// The voice it would speak with now, as the list shows it.
+    fn shown(store: &IdentityStore, engine: &str, offered: &[Value], key: &str) -> String {
+        store.voices_with(engine, offered, None, &[key.to_string()]).unwrap().remove(key).map(|voice| voice.id).unwrap_or_default()
     }
 
+    /// The voice of a line that nobody hears.
     fn voice(store: &IdentityStore, engine: &str, offered: &[Value], key: &str) -> String {
-        voices(store, engine, offered, &[key]).remove(0)
+        store.voice_to_speak(engine, offered, None, key).unwrap().map(|voice| voice.id).unwrap_or_default()
+    }
+
+    /// Each of them says something out loud, in this order.
+    fn say<const N: usize>(store: &IdentityStore, engine: &str, offered: &[Value], who: [&str; N]) -> [String; N] {
+        who.map(|key| {
+            let voice = voice(store, engine, offered, key);
+            store.was_heard(key, engine, &voice);
+            voice
+        })
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -1733,15 +1821,46 @@ mod tests {
     }
 
     #[test]
-    fn an_ai_whose_voice_is_gone_gets_another_one_and_keeps_that() {
+    fn a_short_list_and_back_leaves_every_own_voice_as_it_was() {
         let store = IdentityStore::open_in_memory().unwrap();
-        comes(&store, "session:one", "Emma");
-        let has = |ids: &[&str]| voice(&store, "one", &offers(ids), "session:one");
-        assert_eq!(has(&["x-af_bella"]), "x-af_bella");
-        assert_eq!(has(&["x-af_nova", "X-af_bella"]), "X-af_bella", "it is still offered");
-        assert_eq!(has(&[]), "x-af_bella", "nobody says what is offered");
-        assert_eq!(has(&["x-af_nova"]), "x-af_nova");
-        assert_eq!(has(&["x-af_bella", "x-af_nova"]), "x-af_nova", "it keeps the new one");
+        let (many, keys) = (offers(&MANY), ["a", "b", "c", "d"]);
+        for key in keys { comes(&store, key, "Emma"); }
+        let own = keys.map(|key| voice(&store, "one", &many, key));
+        store.choose_voice("d", "one", MANY[6]).unwrap();
+        for short in [&MANY[4..5], &["default"], &MANY[..1]] {
+            let short = offers(short);
+            for key in keys {
+                assert_eq!(voice(&store, "one", &short, key), short[0]["id"], "it stands in");
+            }
+            assert_eq!(keys.map(|key| voice(&store, "one", &many, key))[..3], own[..3]);
+            assert_eq!(voice(&store, "one", &many, "d"), MANY[6], "the person chose it");
+        }
+        assert_eq!(voice(&store, "one", &[], "a"), own[0], "nobody says what is offered");
+        assert_eq!(voice(&store, "one", &offers(&[&own[0].to_uppercase()]), "a"), own[0].to_uppercase(), "it is still offered");
+    }
+
+    #[test]
+    fn the_list_only_shows_a_voice_and_the_first_line_makes_it_its_own() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let many = offers(&MANY);
+        comes(&store, "a", "Emma");
+        let rows = || store.conn.lock().unwrap().prepare("SELECT 1 FROM peer_voices").unwrap().step().unwrap();
+        let is = shown(&store, "one", &many, "a");
+        assert!(!is.is_empty() && !rows());
+        assert_eq!(voice(&store, "one", &many, "a"), is);
+        assert!(rows() && store.heard.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_voice_that_cannot_be_written_down_counts_for_now() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let many = offers(&MANY);
+        for key in ["a", "b"] { comes(&store, key, "Emma"); }
+        let has = voice(&store, "one", &many, "a");
+        store.conn.lock().unwrap().exec_batch("CREATE TRIGGER full BEFORE INSERT ON peer_voices BEGIN SELECT RAISE(ABORT, 'the disk is full'); END").unwrap();
+        let [first, other] = say(&store, "one", &many, ["a", "b"]);
+        assert!(first == has && !other.is_empty() && other != has, "{first} {other}");
+        assert_eq!(say(&store, "one", &many, ["b"]), [other]);
     }
 
     #[test]
@@ -1768,12 +1887,12 @@ mod tests {
         store.keep_voices_said("one", &many);
         comes(&store, "session:one", "Emma");
         store.choose_voice("session:one", "one", "x-bm_gus").unwrap();
-        let is = |engine: &str, offered: &[Value]| store.voices_with(engine, offered, &[], &["session:one".into()]).unwrap().remove("session:one").unwrap();
-        assert_eq!(is("one", &many), ItsVoice { id: "x-bm_gus".into(), by_person: true });
-        assert_eq!(is("two", &few), ItsVoice { id: "en-us-m".into(), by_person: false }, "the closest to a man's voice, whatever its name is");
+        let is = |engine: &str, offered: &[Value]| store.voice_to_speak(engine, offered, None, "session:one").unwrap().map(|voice| (voice.id, voice.by_person)).unwrap();
+        assert_eq!(is("one", &many), ("x-bm_gus".into(), true));
+        assert_eq!(is("two", &few), ("en-us-m".into(), false), "the closest to a man's voice, whatever its name is");
         // It isn't offered for a while.
-        assert_eq!(is("one", &many[..6]).id[..5], *"x-am_");
-        assert_eq!(is("one", &many), ItsVoice { id: "x-bm_gus".into(), by_person: true });
+        assert_eq!(is("one", &many[..6]).0[..5], *"x-am_");
+        assert_eq!(is("one", &many), ("x-bm_gus".into(), true));
     }
 
     #[test]
@@ -1788,7 +1907,7 @@ mod tests {
             json!({ "id": "unknown", "language": "en-GB" }),
         ];
         store.keep_voices_said("one", &first);
-        for n in 0..4 {
+        for n in 0..5 {
             comes(&store, &format!("session:{n}"), "Emma");
             assert_eq!(voice(&store, "one", &first, &format!("session:{n}")), "a");
         }
@@ -1796,6 +1915,9 @@ mod tests {
         assert_eq!([two(&second, 0), two(&second, 1)], ["british", "british"], "the language counts more than how many have it");
         assert_eq!(two(&second[..3], 2), "american");
         assert_eq!(two(&[second[4].clone(), second[0].clone()], 3), "unknown", "it may be a woman, the other one is none");
+        // What the person speaks counts before what it spoke with another engine.
+        let german = store.voice_to_speak("two", &second, Some("de-DE"), "session:4").unwrap().unwrap();
+        assert_eq!(german.id, "german");
         // Nobody has said anything about the language: whoever is used least.
         let both = ["f1", "f2"].map(|id| json!({ "id": id, "sex": "female" }));
         for n in 0..6 {
@@ -1817,9 +1939,9 @@ mod tests {
             let store = IdentityStore::open_in_memory().unwrap();
             let keys: Vec<String> = (0..8).map(|n| format!("session:{n}")).collect();
             for key in &keys { comes(&store, key, "Emma"); }
-            let here: Vec<&str> = keys.iter().map(String::as_str).collect();
-            let once = voices(&store, "two", &few, &here);
-            assert_eq!(voices(&store, "two", &few, &here), once, "nobody moves when nothing is free");
+            let say_all = || keys.iter().flat_map(|key| say(&store, "two", &few, [key.as_str()])).collect::<Vec<_>>();
+            let once = say_all();
+            assert_eq!(say_all(), once, "nobody moves when nothing is free");
             once
         };
         let is = spread();
@@ -1828,31 +1950,56 @@ mod tests {
     }
 
     #[test]
-    fn no_two_that_are_here_have_one_voice_while_another_is_free() {
+    fn two_in_one_conversation_differ_and_have_their_own_again_an_hour_later() {
         let store = IdentityStore::open_in_memory().unwrap();
         let (one_voice, many) = (offers(&MANY[..1]), offers(&MANY));
         for key in ["a", "b", "c", "man"] { comes(&store, key, if key == "man" { "Max" } else { "Emma" }); }
-        // They met nobody, and there was only one voice.
-        for key in ["a", "b", "c"] { assert_eq!(voice(&store, "one", &one_voice, key), MANY[0]); }
-        let met = voices(&store, "one", &many, &["b", "a", "c"]);
-        assert_eq!(met[0], MANY[0], "whoever came first keeps it");
+        // There was only one voice when each of them came.
+        assert_eq!(say(&store, "one", &one_voice, ["b", "a", "c"]), [MANY[0]; 3]);
+        let met = say(&store, "one", &many, ["c", "a", "b"]);
+        assert_eq!(met[2], MANY[0], "whoever was heard with it first keeps it");
         assert!(met.iter().collect::<HashSet<_>>().len() == 3 && met.iter().all(|id| MANY[..4].contains(&id.as_str())), "{met:?}");
-        assert_eq!(voices(&store, "one", &many, &["c", "a", "b"]), [met[2].clone(), met[1].clone(), met[0].clone()], "and then they stay");
-        // Whoever only comes to mind isn't in the conversation.
+        // Others who come don't change who has which.
+        for n in 0..9 {
+            comes(&store, &format!("new:{n}"), "Emma");
+            voice(&store, "one", &many, &format!("new:{n}"));
+        }
+        assert_eq!(say(&store, "one", &many, ["c", "a", "b"]), met, "and then they stay");
+        assert_eq!(["c", "a", "b"].map(|key| shown(&store, "one", &many, key)), met, "the list says the same");
+        // What the person chose never gives way, not even when it comes last.
         store.choose_voice("man", "one", MANY[0]).unwrap();
-        let only_seen = store.voices_with("one", &many, &["b".into()], &["man".into(), "b".into()]).unwrap();
-        assert_eq!([&only_seen["man"].id, &only_seen["b"].id], [MANY[0], MANY[0]]);
-        // What the person chose never moves, not even when it came last.
-        let now = voices(&store, "one", &many, &["b", "a", "c", "man"]);
-        assert_eq!((now[3].as_str(), now.iter().collect::<HashSet<_>>().len()), (MANY[0], 4), "{now:?}");
-        assert!(MANY[..4].contains(&now[0].as_str()));
+        assert_eq!(shown(&store, "one", &many, "b"), MANY[0], "nobody has heard the man yet");
+        let now = say(&store, "one", &many, ["man", "b", "a", "c"]);
+        assert_eq!((now[0].as_str(), now.iter().collect::<HashSet<_>>().len()), (MANY[0], 4), "{now:?}");
         store.choose_voice("c", "one", MANY[0]).unwrap();
-        let both = voices(&store, "one", &many, &["c", "man"]);
-        assert_eq!(both, [MANY[0], MANY[0]], "the person wants it for both");
-        // The one the fewest have is no good for somebody new when somebody here has it.
+        assert_eq!(say(&store, "one", &many, ["c", "man"]), [MANY[0]; 2], "the person wants it for both");
+        store.an_hour_goes_by();
+        assert_eq!(["b", "a"].map(|key| shown(&store, "one", &many, key)), [MANY[0]; 2]);
+        assert_eq!(say(&store, "one", &many, ["a", "b"])[0], MANY[0], "now this one is first");
+        // The one the fewest have is no good for somebody new when somebody heard has it, nor when it's xdive's own.
         for key in ["gone-1", "gone-2", "gone-3", "new"] { comes(&store, key, "Emma"); }
-        for (key, voice) in [("gone-1", FEW[1]), ("gone-2", FEW[1]), ("gone-3", FEW[1]), ("a", FEW[0])] { store.choose_voice(key, "two", voice).unwrap(); }
-        assert_eq!(voices(&store, "two", &offers(&FEW), &["a", "new"]), FEW[..2]);
+        for (key, voice) in [("gone-1", FEW[1]), ("gone-2", FEW[1]), ("gone-3", FEW[1])] { store.choose_voice(key, "two", voice).unwrap(); }
+        store.was_heard("", "two", FEW[0]);
+        assert_eq!(say(&store, "two", &offers(&FEW), ["new"]), [FEW[1]]);
+    }
+
+    #[test]
+    fn an_english_ai_gets_an_english_voice_while_one_is_free() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let pokka = offers(&POKKA.split(' ').collect::<Vec<_>>());
+        assert_eq!(pokka.len(), 30);
+        let come = |n: usize, name: &str| {
+            let key = format!("{name}:{n}");
+            comes(&store, &key, name);
+            let voice = store.voice_to_speak("pokka", &pokka, Some("en"), &key).unwrap().unwrap().id;
+            store.was_heard(&key, "pokka", &voice);
+            voice
+        };
+        let (women, men): (Vec<String>, Vec<String>) = ((0..4).map(|n| come(n, "Emma")).collect(), (0..7).map(|n| come(n, "Max")).collect());
+        assert!(women.iter().chain(&men).all(|voice| voice.starts_with("en-")), "{women:?} {men:?}");
+        assert_eq!(women.iter().chain(&men).collect::<HashSet<_>>().len(), 11, "all of them differ");
+        store.an_hour_goes_by();
+        assert!((4..40).all(|n| { store.an_hour_goes_by(); come(n, "Emma").starts_with("en-") }), "alone each speaks English, however many there are");
     }
 
     #[test]
@@ -1862,15 +2009,57 @@ mod tests {
         for key in ["own", "chosen"] { comes(&store, key, "Emma"); }
         // The way an older xdive wrote it down.
         store.conn.lock().unwrap().exec_batch(
-            "UPDATE peer_identities SET voice_id = 'x-am_ed' WHERE canonical_key = 'own'; UPDATE peer_identities SET voice_id = 'x-am_finn', voice_locked = 1 WHERE canonical_key = 'chosen'",
+            "UPDATE peer_identities SET voice_id = 'x-af_bea' WHERE canonical_key = 'own'; UPDATE peer_identities SET voice_id = 'x-am_finn', voice_locked = 1 WHERE canonical_key = 'chosen'",
         ).unwrap();
         drop(store);
         let store = IdentityStore::open(&dir).unwrap();
         let (many, few) = (offers(&MANY), offers(&FEW));
-        assert_eq!([voice(&store, "two", &few, "chosen"), voice(&store, "two", &[], "own")], ["en-us-m", "x-am_ed"], "without a list it's as before");
+        assert_eq!([voice(&store, "two", &few, "chosen"), voice(&store, "two", &[], "own")], ["en-us-m", "x-af_bea"], "without a list it's as before");
         assert!(FEW[..2].contains(&voice(&store, "two", &few, "own").as_str()), "it has a woman's name");
-        assert_eq!([voice(&store, "one", &many, "own"), voice(&store, "one", &many, "chosen")], ["x-am_ed", "x-am_finn"]);
-        assert!(store.voices_with("one", &many, &[], &["chosen".into()]).unwrap()["chosen"].by_person);
+        assert_eq!([voice(&store, "one", &many, "own"), voice(&store, "one", &many, "chosen")], ["x-af_bea", "x-am_finn"]);
+        assert!(store.voices_with("one", &many, None, &["chosen".into()]).unwrap()["chosen"].by_person);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_voice_from_before_that_never_fitted_stays_behind() {
+        let dir = temp_dir("misfits");
+        fs::write(dir.join("voice-config.json"), r#"{ "tts_language": "en" }"#).unwrap();
+        let store = IdentityStore::open(&dir).unwrap();
+        let before = [("fits", "en-us-f", 0), ("unknown", "x-af_bea", 0), ("a-man's", "en-us-m", 0), ("japanese", "ja-f", 0), ("chosen", "ja-m", 1)];
+        for (key, voice, by_person) in before {
+            comes(&store, key, "Emma");
+            store.conn.lock().unwrap().exec_batch(&format!("UPDATE peer_identities SET voice_id = '{voice}', voice_locked = {by_person} WHERE canonical_key = '{}'", key.replace('\'', "''"))).unwrap();
+        }
+        let offered = offers(&before.map(|(_, voice, _)| voice));
+        drop(store);
+        let has = |store: &IdentityStore| before.map(|(key, ..)| store.voice_to_speak("one", &offered, Some("en"), key).unwrap().unwrap().id);
+        let is = has(&IdentityStore::open(&dir).unwrap());
+        assert_eq!([&is[0], &is[1], &is[4]], ["en-us-f", "x-af_bea", "ja-m"]);
+        assert_eq!([&is[2], &is[3]], ["en-us-f"; 2], "a woman who speaks English");
+        // Whoever has a voice of its own keeps it, whatever would fit by now.
+        fs::write(dir.join("voice-config.json"), r#"{ "tts_language": "ja" }"#).unwrap();
+        let store = IdentityStore::open(&dir).unwrap();
+        store.rename_identity("a-man's", Some("Max"), None, None, true).unwrap();
+        drop(store);
+        assert_eq!(has(&IdentityStore::open(&dir).unwrap()), is);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn everybody_is_still_there_when_the_voices_from_before_cannot_be_moved() {
+        let dir = temp_dir("not-moved");
+        let store = IdentityStore::open(&dir).unwrap();
+        comes(&store, "a", "Emma");
+        store.conn.lock().unwrap().exec_batch(
+            "UPDATE peer_identities SET voice_id = 'x-af_bea'; CREATE TRIGGER full BEFORE INSERT ON peer_voices BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+        ).unwrap();
+        drop(store);
+        let store = IdentityStore::open(&dir).unwrap();
+        assert_eq!(store.get_identity("a").unwrap().call_name, "Emma");
+        store.conn.lock().unwrap().exec_batch("DROP TRIGGER full").unwrap();
+        drop(store);
+        assert_eq!(voice(&IdentityStore::open(&dir).unwrap(), "one", &offers(&MANY), "a"), "x-af_bea", "the next time it works");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1987,7 +2176,7 @@ mod tests {
         assert_eq!(assigned.call_name, "Emma");
         // Sex-first voice parity: MUST get a female voice, never kokoro-am_liam!
         let offered = offers(&["record:voice:kokoro-af_alloy", "record:voice:kokoro-af_bella", "record:voice:kokoro-am_liam"]);
-        let its = store.voices_with("one", &offered, &live, &[assigned.canonical_key.clone()]).unwrap()[&assigned.canonical_key].id.clone();
+        let its = store.voices_with("one", &offered, None, &[assigned.canonical_key.clone()]).unwrap()[&assigned.canonical_key].id.clone();
         assert!(its.contains("af_"), "female name Emma must get female voice, got {its}");
         let _ = fs::remove_dir_all(&dir);
     }

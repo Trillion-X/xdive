@@ -385,6 +385,7 @@ pub struct Speaker {
     /// Why the first of them isn't the picked one.
     gone: Option<String>,
     speed: Option<f64>,
+    language: Option<String>,
     is_muted: bool,
     echo: Arc<TtsEchoTracker>,
     now: Arc<Now>,
@@ -406,6 +407,7 @@ impl Speaker {
             engines: picked.into_iter().chain(other).collect(),
             gone,
             speed: Some(speed(settings)).filter(|speed| *speed > 0.25 && *speed <= 2.5 && *speed != 1.0),
+            language: text(settings, "tts_language"),
             is_muted: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
             echo,
             now,
@@ -431,12 +433,13 @@ impl Speaker {
 
     #[cfg(test)]
     pub fn say(&self, words: &str, voice: Option<&str>, volume: f64, silently: bool) -> Spoken {
-        self.say_as(words, &|_, usual| voice.map(str::trim).filter(|voice| !voice.is_empty()).or(usual).map(String::from), volume, silently)
+        self.say_as(words, &|_, usual| voice.map(str::trim).filter(|voice| !voice.is_empty()).or(usual).map(String::from), &|_, _| (), volume, silently)
     }
 
     /// Says it, and comes back when it is over. `whose`: the voice for an engine, by its id and its usual voice, because each has
-    /// voices of its own. `silently`: only makes the sound.
-    pub fn say_as(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>, volume: f64, silently: bool) -> Spoken {
+    /// voices of its own. `heard` is told which engine said it out loud with which voice, before the next one speaks. `silently`: only
+    /// makes the sound.
+    pub fn say_as(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>, heard: &dyn Fn(&str, &str), volume: f64, silently: bool) -> Spoken {
         let (began, words) = (Instant::now(), words.trim());
         let stops = self.now.stops.load(Ordering::Acquire);
         let silently = silently || self.is_muted;
@@ -457,7 +460,11 @@ impl Speaker {
             let first = why.as_ref().map(|why| format!("{why}, so you hear another voice.")).filter(|news| !silently && self.is_news(news));
             let text = first.map_or_else(|| words.to_string(), |news| format!("{news} {words}"));
             let line = Line { text: &text, voice: voice.as_deref(), volume, speed: self.speed, while_listening: self.echo.macos_turns_us_down(), silently, stops };
-            match self.ask_until_back(engine, &line) {
+            let said = self.ask_until_back(engine, &line);
+            if let (false, Some(voice), Ok(_) | Err(Trouble::Stopped | Trouble::MaybeHeard)) = (silently, &voice, &said) {
+                heard(&engine.id, voice);
+            }
+            match said {
                 Ok(bytes) => {
                     if why.is_none() && !silently {
                         *locked(&self.now.told) = None;
@@ -636,6 +643,11 @@ impl Speaker {
 
     pub(crate) fn voices_of(&self, engine: &str) -> Vec<Value> {
         self.engines.iter().find(|one| one.id == engine).map(Engine::voices).unwrap_or_default()
+    }
+
+    /// The language the person speaks, when it's picked.
+    pub(crate) fn language(&self) -> Option<&str> {
+        self.language.as_deref()
     }
 
     /// The voice of every line that names none.

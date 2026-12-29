@@ -258,8 +258,6 @@ struct Seat {
     left: Option<Instant>,
     /// xdive started its program. That one ends after each turn, and is started again when the person writes.
     we_run_it: bool,
-    /// When it came.
-    since: Instant,
     /// When it last said something out loud itself.
     spoke_ms: i64,
     /// Whoever asks was told that it left.
@@ -284,8 +282,8 @@ pub struct Chats {
     choosing: Mutex<()>,
     quiet_until: Mutex<Instant>,
     names_here: Mutex<Option<(Instant, Arc<NamesHere>)>>,
-    /// The voices of each engine, and when it was asked.
-    voices: Mutex<HashMap<String, (Instant, Arc<Vec<Value>>)>>,
+    /// The voices of each engine, and when it was asked last.
+    voices: Mutex<HashMap<String, (Option<Instant>, Arc<Vec<Value>>)>>,
 }
 
 pub struct Coming<'a> {
@@ -531,13 +529,6 @@ impl Chats {
         Arc::clone(&kept.insert((Instant::now(), Arc::new(ask()))).1)
     }
 
-    /// Who is here now, by lasting key, whoever came first first.
-    fn here(&self) -> Vec<String> {
-        let mut here: Vec<(Instant, String)> = held(&self.seats).values().filter(|seat| seat.is_here() && !seat.waits).map(|seat| (seat.since, seat.who.canonical_key.clone())).collect();
-        here.sort();
-        here.into_iter().map(|(_, key)| key).collect()
-    }
-
     /// The first free seat of its program in its folder, for a chat that has no name yet: so it is somebody again next time,
     /// and two at once are two. `seated` are the connections that ever had one. Those that still run keep theirs, also while
     /// xdive starts again. Some apps start us twice, so two connections of one program are one, unless `tells`: then its calls
@@ -688,7 +679,7 @@ impl DaemonState {
                 return false;
             }
             // It may have left by now, and may have been given a name since it was looked up.
-            let (left, since, spoke_ms) = now.map_or((None, Instant::now(), 0), |seat| (seat.left, seat.since, seat.spoke_ms));
+            let (left, spoke_ms) = now.map_or((None, 0), |seat| (seat.left, seat.spoke_ms));
             let who = self.identities().get_identity(&key).unwrap_or_else(|| who.clone());
             // Two that were taken for two people can turn out to be this one.
             for seat in seats.values_mut().filter(|seat| seat.who.canonical_key != key) {
@@ -699,7 +690,7 @@ impl DaemonState {
             let was_nobody = before.as_ref().is_none_or(|seat| seat.waits);
             let is_new = was_nobody && !waits && here.contains(client) && !seats.values().any(|seat| seat.who.canonical_key == key && !seat.waits && seat.is_here());
             seats.retain(|_, seat| seat.left.is_none_or(|at| at.elapsed() < FORGOTTEN));
-            seats.insert(client.to_string(), Seat { who: who.clone(), own, said, holder, shows, waits, left, we_run_it, since, spoke_ms, is_told: false });
+            seats.insert(client.to_string(), Seat { who: who.clone(), own, said, holder, shows, waits, left, we_run_it, spoke_ms, is_told: false });
             is_new
         };
         drop(choosing);
@@ -720,53 +711,61 @@ impl DaemonState {
         true
     }
 
-    /// The voices an engine offers: as it says now, or as it said last. Before a line it's asked again now and then. Whoever only
-    /// shows them doesn't wait for a busy one as long as any are known.
-    pub(crate) fn offered_by(&self, speaker: &Speaker, engine: &str, to_speak: bool) -> Arc<Vec<Value>> {
-        let known = held(&self.chats().voices).get(engine).cloned();
-        if let Some((asked, voices)) = known {
-            let again = Duration::from_secs(if voices.is_empty() && to_speak { 5 } else { 30 });
-            if asked.elapsed() < again || !(to_speak || voices.is_empty()) {
-                return voices;
+    /// The voices an engine offers, as far as they're known. Now and then it's asked again on a thread of its own, so nobody waits for that
+    /// before they speak. Only when nothing at all is known is it waited for.
+    pub(crate) fn offered_by(&self, speaker: &Speaker, engine: &str) -> Arc<Vec<Value>> {
+        let known = {
+            let mut all = held(&self.chats().voices);
+            let (asked, known) = all.entry(engine.to_string()).or_insert_with(|| (None, Arc::new(self.identities().voices_said(engine))));
+            let again = Duration::from_secs(if known.is_empty() { 5 } else { 30 });
+            if asked.is_some_and(|asked| asked.elapsed() < again) {
+                return Arc::clone(known);
             }
-        } else if !to_speak {
-            let before = self.identities().voices_said(engine);
-            if !before.is_empty() {
-                return Arc::new(before);
+            let is_first = asked.is_none() && known.is_empty();
+            if !is_first {
+                // Said before it's asked, so that it's asked once.
+                *asked = Some(Instant::now());
             }
+            Some(Arc::clone(known)).filter(|_| !is_first)
+        };
+        if let Some((known, state)) = known.zip(self.surfaces_party().owner()) {
+            let (engine, before) = (engine.to_string(), Arc::clone(&known));
+            let _ = std::thread::Builder::new().name("xdive-asks-for-voices".into()).spawn(move || {
+                if state.ask_for_voices(&state.voice_runtime().speaker(), &engine) != before {
+                    state.broadcast_ws(&json!({ "type": "actors:updated", "actors": state.list_actors(None)["actors"] }));
+                }
+            });
+            return known;
         }
-        let mut voices = speaker.voices_of(engine);
-        if voices.is_empty() {
-            voices = self.identities().voices_said(engine);
-        } else {
-            self.identities().keep_voices_said(engine, &voices);
-        }
-        let voices = Arc::new(voices);
-        held(&self.chats().voices).insert(engine.to_string(), (Instant::now(), Arc::clone(&voices)));
-        voices
+        self.ask_for_voices(speaker, engine)
     }
 
-    fn voices_with(&self, engine: &str, offered: &[Value], here: &[String], who: &[String]) -> HashMap<String, ItsVoice> {
-        self.identities().voices_with(engine, offered, here, who).unwrap_or_else(|problem| {
-            eprintln!("xdive-daemon: no voices with {engine}: {problem}");
-            HashMap::new()
-        })
+    /// Asks an engine now what it offers. When it doesn't say, what it said before counts.
+    pub(crate) fn ask_for_voices(&self, speaker: &Speaker, engine: &str) -> Arc<Vec<Value>> {
+        let said = speaker.voices_of(engine);
+        let mut all = held(&self.chats().voices);
+        let (asked, known) = all.entry(engine.to_string()).or_default();
+        *asked = Some(Instant::now());
+        if !said.is_empty() && **known != said {
+            self.identities().keep_voices_said(engine, &said);
+            *known = Arc::new(said);
+        }
+        Arc::clone(known)
     }
 
-    /// Asks the engine that is picked now what it offers, because it's another one or has another address.
+    /// Something about the engines changed, so each one is asked again as soon as somebody needs its voices.
     pub(crate) fn asks_for_voices_again(&self) {
-        held(&self.chats().voices).clear();
-        let speaker = self.voice_runtime().speaker();
-        if let Some(engine) = speaker.engine() {
-            self.offered_by(&speaker, engine, true);
-        }
+        held(&self.chats().voices).values_mut().for_each(|(asked, _)| *asked = None);
     }
 
-    /// The voices these have with the engine that is picked now.
+    /// The voices these would speak with now.
     pub(crate) fn voices_now(&self, who: &[String]) -> HashMap<String, ItsVoice> {
         let speaker = self.voice_runtime().speaker();
         let Some(engine) = speaker.engine() else { return HashMap::new() };
-        self.voices_with(engine, &self.offered_by(&speaker, engine, false), &self.chats().here(), who)
+        self.identities().voices_with(engine, &self.offered_by(&speaker, engine), speaker.language(), who).unwrap_or_else(|problem| {
+            eprintln!("xdive-daemon: no voices with {engine}: {problem}");
+            HashMap::new()
+        })
     }
 
     /// Puts `voice` on every row of the list.
@@ -781,11 +780,13 @@ impl DaemonState {
     /// The voice a line is said in by an engine: the one the person chose for who says it, else the one `asked` for, else its own, and
     /// the `usual` one for whoever has none. It's always one that the engine offers, as long as it's known what it offers.
     pub(crate) fn voice_of_line(&self, speaker: &Speaker, engine: &str, who: Option<&str>, asked: Option<&str>, usual: Option<&str>) -> Option<String> {
-        let offered = self.offered_by(speaker, engine, true);
+        let offered = self.offered_by(speaker, engine);
         let its = who.and_then(|who| {
-            // Whoever speaks is in the conversation, connected or not.
-            let here = [self.chats().here(), vec![who.to_string()]].concat();
-            self.voices_with(engine, &offered, &here, &[who.to_string()]).remove(who)
+            let its = self.identities().voice_to_speak(engine, &offered, speaker.language(), who);
+            its.unwrap_or_else(|problem| {
+                eprintln!("xdive-daemon: no voice for {who} with {engine}: {problem}");
+                None
+            })
         });
         let asked = asked.map(str::trim).filter(|asked| !asked.is_empty() && !its.as_ref().is_some_and(|its| its.by_person));
         let asked = asked.and_then(|asked| if offered.is_empty() { Some(asked.to_string()) } else { named(asked, &offered) });
@@ -1459,7 +1460,7 @@ mod tests {
             store.rename_identity(key, name, by_person.then_some(true), None, by_person).unwrap();
             if let Some(voice) = voice { store.choose_voice(key, "one", voice).unwrap(); }
         };
-        let voice = |who: &PeerIdentity| store.voices_with("one", &[], &[], &[who.canonical_key.clone()]).unwrap().remove(&who.canonical_key).map(|voice| (voice.id, voice.by_person));
+        let voice = |who: &PeerIdentity| store.voices_with("one", &[], None, &[who.canonical_key.clone()]).unwrap().remove(&who.canonical_key).map(|voice| (voice.id, voice.by_person));
         let chosen = |id: &str| Some((id.to_string(), true));
         let seat = "seat:codex:a:1";
         // A voice chosen before the chat said that it was here before.
@@ -2056,7 +2057,7 @@ mod tests {
         let voices_are = |ids: &[&str]| {
             let voices = ids.iter().map(|id| json!({ "id": id })).collect();
             let engine = state.voice_runtime().speaker().engine().unwrap().to_string();
-            held(&state.chats().voices).insert(engine, (Instant::now(), Arc::new(voices)));
+            held(&state.chats().voices).insert(engine, (Some(Instant::now()), Arc::new(voices)));
         };
         voices_are(&[]);
         connect(&state, client, json!({ "CLAUDE_CODE_SESSION_ID": "s1" }));
@@ -2088,6 +2089,7 @@ mod tests {
                 crate::endpoint_cfg::stand_in::server_at("127.0.0.1", move |asked| match asked.what.as_str() {
                     "GET /v1/audio/voices" if !is_busy.load(std::sync::atomic::Ordering::Acquire) => (200, json!({ "voices": voices }).to_string().into_bytes()),
                     "POST /v1/audio/speech" => (200, b"RIFF and what follows".to_vec()),
+                    "POST /v1/audio/say" => (200, b"{}".to_vec()),
                     _ => (404, Vec::new()),
                 })
             });
@@ -2203,22 +2205,64 @@ mod tests {
     }
 
     #[test]
-    fn two_that_meet_with_one_voice_have_two_while_there_is_another() {
+    fn two_that_are_heard_with_one_voice_have_two_until_an_hour_later() {
         let engines = TwoEngines::new("meet");
         let state = state_in(&engines.dir);
-        let [first, second] = ["mcp_rust_1a_900996", "mcp_rust_1b_900997"];
-        let come = |client: &str, name: &str| connect(&state, client, json!({ "name": name, "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": name } }));
-        come(first, "Emma");
-        let voice = say(&state, Some(first), None);
-        come(second, "Lisa");
-        // The other one had the same voice when they had never met.
-        let conn = state.identities();
-        let offered = [json!({ "id": voice, "sex": "female" })];
-        let key = state.who(second).unwrap().canonical_key;
-        conn.voices_with("one", &offered, &[], &[key]).unwrap();
-        let other = say(&state, Some(second), None);
-        assert!(other != voice && other.contains("f_"), "{voice} {other}");
-        assert_eq!([say(&state, Some(first), None), say(&state, Some(second), None)], [voice, other]);
+        let both = ["mcp_rust_1a_900996", "mcp_rust_1b_900997"];
+        for (client, name) in both.iter().zip(["Emma", "Lisa"]) {
+            connect(&state, client, json!({ "name": name, "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": name } }));
+        }
+        // Each came while there was only one voice.
+        let offered = [json!({ "id": "x-af_bea", "sex": "female" })];
+        for client in both {
+            state.identities().voice_to_speak("one", &offered, None, &state.who(client).unwrap().canonical_key).unwrap();
+        }
+        assert_eq!(both.map(|client| say(&state, Some(client), None)), ["x-af_bea"; 2], "nobody heard these");
+        let aloud = |client: &str| state.say_aloud("Hello.", None, Some(client), false).voice.unwrap();
+        let said = both.map(aloud);
+        assert!(said[0] == "x-af_bea" && said[1] != said[0] && said[1].contains("f_"), "{said:?}");
+        assert_eq!((both.map(aloud), both.map(|client| voice_of(&state, client))), (said.clone(), said));
+        state.identities().an_hour_goes_by();
+        assert_eq!(both.map(|client| voice_of(&state, client)), ["x-af_bea"; 2]);
+    }
+
+    #[test]
+    fn nobody_waits_for_a_list_that_is_known() {
+        let engines = TwoEngines::new("waits");
+        let state = Arc::new(state_in(&engines.dir));
+        state.surfaces_party().attach_owner(Arc::downgrade(&state));
+        let known = |ids: &[&str]| ids.iter().map(|id| json!({ "id": id, "label": id, "default": false, "sex": "female" })).collect::<Vec<_>>();
+        let speaker = state.voice_runtime().speaker();
+        assert_eq!(state.offered_by(&speaker, "one").len(), 8, "nothing was known, so this one is waited for");
+        let asked = || engines.asked[0].lock().unwrap().iter().filter(|it| it.what.starts_with("GET")).count();
+        for again in 1..3 {
+            // As after a change in Settings, with a list from before.
+            let old = known(&["x-old"]);
+            held(&state.chats().voices).insert("one".into(), (Some(Instant::now()), Arc::new(old.clone())));
+            state.asks_for_voices_again();
+            let before = asked();
+            let first = state.offered_by(&speaker, "one");
+            assert_eq!(*first, old, "{again}");
+            let until = Instant::now() + Duration::from_secs(10);
+            while state.offered_by(&speaker, "one").len() != 8 {
+                assert!(Instant::now() < until, "it was never asked");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(asked(), before + 1, "it was asked once");
+        }
+    }
+
+    #[test]
+    fn a_new_voice_is_looked_for_once_more_before_it_is_refused() {
+        let engines = TwoEngines::new("new-voice");
+        let state = state_in(&engines.dir);
+        let client = "mcp_rust_1a_900998";
+        connect(&state, client, json!({ "name": "Emma", "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": "s1" } }));
+        held(&state.chats().voices).insert("one".into(), (Some(Instant::now()), Arc::new(vec![json!({ "id": "x-af_ada" })])));
+        let choose = |voice: &str| state.rename_peer_identity(client, json!({ "voice": voice }).as_object().unwrap());
+        assert_eq!(choose("x-bf_dora").unwrap()["identity"]["voice_id"], "x-bf_dora");
+        assert!(choose("somebody").unwrap_err().message().contains("no voice called somebody"));
+        assert_eq!(voice_of(&state, client), "x-bf_dora");
     }
 
     #[test]

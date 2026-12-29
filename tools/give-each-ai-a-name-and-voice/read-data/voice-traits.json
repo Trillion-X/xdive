@@ -1,7 +1,19 @@
 {
-  "about": "How xDive reads from a list of voices who each one sounds like. A field of the list counts first, then the parts of the id, then those of the name: 'en-us-f2' and 'Female 2' are women, 'bm_george' is a man. Where nothing says so it stays unknown.",
+  "about": "How xDive reads from a list of voices who each one sounds like. A field of the list counts first, then the parts of the id, then those of the name: 'en-us-f2' and 'Female 2' are women, 'bm_george' is a man. The language is read the same way: 'ja-f' is Japanese, and in 'en-us-m2' the first one counts. Codes that are also words or the beginning of an id, such as 'no' and 'af', count only by the name of the language. Where nothing says so it stays unknown.",
   "sex_fields": ["sex", "gender", "labels.sex", "labels.gender"],
   "language_fields": ["accent", "locale", "language", "lang", "labels.accent", "labels.locale", "labels.language"],
+  "languages": {
+    "ar": ["arabic"], "bg": ["bulgarian"], "bn": ["bengali"], "ca": ["catalan"], "cs": ["czech"], "cy": ["welsh"],
+    "da": ["danish"], "de": ["german"], "el": ["greek"], "en": ["english"], "es": ["spanish"], "et": ["estonian"],
+    "eu": ["basque"], "fa": ["persian", "farsi"], "fi": ["finnish"], "fr": ["french"], "ga": ["irish"], "gl": ["galician"],
+    "gu": ["gujarati"], "hi": ["hindi"], "hr": ["croatian"], "hu": ["hungarian"], "hy": ["armenian"], "it": ["italian"],
+    "ja": ["japanese"], "ka": ["georgian"], "kk": ["kazakh"], "kn": ["kannada"], "ko": ["korean"], "lt": ["lithuanian"],
+    "lv": ["latvian"], "mk": ["macedonian"], "ml": ["malayalam"], "mr": ["marathi"], "nb": ["norwegian", "bokmal"], "ne": ["nepali"],
+    "nl": ["dutch"], "pl": ["polish"], "pt": ["portuguese"], "ro": ["romanian"], "ru": ["russian"], "sk": ["slovak"],
+    "sl": ["slovenian"], "sq": ["albanian"], "sr": ["serbian"], "sv": ["swedish"], "sw": ["swahili"], "ta": ["tamil"],
+    "te": ["telugu"], "th": ["thai"], "tr": ["turkish"], "uk": ["ukrainian"], "ur": ["urdu"], "vi": ["vietnamese"],
+    "yue": ["cantonese"], "zh": ["chinese", "mandarin", "cmn"], "iw": ["hebrew"]
+  },
   "sexes": {
     "female": {
       "words": ["f", "female", "fem", "feminine", "woman", "women", "girl", "lady"],
