@@ -116,7 +116,7 @@ let package = Package(
         ),
         .target(
             name: "XdiveRoomKit",
-            dependencies: ["XdiveCore"] + phoneLibraries,
+            dependencies: phoneLibraries,
             path: "Sources/XdiveRoomKit",
             // The three cursors with a face, on one sheet.
             resources: [.copy("Resources/faces")],
