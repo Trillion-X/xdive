@@ -102,6 +102,12 @@ make_app() {
   if [ -n "$git_sha" ]; then
     /usr/libexec/PlistBuddy -c "Delete :XdiveGitSHA" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
     /usr/libexec/PlistBuddy -c "Add :XdiveGitSHA string $git_sha" "$app/Contents/Info.plist"
+    # The whole commit, and whether anything was changed since, so that every build can be told apart.
+    git_dirty=false; [ -z "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null)" ] || git_dirty=true
+    /usr/libexec/PlistBuddy -c "Delete :GitCommit" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :GitCommit string $(git -C "$REPO_ROOT" rev-parse HEAD)" "$app/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Delete :GitDirty" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :GitDirty bool $git_dirty" "$app/Contents/Info.plist"
   fi
   if [ -n "$build_date" ]; then
     /usr/libexec/PlistBuddy -c "Delete :XdiveBuildDate" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
