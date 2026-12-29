@@ -296,7 +296,6 @@ import Testing
         )
         let card = drew.cardFrame(MacLook.current.rows())
         let detailsRect = try #require(drew.noticeFrame(.details))
-        let closeRect = try #require(drew.noticeFrame(.close))
         let buttonRect = try #require(drew.noticeFrame(.button))
 
         // Rest of the card (outside buttons, over an underlying app control) lets clicks pass through.
@@ -326,9 +325,22 @@ import Testing
         cursors.press()
         #expect(answered.isEmpty && model.notice != nil, "settle window protects presses on the cursor card too")
 
+        // An AI moves its own cursor: a button that has only just come under the pointer doesn't count.
+        stage.now += 1.0
+        let stood = drew.place.tip
+        drew.place.glide.glide(to: CGPoint(x: stood.x + 40, y: stood.y), at: stage.now)
+        stage.step(1.0 / 60)
+        stage.step(1.0 / 60)
+        #expect(stage.now - drew.movedAt < 0.1)
+        stage.pointer = try #require(drew.noticeFrame(.button)).origin.applying(.init(translationX: 6, y: 6))
+        cursors.press()
+        #expect(answered.isEmpty && model.notice?.busy == false)
+        for _ in 0..<240 { stage.step(1.0 / 60) }
+
         // After settle time, pressing Keep sends false with the notice's mark and clears the notice.
         stage.now += 1.0
-        stage.pointer = CGPoint(x: closeRect.midX, y: closeRect.midY)
+        let keep = try #require(drew.noticeFrame(.close))
+        stage.pointer = CGPoint(x: keep.midX, y: keep.midY)
         stage.step(1.0 / 60)
         cursors.press()
         await SpeechModelsTests.wait { model.notice == nil }

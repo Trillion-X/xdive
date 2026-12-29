@@ -135,6 +135,8 @@ public final class LiveCursor: ObservableObject, Identifiable {
     @Published public internal(set) var isHearing = false
     @Published public internal(set) var hasNotice = false
     @Published public var noticeDetailsOpen = false
+    /// When it last changed its place. An AI moves its own cursor, and could bring a button under a click that was meant for something else.
+    var movedAt = -Double.infinity
     @Published fileprivate(set) var offersQuiet = false
     @Published fileprivate(set) var quiet = false
     var hearsActionInCard: CGRect?
@@ -855,7 +857,7 @@ public final class LiveCursors: ObservableObject {
             else if cursor.hearsActionFrame?.contains(pointer) == true { onHearsAction?() }
             else if let hit = cursor.noticeHit(at: pointer) {
                 if hit == .details { cursor.noticeDetailsOpen.toggle() }
-                else { onNoticeAction?(hit == .button) }
+                else if lastStep - cursor.movedAt >= BuddyModel.approveSettle { onNoticeAction?(hit == .button) }
             }
             else { grabbed = (cursor.id, pointer, cursor.place.tip, false) }
         case .visitor(let cursor): onTouch?(cursor, .write)
@@ -1136,7 +1138,7 @@ public final class LiveCursors: ObservableObject {
         let place = cursor.place
         if place.glide.isMoving { place.glide.advance(dt: passed, now: now) }
         // With Reduce Motion it is there at once, without having moved.
-        if place.tip != place.glide.current { place.tip = place.glide.current }
+        if place.tip != place.glide.current { (place.tip, cursor.movedAt) = (place.glide.current, now) }
         if !place.glide.isMoving, let target = targets[cursor.id], let what = target.onArrival,
            target.point == nil || spots[cursor.id]?.tip == place.tip {
             targets[cursor.id]?.onArrival = nil
