@@ -53,8 +53,7 @@ struct StepsPlaces {
         var size: Double = (many < 4 ? 1.9 : many < 6 ? 1.55 : 1.15) * stage.unit
         let wide: CGFloat = 0.3 * stage.size.width
         // Leave clear breathing room under the top sky-hole trio while staying clear of the person's own card in the middle.
-        let topClear = max(stage.size.height * 0.215, 195 * stage.unit)
-        let high: CGFloat = min(0.145 * stage.size.height, max(middle.y - topClear, 96 * stage.unit))
+        let high: CGFloat = 0.145 * stage.size.height
         let centres: [CGPoint] = names.indices.map { at in
             let angle: Double = many < 2 ? .pi : .pi * (1 - Double(at) / Double(many - 1))
             return CGPoint(x: middle.x + cos(angle) * wide, y: middle.y - sin(angle) * high)
@@ -177,6 +176,8 @@ struct StepsLight {
     private(set) var shade = 0.0
     /// How much of the softness is left. As it gets day it goes with the dark.
     private var left = 1.0
+    /// 0..1 smooth ground daylight shaft strength: starts at 0 on film handoff, rises smoothly on open steps, yields under `LightOn`.
+    private(set) var daylight = 0.0
     /// 0..1 morph from the three painted faces into the canonical faceless menu-bar mark while flying home.
     private(set) var markBlend = 0.0
     private var rings: [Ring] = []
@@ -230,10 +231,18 @@ struct StepsLight {
             } else {
                 (light.dark, left) = (min(light.dark, 0.72) * (1 - ShowEase.glide(part)), 1 - ShowEase.glide(part))
             }
-            // It goes home in a bow, morphing cleanly into the canonical faceless mark at menu-bar size.
-            let bow = sin(way * .pi) * 60 * unit
-            markBlend = ShowEase.glide(min(max((way - 0.30) / 0.50, 0), 1))
-            mark = (CGPoint(x: Show.mix(rises.from.x, home.x, way), y: Show.mix(rises.from.y, home.y, way) + bow), Show.mix(rises.size, 20 * unit, way), now - rises.at >= Self.toHome ? 0 : 1)
+            if isCalm {
+                // Reduce Motion: fade the mark calmly in place instead of flying across the screen.
+                let fade = ShowEase.glide(min(max((now - rises.at) / 0.45, 0), 1))
+                markBlend = 0
+                mark = (rises.from, rises.size, 1 - fade)
+            } else {
+                // It goes home in a bow, morphing cleanly into the canonical faceless mark at menu-bar size.
+                let bow = sin(way * .pi) * 60 * unit
+                markBlend = ShowEase.glide(min(max((way - 0.30) / 0.50, 0), 1))
+                mark = (CGPoint(x: Show.mix(rises.from.x, home.x, way), y: Show.mix(rises.from.y, home.y, way) + bow), Show.mix(rises.size, 20 * unit, way), now - rises.at >= Self.toHome ? 0 : 1)
+            }
+            daylight = near(daylight, 0, 5)
             on.go(to: [], by: seconds)
         } else {
             markBlend = 0
@@ -242,6 +251,7 @@ struct StepsLight {
             mark = (near(mark.at, goal.mark.at, 3.4), near(mark.size, goal.mark.size, 3.4), near(mark.seen, 1, 2.4))
             on.go(to: goal.lit, by: seconds)
             shade = near(shade, goal.lit.isEmpty ? 0 : 1, 6)
+            daylight = near(daylight, goal.lit.isEmpty ? 1 : 0.12, 3.2)
         }
         rings.removeAll { now - $0.began > 2.2 }
     }

@@ -356,6 +356,19 @@ import XdiveRoomKit
                 }
             }
         }
+        // Each cursor's `alive` clock stays strictly continuous across the hero -> lamp ascent boundary (no ±1.9s jump or FaceHerd reset).
+        var lastAlive: [String: Double] = [:]
+        let dt = 1.0 / 120.0
+        for step in 0...220 {
+            let t = 21.8 + Double(step) * dt
+            let trio = show.trio(at: t, alive: t, on: stage, light: show.light(at: t, on: stage), motion: motion)
+            for cursor in trio.cursors {
+                if let prev = lastAlive[cursor.id] {
+                    #expect(abs((cursor.alive - prev) - dt) < 0.001, "\(cursor.id) alive jumped at \(t): \(prev) -> \(cursor.alive)")
+                }
+                lastAlive[cursor.id] = cursor.alive
+            }
+        }
     }
 
     @Test func `one smooth spotlight leads the gaze across the onboarding film and yields to the hall`() throws {
@@ -363,17 +376,28 @@ import XdiveRoomKit
         #expect(show.spotlight(at: 0.1, on: stage) == nil)
         let onPointer = try #require(show.spotlight(at: 3.5, on: stage))
         let pointerFrame = try #require(onPointer.frame)
-        #expect(onPointer.share > 0.99 && hypot(pointerFrame.midX - stage.pointer.x, pointerFrame.midY - stage.pointer.y) < 1)
+        #expect(onPointer.blur > 0.99 && onPointer.shade > 0.99 && hypot(pointerFrame.midX - stage.pointer.x, pointerFrame.midY - stage.pointer.y) < 1)
         let onHero = try #require(show.spotlight(at: 10.5, on: stage))
-        #expect(onHero.frame == nil && onHero.yieldsDaylight < 0.01, "hero ring keeps soft backdrop + daylight shaft without desktop cutout")
+        #expect(onHero.frame == nil && onHero.blur > 0.99 && onHero.shade == 0 && onHero.yieldsDaylight < 0.01, "hero ring keeps soft backdrop + daylight shaft without desktop cutout")
         let onClaude = try #require(show.spotlight(at: 16.8, on: stage))
         let claudeLight = show.light(at: 16.8, on: stage), codexLight = show.light(at: 19.3, on: stage)
-        #expect(onClaude.frame == nil && onClaude.yieldsDaylight > 0.99 && claudeLight.on.x < stage.middle.x && codexLight.on.x > stage.middle.x)
+        #expect(onClaude.frame == nil && onClaude.blur > 0.99 && onClaude.yieldsDaylight > 0.99 && claudeLight.on.x < stage.middle.x && codexLight.on.x > stage.middle.x)
         let onDraw = try #require(show.spotlight(at: 33.0, on: stage))
-        #expect(onDraw.frame != nil && onDraw.share > 0.99, "desktop drawing scene opens a real LightOn spotlight on the desktop")
+        #expect(onDraw.frame != nil && onDraw.blur > 0.99 && onDraw.shade > 0.99, "desktop drawing scene opens a real LightOn spotlight on the desktop")
         let onPage = try #require(show.spotlight(at: 38.0, on: stage))
-        #expect(onPage.frame == nil && onPage.yieldsDaylight > 0.99, "opaque Friday dinner card stays over soft blurred dark backdrop")
+        #expect(onPage.frame == nil && onPage.blur > 0.99 && onPage.shade == 0 && onPage.yieldsDaylight > 0.99, "opaque Friday dinner card stays over soft blurred dark backdrop")
         #expect(show.spotlight(at: 45.2, on: stage) == nil && show.spotlight(at: 60.0, on: stage) == nil, "yields cleanly to hall and waiting ring")
+
+        // 120 Hz sweep across the entire film: neither blur nor cutout shade jumps at any beat boundary.
+        var lastBlur = 0.0, lastShade = 0.0
+        for step in 0...5520 {
+            let t = Double(step) / 120.0
+            let spot = show.spotlight(at: t, on: stage)
+            let blur = spot?.blur ?? 0, shade = spot?.shade ?? 0
+            #expect(abs(blur - lastBlur) < 0.04, "blur jumped at \(t): \(lastBlur) -> \(blur)")
+            #expect(abs(shade - lastShade) < 0.04, "shade jumped at \(t): \(lastShade) -> \(shade)")
+            (lastBlur, lastShade) = (blur, shade)
+        }
     }
 
     // MARK: The three cursors with a face

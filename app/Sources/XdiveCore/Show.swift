@@ -306,13 +306,15 @@ public extension Show {
     struct SpotlightNow: Equatable, Sendable {
         public var frame: CGRect?
         public var corner: Double
-        /// 0..1 strength of the `LightOn` backdrop softness/dimming at this moment.
-        public var share: Double
+        /// 0..1 smooth whole-screen `LightOn` blur strength (independent of desktop cutout open/close).
+        public var blur: Double
+        /// 0..1 smooth desktop-cutout shade strength when `frame` is non-nil (independent of `blur`).
+        public var shade: Double
         /// 0..1 how much the static center daylight shaft yields so this spotlight stays the one light.
         public var yieldsDaylight: Double
 
-        public init(frame: CGRect?, corner: Double = 0, share: Double, yieldsDaylight: Double = 1) {
-            (self.frame, self.corner, self.share, self.yieldsDaylight) = (frame, corner, share, yieldsDaylight)
+        public init(frame: CGRect?, corner: Double = 0, blur: Double, shade: Double = 0, yieldsDaylight: Double = 1) {
+            (self.frame, self.corner, self.blur, self.shade, self.yieldsDaylight) = (frame, corner, blur, shade, yieldsDaylight)
         }
     }
 
@@ -490,6 +492,22 @@ public extension Show {
             return .open
         }
 
+        /// Three canonical seats matching `xdive-mark.png`: blue (left), orange (center-front, largest), pink (right).
+        static func seat(for id: String, fallback idx: Int) -> (x: Double, y: Double, fan: Double, sizeMul: Double, phase: Double, z: Double) {
+            switch id {
+            case "blue": return (-68, 50, -20, 0.92, 0.0, 0.2)
+            case "orange": return (0, 54, 0, 1.08, 1.9, 2.0)
+            case "pink": return (68, 48, 20, 0.94, 3.8, 0.9)
+            default:
+                let defaults: [(Double, Double, Double, Double, Double, Double)] = [
+                    (-68, 50, -20, 0.92, 0.0, 0.2),
+                    (0, 54, 0, 1.08, 1.9, 2.0),
+                    (68, 48, 20, 0.94, 3.8, 0.9),
+                ]
+                return defaults[idx % defaults.count]
+            }
+        }
+
         /// Builds the three peeking out of the torn daylight sky hole at the top edge (`StepsView`, film lamp mode, or flying home into the
         /// menu bar). They lean toward `aimAt`, look at the person's `pointer` (they are the one who clicks next), blink, and swirl to click
         /// tip-on-tip on `burstSince`.
@@ -554,27 +572,11 @@ public extension Show {
                 (clickImpact, burstRing) = (0, nil)
             }
 
-            // Three seats matching canonical `xdive-mark.png`: blue (left), orange (center-front, largest), pink (right).
-            func seat(for id: String, fallback idx: Int) -> (x: Double, y: Double, fan: Double, sizeMul: Double, phase: Double, z: Double) {
-                switch id {
-                case "blue": return (-68, 50, -20, 0.92, 0.0, 0.2)
-                case "orange": return (0, 54, 0, 1.08, 1.9, 2.0)
-                case "pink": return (68, 48, 20, 0.94, 3.8, 0.9)
-                default:
-                    let defaults: [(Double, Double, Double, Double, Double, Double)] = [
-                        (-68, 50, -20, 0.92, 0.0, 0.2),
-                        (0, 54, 0, 1.08, 1.9, 2.0),
-                        (68, 48, 20, 0.94, 3.8, 0.9),
-                    ]
-                    return defaults[idx % defaults.count]
-                }
-            }
-
             // Pull the three gently together as they morph into the single canonical mark flying home into the menu bar.
             let pull = 1 - 0.65 * now.markBlend
 
             func lampPos(idx: Int, spec: Trio.CursorSpec, atAlive: Double, burstFrac: Double?) -> (CGPoint, Double) {
-                let s = seat(for: spec.id, fallback: idx)
+                let s = Self.seat(for: spec.id, fallback: idx)
                 let phase = s.phase
                 let floatFar = motion.rest.float.far * baseHeight * (1 - now.markBlend)
                 let floatRate = 2 * .pi / max(motion.rest.float.every, 0.5)
@@ -1147,6 +1149,7 @@ public extension Show {
                 if lampFactor > 0.5 { (face, look) = (lc.face, lc.lookAt) }
                 zOrder = Show.mix(zOrder, lc.zOrder, lampFactor)
             }
+            let seat = TrioNow.seat(for: spec.id, fallback: idx)
             made.append(TrioCursorNow(
                 id: spec.id,
                 colour: spec.colour,
@@ -1159,7 +1162,7 @@ public extension Show {
                 scale: scale,
                 face: face,
                 lookAt: look,
-                alive: alive + Double(idx) * 1.9,
+                alive: alive + seat.phase,
                 clickPulse: current.pulses[idx] * (1 - lampFactor),
                 ringProgress: current.rings[idx],
                 zOrder: zOrder
@@ -1215,20 +1218,17 @@ public extension Show {
         guard time >= 0.35, time < 44.95 else { return nil }
         let u = stage.unit
         let arrive = ShowEase.glide((time - 0.35) / 1.5)
-        let leave = time >= 44.35 ? 1 - ShowEase.glide((time - 44.35) / 0.55) : 1
-        let baseShare = min(max(arrive * leave, 0), 1)
-        guard baseShare > 0.002 else { return nil }
+        let leave = time >= 44.15 ? 1 - ShowEase.glide((time - 44.15) / 0.75) : 1
+        let blur = min(max(arrive * leave, 0), 1)
+        guard blur > 0.002 else { return nil }
 
         // Beat 1: Real desktop spotlight under the person's own pointer ("This is you.").
         if time < 5.15 {
             let r = 175 * u
             let frame = CGRect(x: stage.pointer.x - r, y: stage.pointer.y - r, width: r * 2, height: r * 2)
             let fadeOut = time >= 4.4 ? 1 - ShowEase.glide((time - 4.4) / 0.75) : 1
-            let cutShare = baseShare * fadeOut
-            if cutShare > 0.02 {
-                return SpotlightNow(frame: frame, corner: Double(r), share: cutShare, yieldsDaylight: 1)
-            }
-            return SpotlightNow(frame: nil, share: baseShare, yieldsDaylight: fadeOut)
+            let cutShade = blur * fadeOut
+            return SpotlightNow(frame: cutShade > 0.002 ? frame : nil, corner: Double(r), blur: blur, shade: cutShade, yieldsDaylight: fadeOut)
         }
 
         // Beat 2: Friends drawing across the person's real desktop (`t = 29.9..35.0`).
@@ -1238,10 +1238,8 @@ public extension Show {
             let frame = CGRect(x: pageMid.x - w / 2, y: pageMid.y - h / 2, width: w, height: h)
             let openIn = ShowEase.glide((time - 29.9) / 0.95)
             let closeOut = time >= 34.2 ? 1 - ShowEase.glide((time - 34.2) / 0.75) : 1
-            let cutShare = baseShare * openIn * closeOut
-            if cutShare > 0.02 {
-                return SpotlightNow(frame: frame, corner: Double(68 * u), share: cutShare, yieldsDaylight: 1)
-            }
+            let cutShade = blur * openIn * closeOut
+            return SpotlightNow(frame: cutShade > 0.002 ? frame : nil, corner: Double(68 * u), blur: blur, shade: cutShade, yieldsDaylight: 1)
         }
 
         // Floating stage beats (`hero`, AIs entering/talking, `Friday dinner` card): softly blur background without exposing harsh white windows.
@@ -1253,7 +1251,7 @@ public extension Show {
         } else {
             yieldsDaylight = 1
         }
-        return SpotlightNow(frame: nil, share: baseShare, yieldsDaylight: yieldsDaylight)
+        return SpotlightNow(frame: nil, blur: blur, shade: 0, yieldsDaylight: yieldsDaylight)
     }
 
     /// How far the camera is from the person's own screen: 0 is home, 1 is where the hall is seen. Nil: there is no hall now.

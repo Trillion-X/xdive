@@ -11,8 +11,8 @@ import XdiveCore
     @Published var alive: Double
     @Published var part = ShowClock.Part.plays
     @Published var hasSound: Bool
-    /// 0..1 how much `LightOn` is spotlighting a specific window/target during steps so the center daylight shaft yields.
-    @Published var spotlightYield = 0.0
+    /// 0..1 smooth ground daylight shaft strength during steps (starts at 0 on film handoff, yields under `LightOn`).
+    @Published var stepDaylight = 0.0
     /// The lights go up: what could be pressed goes.
     @Published var isLeaving = false
 
@@ -177,6 +177,29 @@ import XdiveCore
         sound.click(.last, after: 0.28)
     }
 
+    /// Applies the film's `SpotlightNow` through ONE canonical `LightOnMotion` path for both live playback and rendered stills.
+    static func applyFilmSpotlight(to picture: inout ShowNow, motion: inout LightOnMotion, corner: CGPoint, by passed: Double) -> (soft: LightOnNow, dark: Double, shade: Double) {
+        if let spot = picture.spotlight, spot.blur > 0.002 {
+            if let frame = spot.frame, spot.shade > 0.002 {
+                let thing = LitThing(frame.offsetBy(dx: corner.x, dy: corner.y), corner: spot.corner)
+                motion.go(to: [thing], by: passed)
+            } else {
+                motion.go(to: [], by: passed)
+            }
+            var current = motion.now
+            current.share = max(picture.light.soft, current.share * spot.blur)
+            let dark = picture.light.dark
+            let shade = spot.shade
+            if shade > 0.002 {
+                // Same darkness handoff as `StepsLight.paint`: `LightOnView` supplies the shaped dark + blur around the desktop subject.
+                picture.light.dark = max(0, 1 - (1 - dark) / max(1 - current.share * shade * dark, 0.001))
+            }
+            return (current, dark, shade)
+        }
+        motion.go(to: picture.light.soft > 0.002 ? [] : nil, by: passed)
+        return (LightOnNow(share: picture.light.soft), picture.light.dark, 0)
+    }
+
     @objc private func frame(_ link: CADisplayLink) {
         let now = link.targetTimestamp - sound.late, passed = last == 0 ? link.duration : min(max(now - last, 0), 0.1)
         sound.go(by: passed)
@@ -188,25 +211,8 @@ import XdiveCore
         let shade: Double
         if let steps {
             (soft, dark, shade) = (steps.soft, steps.light.dark, steps.shade)
-        } else if let spot = picture.spotlight, spot.share > 0.002 {
-            if let frame = spot.frame {
-                let thing = LitThing(frame.offsetBy(dx: corner.x, dy: corner.y), corner: spot.corner)
-                filmSpot.go(to: [thing], by: passed)
-                var current = filmSpot.now
-                current.share = max(picture.light.soft, current.share * spot.share)
-                (soft, dark, shade) = (current, picture.light.dark, spot.share)
-                // Same darkness handoff as `StepsLight.paint`: `LightOnView` supplies the shaped dark + blur around the desktop subject.
-                picture.light.dark = max(0, 1 - (1 - dark) / max(1 - soft.share * shade * dark, 0.001))
-            } else {
-                // Floating stage beat: keep background softly blurred while `ShowLight.metal`'s volumetric follow-spot leads the gaze.
-                filmSpot.go(to: [], by: passed)
-                var current = filmSpot.now
-                current.share = max(picture.light.soft, current.share * spot.share)
-                (soft, dark, shade) = (current, picture.light.dark, 0)
-            }
         } else {
-            filmSpot.go(to: picture.light.soft > 0.002 ? [] : nil, by: passed)
-            (soft, dark, shade) = (LightOnNow(share: picture.light.soft), picture.light.dark, 0)
+            (soft, dark, shade) = Self.applyFilmSpotlight(to: &picture, motion: &filmSpot, corner: corner, by: passed)
         }
         for (at, one) in darks.enumerated() {
             if at == 0, let light { light.draw(picture, on: one.floor.paper, scale: one.floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue) } else {
@@ -286,7 +292,7 @@ import XdiveCore
         steps?.paint(&picture, at: now, pointer: isCalm ? nil : Self.pointer(on: screen), motion: LivingCursorAssets.motion)
         model.trio = picture.trio
         model.alive = picture.alive
-        model.spotlightYield = steps?.shade ?? 0
+        model.stepDaylight = steps?.daylight ?? 0
         // What macOS puts there is theirs to click, and once the lights change everything is. An AI that speaks is heard over the music.
         let isTheirs = steps?.rises != nil || !guide.macWindows.isEmpty, speaks = guide.speaks != nil || guide.world.somebody?.isSpeaking == true
         if let window = darks.first?.panel, window.ignoresMouseEvents != isTheirs { window.ignoresMouseEvents = isTheirs }
@@ -501,7 +507,7 @@ private struct ShowFront: View {
                 ShowButton(button: show.button, now: now, press: press)
             } else {
                 let stageSize = places.stage.size
-                let stepDaylight = model.trio.daylight * (1 - 0.88 * model.spotlightYield)
+                let stepDaylight = model.trio.daylight * model.stepDaylight
                 ShowSkyHoleView(layer: .daylightGround, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: stepDaylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
                 StepsView(guide: guide, places: places, pointer: pointer)
                 ShowSkyHoleView(layer: .skyBehind, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: stepDaylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)

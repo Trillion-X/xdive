@@ -239,7 +239,8 @@ struct ShowNow {
         veil = part
         light.dark = 1 - (1 - light.dark) * (1 - part)
         (light.beam, light.pool, trio.seen) = (light.beam * (1 - part), light.pool * (1 - part), trio.seen * (1 - part))
-        spotlight?.share *= 1 - part
+        spotlight?.blur *= 1 - part
+        spotlight?.shade *= 1 - part
         for at in glows.indices { glows[at].strong *= 1 - part }
         for at in rings.indices { rings[at].strong *= 1 - part }
         hall?.here *= 1 - part
