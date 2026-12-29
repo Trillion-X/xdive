@@ -2932,7 +2932,9 @@ fn handle_text_frame(
             if let Some(key) = data.get("key").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
                 let mut patch = data.as_object().cloned().unwrap_or_default();
                 patch.insert("lock_as_user".to_string(), Value::Bool(true));
-                let _ = state.rename_peer_identity(key, &patch);
+                if let Err(refused) = state.rename_peer_identity(key, &patch) {
+                    send_envelope(tx, "error", Some(&sess.session_id), started, json!({ "code": "seat", "message": refused.message() }));
+                }
             }
             let actors = state.list_actors(None)["actors"].clone();
             send_envelope(
@@ -6693,6 +6695,19 @@ mod tests {
             told = talk.sent("live.transcript");
         }
         assert_eq!(told.iter().map(|said| (&said["text"], &said["final"])).collect::<Vec<_>>(), [(&json!(""), &json!(true))]);
+    }
+
+    #[test]
+    fn the_person_is_told_when_an_ai_cannot_have_a_voice() {
+        let mut talk = Talk::new("Hello.");
+        talk.state.identities().keep_voices_said("pretend", &[json!({ "id": "v1" }), json!({ "id": "v2" })]);
+        let emma = talk.comes("Emma", "turn");
+        talk.gets("seats.set", json!({ "key": emma, "voice": "v2" }));
+        assert!(talk.sent("error").is_empty());
+        talk.gets("seats.set", json!({ "key": emma, "voice": "gone" }));
+        let told = talk.sent("error");
+        assert!(told.len() == 1 && told[0]["message"].as_str().unwrap().contains("no voice called gone"), "{told:?}");
+        assert_eq!(talk.state.voices_now(&[emma.clone()])[&emma].id, "v2");
     }
 
     /// Another program on this computer opens a session, too. It isn't the person, so its words are nobody's.

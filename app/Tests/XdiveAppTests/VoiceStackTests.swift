@@ -257,6 +257,8 @@ import Testing
         #expect(snap.engines(.hearing).map(\.id) == ["parakeet-ultra"])
         #expect(snap.engines(.speaking).map(\.id) == ["caramel-2"])
         #expect(snap.engines(.speaking).first?.voices == ["caramel-2-female", "caramel-2-male"])
+        #expect(snap.voices?.map(\.id) == ["caramel-2-female", "caramel-2-male"])
+        #expect(snap.voices?.filter(\.default).map(\.id) == ["caramel-2-male"])
         #expect(snap.ai_interruption_modes?.map(\.id) == ["polite", "coach_strict"])
         #expect(snap.active.ai_interruption_mode == "coach_strict")
         #expect(VoiceStackStore.friendlyVoiceLabel("caramel-2-male") == "Caramel 2 Male")

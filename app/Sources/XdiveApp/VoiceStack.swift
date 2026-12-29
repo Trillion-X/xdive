@@ -134,6 +134,11 @@ struct VoiceStackSnapshot: Decodable, Equatable {
         }
     }
 
+    /// The voices of the engine that is picked now. Nil when it isn't on the list.
+    var voices: [VoiceChoice]? {
+        engine(.speaking, picked(.speaking))?.voiceOptions.map { VoiceChoice(id: $0.value, label: $0.label, default: $0.value == active.tts_voice) }
+    }
+
     struct LiveConnection: Equatable {
         var id, address, wire_dialect, model, transport_adapter_id: String?
     }
@@ -173,6 +178,7 @@ final class VoiceStackStore: ObservableObject {
                     onGoesTo(goesTo)
                 }
             }
+            if let voices = snapshot?.voices { onVoices?(voices) }
             onChangedByOther?(snapshot?.changed_by_other)
         }
     }
@@ -185,6 +191,8 @@ final class VoiceStackStore: ObservableObject {
     var onGoesTo: (Disclosure.GoesTo) -> Void = { _ in }
     var onLiveChange: ((Disclosure.GoesTo) -> Void)?
     var onChangedByOther: ((VoiceStackSnapshot.ExternalChange?) -> Void)?
+    /// Told the voices of the engine that is picked now.
+    var onVoices: (([VoiceChoice]) -> Void)?
     var onForgottenKeys: ([String]) -> Void = { _ in }
     private var lastChange: Task<String?, Never>?
     private var revision = 0

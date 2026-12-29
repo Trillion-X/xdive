@@ -812,6 +812,7 @@ final class AppState: ObservableObject {
         store.onGoesTo = { [weak self] in self?.hear(goesTo: $0) }
         store.onLiveChange = { [weak self] in self?.liveVoiceChanged(goesTo: $0) }
         store.onChangedByOther = { [weak self] in self?.voiceStackChangedByOther($0) }
+        store.onVoices = { [weak self] in self?.voices = $0 }
         store.onForgottenKeys = { [weak self] accounts in
             guard let self else { return }
             for account in accounts where account.hasPrefix(BrainLaunch.serverKeys) {
@@ -1292,8 +1293,12 @@ final class AppState: ObservableObject {
     }
     /// The voice the person chose for the one who is here. The service keeps it, also for what they say while no session is open.
     func setVoice(_ voice: String, of actor: ActorSeen) {
-        setVoice(voice, of: actor.name)
-        Task { @MainActor [weak self] in _ = await self?.postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice]) }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let isKept = await postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice])
+            voiceProblem = isKept ? nil : "That voice wasn't saved. Try it again or pick another one."
+            if isKept { setVoice(voice, of: actor.name) }
+        }
     }
     /// Behind a locked screen nobody can see who hears them, so nobody does. What listens all the time goes on with the unlocking.
     func screenLocked(_ isLocked: Bool) {
