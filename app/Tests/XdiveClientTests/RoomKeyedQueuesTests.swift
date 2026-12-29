@@ -72,3 +72,29 @@ private final class Work {
     #expect(await roomSettles { work.finished.count == 50 && queues.activeCount == 0 })
     #expect(queues.activeCount == 0)
 }
+
+@MainActor
+@Test func aReturningPeerWaitsForAnAlreadyStartedDescription() async {
+    let (release, gate) = AsyncStream<Void>.makeStream()
+    let work = Work()
+    let queues = RoomKeyedQueues<String> { item in
+        work.started.append(item)
+        if item == "applying" {
+            // Native description callbacks finish even when the caller was cancelled.
+            let completion = Task { for await _ in release {} }
+            await completion.value
+        }
+        work.finished.append(item)
+    }
+    queues.submit("applying", key: "remote")
+    #expect(await roomSettles { work.started == ["applying"] })
+    queues.submit("obsolete", key: "remote")
+    queues.cancel("remote", keepingOrder: true)
+    queues.submit("return", key: "remote")
+    queues.submit("independent", key: "other")
+    #expect(await roomSettles { work.finished.contains("independent") })
+    #expect(work.started == ["applying", "independent"])
+    gate.finish()
+    #expect(await roomSettles { queues.activeCount == 0 })
+    #expect(work.finished == ["independent", "applying", "return"])
+}

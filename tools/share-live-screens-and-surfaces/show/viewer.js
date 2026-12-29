@@ -511,6 +511,8 @@ function initViewer() {
   let moments = null;
   // Network addresses that arrived before their connection, by person: { session, candidates }.
   const earlyIce = new Map();
+  const peerWork = new Map();
+  const roomRequests = new AbortController();
 
   const peerConnections = new Map();
   const localStreams = new Map();
@@ -521,10 +523,6 @@ function initViewer() {
   const pendingRemote = [];
   const appliedOpIds = new Set();
   let selfId = tokenActorId(token);
-  let resolveIceReady = null;
-  const iceReady = new Promise((resolve) => {
-    resolveIceReady = resolve;
-  });
   let camCache = { at: 0, value: null };
 
   const narrow = matchMedia('(max-width: 640px)'); // a phone: no room for two screens, or for faces a finger can tell apart
@@ -1266,6 +1264,7 @@ function initViewer() {
   ) {
     if (ended) return;
     ended = true;
+    roomRequests.abort();
     if (bridgeUnsub) {
       try { bridgeUnsub(); } catch {}
       bridgeUnsub = null;
@@ -1279,7 +1278,7 @@ function initViewer() {
       sseAbort = null;
     }
     for (const conn of [...peerConnections.values()]) closeEntry(conn);
-    peerConnections.clear();
+    earlyIce.clear();
     for (const stream of localStreams.values()) {
       for (const t of stream.getTracks()) {
         try { t.stop(); } catch {}
@@ -1327,6 +1326,7 @@ function initViewer() {
   }
 
   async function api(path, body = null, method = 'POST') {
+    if (ended) throw new Error('This share has ended');
     const res = await fetch(`${origin}${path}`, {
       method,
       headers: {
@@ -1334,7 +1334,7 @@ function initViewer() {
         authorization: `Bearer ${token}`,
       },
       body: body !== null ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20_000), // whatever waits for this must not wait for good
+      signal: AbortSignal.any([roomRequests.signal, AbortSignal.timeout(20_000)]),
     });
     if (res.status === 410) {
       enterEndedState();
@@ -1995,24 +1995,26 @@ function initViewer() {
     if (selfPeer?.is_host) replayOthersItems(dc).catch(() => {});
   }
 
-  function wireDataChannel(dc, peerId) {
+  function wireDataChannel(dc, entry) {
+    const peerId = entry.remoteId;
     if (dc.label === dataChannelCfg.control.label) {
-      if (dc.readyState === 'open') onControlOpen(dc);
-      else dc.addEventListener('open', () => onControlOpen(dc));
+      const open = () => {
+        if (peerConnections.get(peerId) === entry) onControlOpen(dc);
+      };
+      if (dc.readyState === 'open') open();
+      else dc.addEventListener('open', open);
     }
     const joiner = makeRoomJoiner((whole) => {
       openChannelMessage(whole).then((parsed) => {
+        if (peerConnections.get(peerId) !== entry) return;
         // These messages never pass the server, so each page checks the sender itself. Someone who may only watch, or
         // who is not in the room, puts nothing on this screen, whatever their own page lets them send.
         // What they do not look at is theirs to say, also when they may only watch.
         if (parsed?.type === 'not_watching' && Array.isArray(parsed.surfaces)) {
-          const entry = peerConnections.get(peerId);
-          if (entry) {
-            entry.notWatching = new Set(parsed.surfaces);
-            entry.small = new Set(Array.isArray(parsed.small) ? parsed.small : []);
-            sendWhatIsWatched(entry);
-            if (peerId === followed) goWithFollowed();
-          }
+          entry.notWatching = new Set(parsed.surfaces);
+          entry.small = new Set(Array.isArray(parsed.small) ? parsed.small : []);
+          sendWhatIsWatched(entry);
+          if (peerId === followed) goWithFollowed();
           return;
         }
         if ((roomPeers.get(peerId)?.acl_mode || 'view') === 'view') return;
@@ -2048,23 +2050,17 @@ function initViewer() {
       session,
       pc,
       initiator,
-      polite: !initiator,
       connId: connId || newConnectionId(),
       openedAt: performance.now(),
       kind: LOCAL_CONNECTION_KIND,
       remoteKind: null,
       sframe: null,
-      pendingOfferSig: null,
-      makingOffer: false,
+      pendingOffer: null,
       answering: false,
-      ignoreOffer: false,
       pendingIce: [],
       cursorDc: null,
       controlDc: null,
       disconnectTimer: null,
-      offerWatch: null,
-      unheard: false,
-      leftRoom: false,
       notWatching: new Set(),
       small: new Set(),
       askedLastWay: false,
@@ -2084,44 +2080,54 @@ function initViewer() {
         maxRetransmits: dataChannelCfg.cursors.maxRetransmits ?? 0,
       });
       entry.controlDc = pc.createDataChannel(dataChannelCfg.control.label, { ordered: true });
-      wireDataChannel(entry.cursorDc, remoteId);
-      wireDataChannel(entry.controlDc, remoteId);
+      wireDataChannel(entry.cursorDc, entry);
+      wireDataChannel(entry.controlDc, entry);
       // An empty lane for sound and one for a picture. When both sides then add their own at the same moment, one offer gives
       // way to the other, and browsers can do that only if both number the lanes' parts alike, which this first offer settles.
       for (const kind of ['audio', 'video']) pc.addTransceiver(kind, { direction: 'recvonly' });
     }
     pc.ondatachannel = (e) => {
+      if (peerConnections.get(remoteId) !== entry) return e.channel.close();
       if (e.channel.label === dataChannelCfg.cursors.label) entry.cursorDc = e.channel;
       else if (e.channel.label === dataChannelCfg.control.label) entry.controlDc = e.channel;
       else return; // from a newer app: whoever doesn't know a channel leaves it alone
-      wireDataChannel(e.channel, remoteId);
+      wireDataChannel(e.channel, entry);
     };
     pc.onicecandidate = (e) => {
-      if (e.candidate) {
+      if (e.candidate && canSignal(entry)) {
         api(`/rooms/${encodeURIComponent(roomId)}/ice`, { to_actor: remoteId, candidate: e.candidate }).catch(() => {});
       }
     };
     pc.onnegotiationneeded = () => {
       if (!entry.answering) negotiate(entry);
     };
-    pc.ontrack = (e) => onRemoteTrack(e, entry);
+    pc.ontrack = (e) => {
+      if (peerConnections.get(remoteId) === entry) onRemoteTrack(e, entry);
+    };
     pc.onconnectionstatechange = () => onConnectionState(entry);
     return entry;
   }
 
   function closeEntry(entry) {
+    if (peerConnections.get(entry.remoteId) === entry) peerConnections.delete(entry.remoteId);
     clearTimeout(entry.disconnectTimer);
     clearTimeout(entry.failedTimer);
     clearTimeout(entry.goneTimer);
-    clearTimeout(entry.offerWatch);
+    clearOffer(entry);
     offerLedger.closeConnection(entry.connId);
     try { entry.cursorDc?.close(); } catch {}
     try { entry.controlDc?.close(); } catch {}
-    for (const r of entry.pc.getReceivers()) {
-      if (r.track?.kind === 'audio') dropRemoteVoice(r.track);
+    const tracks = new Set(entry.pc.getReceivers().map((r) => r.track));
+    for (const track of tracks) {
+      if (track?.kind === 'audio') dropRemoteVoice(track);
     }
+    const clearPicture = (video) => {
+      const track = video.srcObject?.getVideoTracks()[0];
+      if (track && tracks.has(track)) video.srcObject = null;
+    };
+    clearPicture(videoEl);
+    for (const btn of smallPictures.values()) clearPicture(btn.querySelector('video'));
     try { entry.pc.close(); } catch {}
-    if (peerConnections.get(entry.remoteId) === entry) peerConnections.delete(entry.remoteId);
   }
 
   // The connection for this remote page. A page that reloaded has a new session id, and the other side
@@ -2186,60 +2192,84 @@ function initViewer() {
     for (const entry of [...peerConnections.values()]) syncTracks(entry);
   }
 
-  // Sends this side's offer (setLocalDescription with no argument) with its DTLS MAC. If the offer
-  // cannot be delivered, or no answer comes back, it is rolled back and sent again.
-  async function negotiate(entry) {
-    if (ended || entry.pc.connectionState === 'closed') return;
+  // A server departure stops new signaling. Finish description changes
+  // already started on a live direct call, until that connection is retired.
+  function linked(entry) {
+    return !ended && peerConnections.get(entry.remoteId) === entry && entry.pc.connectionState !== 'closed';
+  }
+
+  function canSignal(entry) {
+    return linked(entry) && present(entry.remoteId, entry.session);
+  }
+
+  function clearOffer(entry) {
+    clearTimeout(entry.pendingOffer?.timer);
+    entry.pendingOffer = null;
+  }
+
+  // A successful POST means only that the server received the offer. Keep the
+  // outstanding change until the matching answer (or a negotiated rollback).
+  async function negotiate(entry, retries = 0) {
+    if (!linked(entry)) return;
+    clearOffer(entry);
+    const offer = entry.pendingOffer = { creating: canSignal(entry), retries };
+    const current = () => entry.pendingOffer === offer && canSignal(entry);
+    if (!current()) return;
     try {
-      entry.makingOffer = true;
-      await entry.pc.setLocalDescription();
+      try {
+        await entry.pc.setLocalDescription();
+      } finally {
+        offer.creating = false;
+      }
+      if (!current()) return;
       const { type, sdp } = entry.pc.localDescription;
       const desc = { type, sdp: nameStreams(sdp) };
       const signed = roomKeys
         ? await signSdpMessage({ keys: roomKeys, direction: 'offer', fromActor: selfId, toActor: entry.remoteId, kind: entry.kind, connId: entry.connId, sdp: desc.sdp })
         : null;
-      entry.pendingOfferSig = signed?.sdp_sig ?? null;
+      offer.signature = signed?.sdp_sig ?? null;
+      const proof = await connectionProof(myKey, roomId, offer.signature);
+      if (!current()) return;
       const sent = await api(`/rooms/${encodeURIComponent(roomId)}/offer`, {
         to_actor: entry.remoteId,
         surface_id: activeSurfaceId,
         sdp: desc,
-        sdp_sig: entry.pendingOfferSig,
-        ...(await connectionProof(myKey, roomId, entry.pendingOfferSig)),
+        sdp_sig: offer.signature,
+        ...proof,
         conn_id: entry.connId,
         conn_kind: entry.kind,
         offer_sig: null,
         e2ee_suite: roomKeys ? E2EE_SUITE : null,
       });
-      // Nobody was there to hear it: offered again when they come back (announcePeer), not over and over until then.
-      entry.unheard = sent.delivered === 0;
-      if (!entry.unheard) armOfferWatch(entry, 6000);
+      if (current() && sent.delivered !== 0) armOfferWatch(entry, 6000);
     } catch (err) {
+      if (!current()) return;
       console.warn('xdive offer not sent', err?.message || err);
       armOfferWatch(entry, 1500);
-    } finally {
-      entry.makingOffer = false;
     }
   }
 
-  // No answer in time (or the offer never left): offer again. A second offer replaces the first in
-  // have-local-offer without a rollback, so the DataChannel transport is never torn down.
   function armOfferWatch(entry, ms) {
-    clearTimeout(entry.offerWatch);
-    entry.offerWatch = setTimeout(() => {
-      if (ended || peerConnections.get(entry.remoteId) !== entry) return;
+    const offer = entry.pendingOffer;
+    if (!offer || !canSignal(entry)) return;
+    clearTimeout(offer.timer);
+    if (offer.retries >= 10) return;
+    offer.timer = setTimeout(() => {
+      if (entry.pendingOffer !== offer || !canSignal(entry)) return;
       // While a computer slept, the others closed their side of the connection, and nothing brings that one back. It worked
       // once, is down, and a call on it gets no answer: whoever opens the pair starts a new one.
       if (entry.initiator && entry.worked && entry.pc.connectionState !== 'connected' && entry.pc.signalingState === 'have-local-offer') {
         closeEntry(entry);
-        freshWays().then(() => {
-          if (ended || !roomPeers.has(entry.remoteId)) return;
+        queuePeerWork(entry.remoteId, entry.session, async (current) => {
+          await freshWays();
+          if (!current() || peerConnections.has(entry.remoteId)) return;
           const next = entryFor(entry.remoteId, entry.session);
           next.reached = true;
           if (next.pc.connectionState !== 'connected') cannotReach(next);
         });
         return;
       }
-      if (entry.pc.signalingState === 'have-local-offer' || entry.pc.signalingState === 'stable') negotiate(entry);
+      if (entry.pc.signalingState === 'have-local-offer' || entry.pc.signalingState === 'stable') negotiate(entry, offer.retries + 1);
     }, ms);
   }
 
@@ -2249,11 +2279,12 @@ function initViewer() {
     }
   }
 
-  async function checkWhoSigned(message) {
+  async function checkWhoSigned(message, current) {
     try {
-      provedKeys.set(message.from_actor, await checkConnectionProof({ roomId, message, hostId, hostFingerprint }));
+      const key = await checkConnectionProof({ roomId, message, hostId, hostFingerprint });
+      if (current()) provedKeys.set(message.from_actor, key);
     } catch (err) {
-      if (err.code === 'HOST_NOT_PROVED') {
+      if (current() && err.code === 'HOST_NOT_PROVED') {
         emptyTitle.textContent = 'This isn\'t the person your link came from';
         emptySub.textContent = 'You weren\'t connected. Ask them for a new link.';
       }
@@ -2263,9 +2294,8 @@ function initViewer() {
 
   // Checked before anything is applied: who sent it and to whom, the kind, the connection and the exact
   // SDP. An offer already answered gets the same answer again; any other old offer is refused.
-  async function onRemoteOffer(data) {
+  async function onRemoteOffer(data, current) {
     const remoteId = data.from_actor;
-    if (removedPeople.has(remoteId)) return;
     let verified = null;
     if (roomKeys) {
       verified = await verifySdpMessage({
@@ -2279,8 +2309,9 @@ function initViewer() {
         sdp: data.sdp?.sdp,
         sdpSig: data.sdp_sig,
       });
-      await checkWhoSigned(data);
+      await checkWhoSigned(data, current);
     }
+    if (!current()) return;
     // An offer from another connection of the same page session never ends a working one (a replayed
     // offer from an earlier session has no place here). See offerConnectionAction.
     const cur = peerConnections.get(remoteId);
@@ -2305,16 +2336,18 @@ function initViewer() {
     let answered = false;
     try {
       if (verified) agreeKind(entry, verified.kind);
-      const collision = entry.makingOffer || entry.pc.signalingState !== 'stable';
-      entry.ignoreOffer = !entry.polite && collision;
-      if (entry.ignoreOffer) return;
-      clearTimeout(entry.offerWatch);
+      if (entry.initiator && (entry.pendingOffer?.creating || entry.pc.signalingState === 'have-local-offer')) return;
+      // Invalidate a crossing local offer before any delayed proof can post it.
+      clearOffer(entry);
       await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+      if (!linked(entry)) return;
       await flushIce(entry);
+      if (!linked(entry)) return;
       // What this side sends goes into the answer. An offer of its own right after it would cross the other side's, and after
       // that browsers can go on calling a picture muted that does arrive; Safari then never shows it.
       syncTracks(entry);
       await entry.pc.setLocalDescription();
+      if (!linked(entry)) return;
       const { type, sdp } = entry.pc.localDescription;
       const desc = { type, sdp: nameStreams(sdp) };
       const signed = roomKeys
@@ -2330,14 +2363,16 @@ function initViewer() {
         offer_sig: data.sdp_sig ?? null,
         e2ee_suite: roomKeys ? E2EE_SUITE : null,
       };
-      // The offer counts as used only now that its answer exists.
+      if (!linked(entry)) return;
+      // Keep the answer for a retry, even if the return stream went away.
       if (roomKeys) offerLedger.finishOffer(data.conn_id, data.sdp_sig, body);
       answered = true;
-      await sendAnswer(body);
+      if (current()) await sendAnswer(body);
     } finally {
       entry.answering = false;
       if (roomKeys && !answered) offerLedger.abandonOffer(data.conn_id, data.sdp_sig);
     }
+    if (!linked(entry)) return;
     // A track that found no room in the answer needs its own offer. So does one whose sending direction did not survive a
     // collision (the polite side's offer was rolled back), so no screen is left silently receive-only.
     syncTracks(entry);
@@ -2365,11 +2400,12 @@ function initViewer() {
   }
 
   // Only an answer to the offer this page still waits on is applied.
-  async function onRemoteAnswer(data) {
+  async function onRemoteAnswer(data, current) {
     const remoteId = data.from_actor;
     const entry = peerConnections.get(remoteId);
-    if (removedPeople.has(remoteId) || !entry || entry.session !== (data.from_session ?? null)) return;
-    if (data.conn_id !== entry.connId || entry.pc.signalingState !== 'have-local-offer') return;
+    if (!entry || entry.session !== (data.from_session ?? null)) return;
+    const offer = entry.pendingOffer;
+    if (!offer || data.conn_id !== entry.connId || entry.pc.signalingState !== 'have-local-offer') return;
     if (roomKeys) {
       const verified = await verifySdpMessage({
         keys: roomKeys,
@@ -2380,17 +2416,26 @@ function initViewer() {
         kind: data.conn_kind,
         connId: data.conn_id,
         offerSig: data.offer_sig,
-        expectOfferSig: entry.pendingOfferSig,
+        expectOfferSig: offer.signature,
         sdp: data.sdp?.sdp,
         sdpSig: data.sdp_sig,
       });
-      await checkWhoSigned(data);
+      await checkWhoSigned(data, current);
+      if (!current() || peerConnections.get(remoteId) !== entry) return;
       agreeKind(entry, verified.kind);
     }
-    entry.pendingOfferSig = null;
-    clearTimeout(entry.offerWatch);
-    await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+    if (entry.pendingOffer !== offer) return;
+    clearTimeout(offer.timer);
+    try {
+      await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+    } catch (error) {
+      if (entry.pendingOffer === offer) armOfferWatch(entry, 1500);
+      throw error;
+    }
+    if (entry.pendingOffer === offer) clearOffer(entry);
+    if (!linked(entry)) return;
     await flushIce(entry);
+    if (!linked(entry)) return;
     giveRefusedTracksALane(entry);
     // The kind is agreed now, so this side's own tracks can go out, in an offer of their own.
     syncTracks(entry);
@@ -2417,7 +2462,7 @@ function initViewer() {
 
   async function onRemoteIce(data) {
     const from = data.from_actor;
-    if (removedPeople.has(from) || !data.candidate) return;
+    if (!data.candidate) return;
     const entry = peerConnections.get(from);
     const session = data.from_session ?? null;
     const candidate = new RTCIceCandidate(data.candidate);
@@ -2440,6 +2485,7 @@ function initViewer() {
   // The pass for the relay lasts ten minutes. One past half its life is replaced before the next connection is made or
   // mended, so a person who comes in late, or whose network drops, still gets through. If that fails, the old one stays.
   function freshWays() {
+    if (ended) return;
     if (Date.now() >= waysGoodUntil) {
       waysGoodUntil = Date.now() + 10_000;
       const asked = api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET').then((given) => {
@@ -2447,7 +2493,7 @@ function initViewer() {
         iceTransportPolicy = given.ice_transport_policy || 'all';
         waysGoodUntil = Date.now() + (Number(given.ttl_seconds) || 600) * 500;
       }).catch(() => {});
-      askingForWays = Promise.race([asked, sleep(5000)]); // everything the room says waits for this
+      askingForWays = Promise.race([asked, sleep(5000)]);
     }
     return askingForWays;
   }
@@ -2465,6 +2511,7 @@ function initViewer() {
 
   async function restartConnection(entry) {
     await freshWays();
+    if (!canSignal(entry)) return;
     try {
       entry.pc.setConfiguration({ iceServers: [...iceServers, ...(entry.lastWays || [])], iceTransportPolicy });
       entry.pc.restartIce();
@@ -2479,9 +2526,9 @@ function initViewer() {
   }
 
   function onConnectionState(entry) {
-    if (ended) return;
+    if (peerConnections.get(entry.remoteId) !== entry) return;
     const st = entry.pc.connectionState;
-    if (entry.leftRoom && (st === 'disconnected' || st === 'failed')) {
+    if (!canSignal(entry) && (st === 'disconnected' || st === 'failed')) {
       forgetPerson(entry.remoteId);
       return;
     }
@@ -2754,23 +2801,6 @@ function initViewer() {
     emptyState.style.display = '';
   }
 
-  // Only the waiting side can retire a connection before the next offer. Server time
-  // orders announcements, never offers: a clock correction must not prevent reconnecting.
-  function rememberPeer(peer, previous) {
-    const id = peer.actor_id;
-    if (selfId > id && previous?.session_id && peer.session_id && previous.session_id !== peer.session_id &&
-        Number.isFinite(previous.joined_at) && Number.isFinite(peer.joined_at)) {
-      if (peer.joined_at < previous.joined_at) {
-        roomPeers.set(id, previous);
-        return false;
-      }
-      const cur = peerConnections.get(id);
-      if (cur?.session === previous.session_id) closeEntry(cur);
-    }
-    roomPeers.set(id, peer);
-    return true;
-  }
-
   // Someone else is in the room (or came back). Connect to a new page; for a known page, only
   // restart a connection that has failed, or that has got nowhere for a while: one opened while a house had
   // no internet found no way out, and never looks for one again by itself.
@@ -2780,26 +2810,32 @@ function initViewer() {
     const initiator = selfId < peer.actor_id;
     const cur = peerConnections.get(peer.actor_id);
     if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') {
-      cur.leftRoom = false;
       const st = cur.pc.connectionState;
+      const pending = cur.pendingOffer;
+      if (pending) pending.retries = 0;
       if (st === 'failed' || st === 'disconnected' || (st !== 'connected' && performance.now() - cur.openedAt > 5000)) {
         restartConnection(cur).then(() => {
-          if (cur.unheard || (cur.initiator && cur.pc.signalingState === 'have-local-offer')) armOfferWatch(cur, 0);
+          if (pending && cur.pendingOffer === pending) armOfferWatch(cur, 300);
         });
-      } else if (cur.unheard || (cur.initiator && cur.pc.signalingState === 'have-local-offer')) {
-        // The other page announced itself again, so it may have missed our offer: offer again now.
+      } else {
         armOfferWatch(cur, 300);
       }
       return;
     }
     // Only the initiator of a pair starts it; the other page waits for the offer.
-    if (initiator) entryFor(peer.actor_id, sid);
+    if (initiator) {
+      queuePeerWork(peer.actor_id, sid, async (current) => {
+        await freshWays();
+        if (current()) entryFor(peer.actor_id, sid);
+      });
+    }
   }
 
   async function loadFallbackFrame(surfaceId) {
     if (!surfaceId || !token || ended) return;
     const res = await fetch(`${origin}/rooms/${encodeURIComponent(roomId)}/frames/${encodeURIComponent(surfaceId)}`, {
       headers: { authorization: `Bearer ${token}` },
+      signal: roomRequests.signal,
     });
     if (res.status === 410) {
       enterEndedState();
@@ -3070,7 +3106,6 @@ function initViewer() {
     // After the caller's own message: a track that could not be sent says so, and that must be the one left on screen.
     setTimeout(() => {
       syncTracksAll();
-      for (const peer of roomPeers.values()) announcePeer(peer);
     });
     return pub.surface;
   }
@@ -3234,26 +3269,80 @@ function initViewer() {
     } catch {}
   }
 
+  function present(id, session) {
+    const peer = roomPeers.get(id);
+    return !ended && peer && peer.stream_state !== 'gone' && (peer.session_id ?? null) === session;
+  }
+
+  // Both an announcement and a snapshot update the same roster. A stale row
+  // cannot remove a current visit. Never compare the opaque ids numerically.
+  // A clock adjustment and a delayed announcement look identical. Only a
+  // fresh read can settle which visit the server still has. Keep its signals
+  // in order without holding up departures or anybody else's messages.
+  const visitChecks = new Map();
+  function confirmVisit(id, session, previous) {
+    if (visitChecks.get(id)?.session === session) return;
+    const check = { session };
+    visitChecks.set(id, check);
+    check.done = api(`/rooms/${encodeURIComponent(roomId)}/snapshot`, null, 'GET').then(({ snapshot }) => {
+      const known = roomPeers.get(id);
+      if (ended || visitChecks.get(id) !== check || (known && known.session_id !== previous) || !snapshot?.peers) return;
+      const live = snapshot.peers.find(p => p.actor_id === id);
+      if (!live) {
+        if (known) personLeft(known);
+      } else if (acceptRoomPeer(live, true)) {
+        renderPeerPresenceStrip();
+        announcePeer(live);
+      }
+    }).catch(() => {}).finally(() => {
+      if (visitChecks.get(id) === check) visitChecks.delete(id);
+    });
+  }
+
+  function acceptRoomPeer(peer, confirmed = false) {
+    const id = peer?.actor_id;
+    if (!id || removedPeople.has(id)) return false;
+    const previous = roomPeers.get(id);
+    const session = peer.session_id ?? null;
+    if (previous?.session_id && previous.session_id !== session) {
+      if (!session) return false;
+      // Legacy visits without a time still work. Once we have a timestamp,
+      // ties and missing times need the same confirmation as a clock jump.
+      if (!confirmed && id !== selfId && previous.joined_at != null &&
+          (peer.joined_at == null || peer.joined_at <= previous.joined_at)) {
+        confirmVisit(id, session, previous.session_id);
+        return false;
+      }
+      peerWork.delete(id);
+      earlyIce.delete(id);
+      provedKeys.delete(id);
+    }
+    const entry = peerConnections.get(id);
+    if (entry && entry.session !== session) closeEntry(entry);
+    if (confirmed || session !== previous?.session_id) visitChecks.delete(id);
+    if (previous && previous.session_id === session && previous.joined_at != null &&
+        (peer.joined_at == null || peer.joined_at < previous.joined_at)) {
+      peer = { ...peer, joined_at: previous.joined_at };
+    }
+    roomPeers.set(id, peer);
+    return true;
+  }
+
   // Everything the room knows right now: people, screens, and the drawings already on them.
   // Used on join and after every reconnect, so a page catches up without anyone doing anything.
   function applySnapshot(snap) {
     if (!snap || ended) return;
-    const known = new Map(roomPeers);
-    roomPeers.clear();
-    const announced = (snap.peers || []).filter(p => p?.actor_id && rememberPeer(p, known.get(p.actor_id)));
-    // Whoever left while this page's own line was down is not on the list, and was announced to no one here.
-    for (const entry of [...peerConnections.values()]) {
-      if (roomPeers.has(entry.remoteId)) continue;
-      if (known.has(entry.remoteId)) roomPeers.set(entry.remoteId, known.get(entry.remoteId));
-      personLeft({ actor_id: entry.remoteId, session_id: entry.session });
+    const here = new Set((snap.peers || []).map(p => p?.actor_id));
+    for (const [id, peer] of roomPeers) {
+      if (id !== selfId && !here.has(id)) personLeft(peer);
     }
+    const me = snap.peers?.find(p => p.actor_id === selfId);
+    if (me) acceptRoomPeer(me);
+    const accepted = (snap.peers || []).filter(p => p.actor_id !== selfId && acceptRoomPeer(p));
     const meInSnap = selfId ? roomPeers.get(selfId) : null;
-    if (selfPeer?.actor_id) {
-      if (meInSnap?.acl_mode && meInSnap.acl_mode !== selfPeer.acl_mode) {
-        applySelfAcl(meInSnap.acl_mode);
-      } else {
-        roomPeers.set(selfPeer.actor_id, selfPeer);
-      }
+    if (meInSnap) {
+      selfPeer = meInSnap;
+      applySelfAcl(meInSnap.acl_mode);
     }
     renderPeerPresenceStrip();
     surfaces.clear();
@@ -3266,21 +3355,34 @@ function initViewer() {
         }
       }
     }
-    for (const p of announced) announcePeer(p);
+    for (const peer of accepted) announcePeer(peer);
     refreshPicture();
   }
 
   // Someone closed the room. If the two of us are still connected, only their line to the server is gone: the call
   // goes on until our own connection ends too.
   function personLeft({ actor_id: actorId, session_id: session }) {
+    if (visitChecks.get(actorId)?.session === session) visitChecks.delete(actorId);
+    const peer = roomPeers.get(actorId);
+    if (!peer || (peer.session_id ?? null) !== (session ?? null)) return;
+    earlyIce.delete(actorId);
     const entry = peerConnections.get(actorId);
-    if (entry && entry.session !== (session ?? null)) return;
-    if (entry?.pc.connectionState === 'connected') entry.leftRoom = true;
+    if (entry?.pc.connectionState === 'connected') {
+      // Invalidate waiting messages but keep the next exchange behind any
+      // description already being applied on this same connection.
+      const queue = peerWork.get(actorId);
+      if (queue) queue.generation++;
+      // Direct media can outlive the server stream. Only a new announcement
+      // restores signaling, never a local change to the tracks.
+      roomPeers.set(actorId, { ...peer, stream_state: 'gone' });
+      clearTimeout(entry.pendingOffer?.timer);
+    }
     else forgetPerson(actorId);
   }
 
   function forgetPerson(actorId) {
     roomPeers.delete(actorId);
+    peerWork.delete(actorId);
     earlyIce.delete(actorId);
     const entry = peerConnections.get(actorId);
     if (entry) closeEntry(entry);
@@ -3294,6 +3396,7 @@ function initViewer() {
   // nothing they send is taken again.
   function dropRemovedPerson(actorId) {
     removedPeople.add(actorId);
+    visitChecks.delete(actorId);
     forgetPerson(actorId);
   }
 
@@ -3329,13 +3432,28 @@ function initViewer() {
     });
   }
 
-  // A signal that fails its checks is dropped. The reason goes to the page's console only.
-  async function handleSignal(run) {
-    try {
-      await run();
-    } catch (err) {
-      console.warn('xdive signal refused', err?.code || err?.message);
+  // Offers, answers and ICE from one visit run in arrival order. An ACL or presence event
+  // is handled directly by the stream, even if this work is waiting on the relay or WebRTC.
+  function queuePeerWork(actorId, session, run) {
+    const check = visitChecks.get(actorId);
+    if (check && check.session === session) {
+      check.done.then(() => { if (present(actorId, session)) queuePeerWork(actorId, session, run); });
+      return;
     }
+    if (!present(actorId, session)) return;
+    const queue = peerWork.get(actorId) ?? { tail: Promise.resolve(), generation: 0 };
+    const generation = queue.generation;
+    peerWork.set(actorId, queue);
+    const current = () => peerWork.get(actorId) === queue && queue.generation === generation && present(actorId, session);
+    const job = queue.tail.then(async () => {
+      if (current()) await run(current);
+    }).catch((err) => {
+      if (current()) console.warn('xdive signal refused', err?.code || err?.message);
+    });
+    queue.tail = job;
+    job.then(() => {
+      if (peerWork.get(actorId) === queue && queue.tail === job) peerWork.delete(actorId);
+    });
   }
 
   // At the start, and again when the host changes what this person may do (live or via snapshot after a break).
@@ -3358,19 +3476,16 @@ function initViewer() {
   }
 
   async function handleRoomEvent(eventName, data) {
+    if (ended) return;
     if (eventName === 'room.revoked') {
       enterEndedState();
       return;
     }
     if (eventName === 'room.snapshot') {
-      await iceReady;
-      await freshWays();
       applySnapshot(data);
       if (!ended) setStatus('live', 'Live');
       return;
     }
-    await iceReady;
-    await freshWays();
     if (eventName === 'surface.published') {
       const { surface } = data;
       surfaces.set(surface.surface_id, surface);
@@ -3378,7 +3493,8 @@ function initViewer() {
     } else if (eventName === 'surface.removed') {
       removeRemoteSurface(data.surface_id);
     } else if (eventName === 'peer.joined') {
-      if (data?.peer?.actor_id && rememberPeer(data.peer, roomPeers.get(data.peer.actor_id))) {
+      if (acceptRoomPeer(data?.peer)) {
+        refreshPicture();
         renderPeerPresenceStrip();
         announcePeer(data.peer);
       }
@@ -3397,11 +3513,14 @@ function initViewer() {
     } else if (eventName === 'cursor_handoff') {
       playCursorHandoff(data);
     } else if (eventName === 'webrtc.offer') {
-      await handleSignal(() => onRemoteOffer(data));
+      queuePeerWork(data.from_actor, data.from_session ?? null, async (current) => {
+        await freshWays();
+        if (current()) await onRemoteOffer(data, current);
+      });
     } else if (eventName === 'webrtc.answer') {
-      await handleSignal(() => onRemoteAnswer(data));
+      queuePeerWork(data.from_actor, data.from_session ?? null, (current) => onRemoteAnswer(data, current));
     } else if (eventName === 'webrtc.ice') {
-      await handleSignal(() => onRemoteIce(data));
+      queuePeerWork(data.from_actor, data.from_session ?? null, () => onRemoteIce(data));
     } else if (eventName === 'overlay.event') {
       await handleIncomingOverlay(data);
     } else if (eventName === 'frame.updated') {
@@ -3456,10 +3575,7 @@ function initViewer() {
     writeRoomSession(roomId, token, e2eeKey, hostFingerprint, sharedPass);
     myKey = await myKeyFor(hostFingerprint || `room:${roomId}`).catch(() => null);
 
-    // When joining with a shared pass, wait for join to hand back this visitor's own pass
-    // before opening the event stream, so the stream registers under our visitor id.
     const joiningViaShared = isSharedToken(token);
-    if (!joiningViaShared) runRoomEvents();
 
     const visitId = joiningViaShared ? newVisitId() : null;
     const joinBody = joiningViaShared ? { visitor_pass: true, visit_id: visitId } : {};
@@ -3492,13 +3608,10 @@ function initViewer() {
     selfPeer = joined.peer;
     selfId = selfPeer.actor_id || selfId;
     document.body.dataset.actorId = selfId;
-    if (joiningViaShared) runRoomEvents();
+    if (ended) return;
     hostId = joined.snapshot.host_actor;
     dataChannelCfg = joined.snapshot.transport?.data_channels || dataChannelCfg;
     iceServers = joined.snapshot.transport?.ice_servers || [];
-    await freshWays();
-    resolveIceReady();
-    if (ended) return;
 
     bridge?.setState({ actor: selfPeer.actor_id });
     showWhatIMayDo();
@@ -3511,7 +3624,11 @@ function initViewer() {
       btnStopShare.style.display = '';
     }
 
+    acceptRoomPeer(selfPeer);
     applySnapshot(joined.snapshot);
+    // Join sets our session, even for an existing actor. Opening the stream then gets a
+    // snapshot for that session and tells the other side to resend any offer sent since join.
+    runRoomEvents();
     if (activeSurfaceId && !videoEl.srcObject) {
       loadFallbackFrame(activeSurfaceId).catch(() => {});
     }
