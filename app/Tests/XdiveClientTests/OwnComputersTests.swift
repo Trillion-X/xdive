@@ -101,7 +101,7 @@ import XdiveCore
 
     @Test func aJobWithoutANameShowsItsScriptAndNoOtherWord() async throws {
         let jobs = """
-            [{"what": "bash /Users/me/night/job.sh --key abc/def", "seconds": 5}, {"what": "swift test --token abc/def"},
+            [{"what": "bash /opt/me/night/job.sh --key abc/def", "seconds": 5}, {"what": "swift test --token abc/def"},
              {"what": "env KEY=abc/def node there.mjs abc/def"}, {"what": "shop: new-door, tests 2 of 4", "seconds": 7, "chat": "chat-1"}]
             """
         let script = try #require(OwnComputer.script), here = OwnComputer(name: "Here", jobs: "echo '\(jobs)'")
