@@ -212,7 +212,8 @@ pub fn look_soon(good_until: &mut Option<Instant>) {
 struct TitleCacheState {
     good_until: Option<Instant>,
     titles_by_key: HashMap<String, ResolvedTitle>,
-    alias_pairs: Vec<(String, String)>,
+    /// The host's own id and the id of a run, both in full.
+    threads: Vec<(String, Option<String>)>,
     /// Which chat was started by which other one.
     started_in: HashMap<String, String>,
     model_providers: HashMap<String, String>,
@@ -227,10 +228,15 @@ fn bare(name: &str) -> String {
     name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase()
 }
 
+/// The id a program uses for a run, without the wrapper its host writes.
+fn native_id(id: &str) -> &str {
+    id.strip_prefix("native-thread:").or_else(|| id.strip_prefix("agy:")).unwrap_or(id)
+}
+
 impl TitleCacheState {
     /// The bare ids of a chat: its own, and those of the sessions that run in it when it is a thread.
     fn ids_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = String> + 'a {
-        let inner = self.alias_pairs.iter().filter(move |(thread, _)| thread == name).map(|(_, native)| native.as_str());
+        let inner = self.threads.iter().filter(move |(thread, _)| Some(thread.as_str()) == name.strip_prefix("t3:")).filter_map(|(_, native)| native.as_deref());
         std::iter::once(name).chain(inner).map(bare)
     }
 }
@@ -443,7 +449,7 @@ impl TitleResolver {
             .unwrap_or_else(embedded_title_sources);
 
         let mut titles_by_key: HashMap<String, ResolvedTitle> = HashMap::new();
-        let mut alias_pairs: Vec<(String, String)> = Vec::new();
+        let mut threads = Vec::new();
         let mut started_in: HashMap<String, String> = HashMap::new();
         let mut model_providers: HashMap<String, String> = HashMap::new();
         let mut at_work: HashMap<String, bool> = HashMap::new();
@@ -528,23 +534,17 @@ impl TitleResolver {
                             started_in.insert(format!("{app}:{id}"), format!("{app}:{parent}"));
                         }
 
-                        if let (Some(tid), Some(ptid)) = (thread_id, provider_tid) {
-                            let bare_native = ptid
-                                .strip_prefix("native-thread:")
-                                .or_else(|| ptid.strip_prefix("agy:"))
-                                .unwrap_or(ptid);
-                            if !bare_native.is_empty() && bare_native != tid {
-                                alias_pairs.push((
-                                    format!("t3:{tid}"),
-                                    format!("agy:{bare_native}"),
-                                ));
-                            }
+                        if let Some(tid) = thread_id {
+                            let native = provider_tid.map(native_id).filter(|id| !id.is_empty());
+                            threads.push((tid.to_string(), native.map(String::from)));
                             if let Some(ref ct) = clean_title {
                                 insert_if_higher_priority(&mut titles_by_key, tid.to_string(), ct, source_id, priority);
                                 insert_if_higher_priority(&mut titles_by_key, format!("t3:{tid}"), ct, source_id, priority);
-                                insert_if_higher_priority(&mut titles_by_key, bare_native.to_string(), ct, source_id, priority);
-                                insert_if_higher_priority(&mut titles_by_key, format!("agy:{bare_native}"), ct, source_id, priority);
-                                insert_if_higher_priority(&mut titles_by_key, format!("session:{bare_native}"), ct, source_id, priority);
+                                if let Some(id) = native {
+                                    for key in [id.to_string(), format!("agy:{id}"), format!("session:{id}")] {
+                                        insert_if_higher_priority(&mut titles_by_key, key, ct, source_id, priority);
+                                    }
+                                }
                             }
                         } else if let Some(cid) = conv_id {
                             if let Some(ref ct) = clean_title {
@@ -622,7 +622,7 @@ impl TitleResolver {
             return;
         };
         guard.titles_by_key = titles_by_key;
-        guard.alias_pairs = alias_pairs;
+        guard.threads = threads;
         guard.started_in = started_in;
         guard.model_providers = model_providers;
         guard.at_work = at_work;
@@ -672,41 +672,19 @@ impl TitleResolver {
         best
     }
 
-    /// Resolves the hosting T3 Code thread ID (bare UUID, without `t3:` prefix) for a native
-    /// provider conversation/session ID (e.g. `agy:42050316-...` or `42050316-...`) when the
-    /// session is owned by a T3 Code thread.
+    /// A thread or one of its runs, as the host wrote it. Colons inside either id belong to it.
     pub fn t3_thread_id_for(self: &Arc<Self>, id_or_session: &str) -> Option<String> {
-        let trimmed = id_or_session.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let wanted_bare = trimmed
-            .split_once(':')
-            .map(|(_, rest)| rest)
-            .unwrap_or(trimmed)
-            .trim();
-        if wanted_bare.is_empty() {
-            return None;
-        }
         self.refresh_if_stale();
-        let guard = self.cache.lock().ok()?;
-        for (t3_key, native_key) in &guard.alias_pairs {
-            let native_bare = native_key
-                .split_once(':')
-                .map(|(_, rest)| rest)
-                .unwrap_or(native_key.as_str())
-                .trim();
-            if native_bare.eq_ignore_ascii_case(wanted_bare) {
-                let tid = t3_key
-                    .strip_prefix("t3:")
-                    .unwrap_or(t3_key.as_str())
-                    .trim();
-                if !tid.is_empty() {
-                    return Some(tid.to_string());
-                }
-            }
-        }
-        None
+        let cache = self.cache.lock().ok()?;
+        let name = id_or_session.trim();
+        let session = name.strip_prefix("session:");
+        let thread = name.strip_prefix("t3:").or(session);
+        let run = session.unwrap_or(name);
+        let own = cache.threads.iter().find(|(id, _)| id == name || Some(id.as_str()) == thread);
+        let hosted = || cache.threads.iter().find(|(_, native)| native.as_ref().is_some_and(|id| {
+            id.eq_ignore_ascii_case(run) || id.eq_ignore_ascii_case(native_id(run))
+        }));
+        own.or_else(hosted).map(|(id, _)| id.clone())
     }
 
     /// The chat that started this one (`t3:<id>`, `agy:<id>`), from the app's own store.
@@ -866,6 +844,25 @@ mod tests {
         }
         assert_eq!((known().as_str(), resolver.cache.lock().unwrap().good_until), ("The second", soon));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_thread_and_its_helper_can_have_ids_with_the_same_ending() {
+        let dir = std::env::temp_dir().join(format!("xdive-thread-ids-{}", std::process::id()));
+        let db = dir.join("threads.sqlite");
+        create_test_db(&db, "CREATE TABLE chats(thread_id, provider_thread_id, parent_id);
+            INSERT INTO chats VALUES ('launch:one', 'native-thread:run:one', NULL),
+                ('thread:helper:one', 'native-thread:other:one', 'launch:one'), ('waiting:one', NULL, NULL)");
+        let source = serde_json::json!({ "kind": "sqlite_ro", "db_path": db, "query": "SELECT * FROM chats" });
+        let titles = Arc::new(TitleResolver::with_sources(dir.clone(), vec![source]));
+        for id in ["launch:one", "t3:launch:one", "session:launch:one", "run:one", "agy:run:one", "native-thread:run:one"] {
+            assert_eq!(titles.t3_thread_id_for(id).as_deref(), Some("launch:one"), "{id}");
+        }
+        assert_eq!(titles.t3_thread_id_for("session:other:one").as_deref(), Some("thread:helper:one"));
+        assert_eq!(titles.started_in("t3:thread:helper:one").as_deref(), Some("t3:launch:one"));
+        assert_eq!(titles.t3_thread_id_for("waiting:one").as_deref(), Some("waiting:one"));
+        assert_eq!(titles.t3_thread_id_for("unrelated:run:one"), None);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -2442,7 +2442,17 @@ impl ServiceState {
                 init_spawned_peers.insert(sp.id.clone(), sp);
             }
         }
-        let counted_on = |how: &str| identities.load_counted_on(how).into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect();
+        let counted_on = |how: &str| {
+            let mut saved: Vec<CountedOn> = identities.load_counted_on(how).into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect();
+            // A chat can still be resting when two of its names become one.
+            for one in &mut saved {
+                if let Some(key) = identities.resolve_alias(&one.key) {
+                    one.key = key;
+                }
+            }
+            Self::each_once(&mut saved);
+            saved
+        };
         let keep_bundled_voice = crate::voice::VoiceRuntime::bundled_speech_id()
             .is_some_and(|id| identities.has_chosen_voice(id).unwrap_or(true));
         let voice_runtime = Arc::new(voice_runtime.with_shelf_policy(config.enable_native_engines, keep_bundled_voice));
@@ -7635,7 +7645,7 @@ impl ServiceState {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&provider)
                 .to_string();
-            let mut where_map_val = obj.get("where_map").cloned().unwrap_or_else(|| json!({}));
+            let mut where_map_val = obj.get("where_map").filter(|w| w.is_object()).cloned().unwrap_or_else(|| json!({}));
             if let Some(wm_obj) = where_map_val.as_object_mut() {
                 self.enrich_where_with_t3_thread(wm_obj, &id, session_id_str);
             }
@@ -7648,8 +7658,8 @@ impl ServiceState {
                 })
                 .unwrap_or_default();
 
-            let thread = [Some(id.as_str()), session_id_str].into_iter().flatten().find_map(|name| self.title_resolver.t3_thread_id_for(name));
-            let names = crate::chats::names_of_seen(&id, session_id_str, thread);
+            let source = obj.get("source").and_then(Value::as_str).unwrap_or("antigravity");
+            let names = crate::chats::names_of_seen(&id, session_id_str, source, where_hash.get("T3CODE_THREAD_ID").map(String::as_str));
             let resolved_title = self
                 .title_resolver
                 .lookup_title(session_id_str, Some(id.as_str()), Some(&where_hash))
@@ -7725,11 +7735,6 @@ impl ServiceState {
             let working_on = obj.get("working_on").cloned().unwrap_or(Value::Null);
             let session_id = obj.get("session_id").cloned().unwrap_or(Value::Null);
             let cwd = obj.get("cwd").cloned().unwrap_or(Value::Null);
-            let source = obj
-                .get("source")
-                .and_then(|v| v.as_str())
-                .unwrap_or("antigravity")
-                .to_string();
             let is_working = status == "working" || lifecycle == "active";
             let on_call = matches!(lifecycle.as_str(), "active" | "idle_ready");
             discovered.push(json!({

@@ -230,12 +230,14 @@ fn names_of_chat(place: &Place, rows: &[Value], chat_of: &dyn Fn(&str) -> Option
 }
 
 /// The names of a chat that is only seen at work: the one its host app gives it first, as for one that is connected.
-pub(crate) fn names_of_seen(id: &str, session: Option<&str>, thread: Option<String>) -> Vec<String> {
-    let session = session.map(|session| format!("session:{session}"));
-    let known = ["agy:", "t3:", "claude:", "codex:"].iter().any(|app| id.starts_with(app));
-    let (first, second) = if known || session.is_none() { (Some(id.to_string()), session) } else { (session, Some(id.to_string())) };
-    let mut names: Vec<String> = Vec::new();
-    for name in thread.map(|thread| format!("t3:{thread}")).into_iter().chain(first).chain(second) {
+pub(crate) fn names_of_seen(id: &str, session: Option<&str>, source: &str, thread: Option<&str>) -> Vec<String> {
+    // The work row of a host already names its thread, even before the first run has a session.
+    let own = id.strip_prefix("session:").filter(|_| source == "t3-code");
+    let mut names: Vec<String> = own.or(thread).map(|id| format!("t3:{id}")).into_iter().collect();
+    let session = session.map(|id| format!("session:{id}"));
+    let actor = Some(id.to_string());
+    let order = if source == "antigravity" { [actor, session] } else { [session, actor] };
+    for name in order.into_iter().flatten() {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -1975,11 +1977,65 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_keeps_its_first_name_when_its_session_connects() {
+        let store = crate::identities::IdentityStore::open_in_memory().unwrap();
+        let come = |names: &[String]| store.identity_of_chat(names, None, ResolveIdentityReq::default()).unwrap();
+        let id = "thread:delegated-task:one";
+        let seen = names_of_seen(&format!("session:{id}"), Some(id), "t3-code", None);
+        let first = come(&seen);
+        let connected = place(json!({ "T3CODE_THREAD_ID": id, "CLAUDE_CODE_SESSION_ID": "run" }), "claude-code", &["claude", T3]);
+        let next = come(&own(&connected, &[]).own);
+        assert_eq!(first.call_name, next.call_name);
+        assert_eq!(first.canonical_key, format!("t3:{id}"));
+        assert_eq!(first.canonical_key, next.canonical_key);
+        assert_eq!(store.resolve_alias("session:run"), Some(first.canonical_key.clone()));
+        let other = come(&names_of_seen("session:launch:one", Some("launch:one"), "t3-code", None));
+        let child = place(json!({ "T3CODE_THREAD_ID": id, "CLAUDE_CODE_SESSION_ID": "child" }), "claude-code", &["claude", "zsh", "claude", T3]);
+        let helper = come(&own(&child, &[]).own);
+        assert_eq!(other.canonical_key, "t3:launch:one");
+        assert_eq!(helper.canonical_key, "session:child");
+        assert_eq!(store.resolve_alias(&seen[1]), Some(first.canonical_key));
+    }
+
+    #[test]
+    fn a_split_thread_keeps_its_place_under_either_name() {
+        let dir = folder("split");
+        let (thread, session) = ("t3:work:one", "session:work:one");
+        let state = state_in(&dir);
+        let meet = |key: &str| state.identities().resolve_or_assign(ResolveIdentityReq { canonical_key: key.into(), ..Default::default() }).unwrap();
+        let first = meet(session);
+        state.identities().began(session, 1);
+        meet(thread);
+        let present = json!(["ai:t3:work:one", "ai:session:work:one"]);
+        organize(&state, "lists_group", json!({ "rows": ["ai:t3:work:one"], "name": "Work", "present": present }));
+        organize(&state, "lists_pin", json!({ "row": "ai:t3:work:one", "present": present }));
+        organize(&state, "lists_name", json!({ "row": "ai:session:work:one", "name": "Draft", "present": present }));
+        state.identities().save_counted_on("picked", &[thread, session].map(|key| json!({ "key": key, "row": null })));
+        drop(state);
+
+        for _ in 0..2 {
+            let state = state_in(&dir);
+            assert_eq!(state.identities().get_identity(thread).unwrap().call_name, first.call_name);
+            assert_eq!(state.targeted_actor_ids_snapshot(), [session]);
+            let shown = organize(&state, "lists_show", json!({ "present": present }));
+            let rows = shown["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert_eq!(rows[0]["name"], "Work");
+            assert_eq!(rows[1]["parent"], rows[0]["id"]);
+            assert_eq!(rows[1]["key"], "ai:session:work:one");
+            assert_eq!(rows[1]["name"], "Draft");
+            assert_eq!(rows[1]["pinned"], true);
+            assert_eq!(state.pinned_in_lists().unwrap(), [session]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_chat_seen_at_work_is_the_one_its_app_keeps() {
-        let names = names_of_seen("agy:c1", Some("c1"), Some("t1".into()));
+        let names = names_of_seen("agy:c1", Some("c1"), "antigravity", Some("t1"));
         assert_eq!(names, ["t3:t1", "agy:c1", "session:c1"]);
-        assert_eq!(names_of_seen("cli:claude:77", Some("s1"), None), ["session:s1", "cli:claude:77"]);
-        assert_eq!(names_of_seen("cli:claude:77", None, None), ["cli:claude:77"]);
+        assert_eq!(names_of_seen("cli:claude:77", Some("s1"), "process", None), ["session:s1", "cli:claude:77"]);
+        assert_eq!(names_of_seen("cli:claude:77", None, "process", None), ["cli:claude:77"]);
         // They were two people, whichever of them was here first.
         let store = crate::identities::IdentityStore::open_in_memory().unwrap();
         let come = |names: &[String]| store.identity_of_chat(names, None, ResolveIdentityReq::default()).unwrap();

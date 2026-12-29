@@ -726,6 +726,9 @@ impl IdentityStore {
         if legacy_seats.is_file() {
             let _ = store.migrate_legacy_seats_if_empty(&legacy_seats);
         }
+        if let Err(problem) = store.join_split_threads() {
+            eprintln!("xdive-service: split chats will be joined on the next start: {problem}");
+        }
         Ok(store)
     }
 
@@ -1020,99 +1023,64 @@ impl IdentityStore {
         });
     }
 
-    /// Link `alias_key` to `canonical_key`. If BOTH already exist as separate identity rows,
-    /// deterministically merges them into ONE identity (keeping any `name_locked=1` row).
-    pub fn register_alias(
-        &self,
-        canonical_key: &str,
-        alias_key: &str,
-        alias_kind: &str,
-    ) -> Result<String, String> {
-        let ck_raw = canonical_key.trim();
-        let ak_raw = alias_key.trim();
-        if ck_raw.is_empty() || ak_raw.is_empty() || ck_raw == ak_raw {
-            return Ok(ck_raw.to_string());
+    /// Before the host was known, a thread at work got a second name under its own id.
+    fn join_split_threads(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        Self::together(&conn, || {
+            let mut pairs = Vec::new();
+            let find = conn.prepare("SELECT t.canonical_key, s.canonical_key FROM peer_identities t JOIN peer_identities s \
+                ON s.canonical_key = 'session:' || substr(t.canonical_key, 4) WHERE t.canonical_key GLOB 't3:?*'")?;
+            while find.step()? {
+                pairs.push((find.col_text(0), find.col_text(1)));
+            }
+            for (thread, session) in pairs {
+                Self::merge(&conn, &thread, &session, &[], "same_chat")?;
+            }
+            Ok(())
+        })
+    }
+
+    fn keep_alias(conn: &SqliteConn, key: &str, alias: &str, kind: &str) -> Result<(), String> {
+        conn.write("INSERT OR REPLACE INTO peer_identity_aliases (alias_key, canonical_key, alias_kind, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                   &[&alias, &key, &kind, &now_unix_ms()])
+    }
+
+    fn move_aliases(conn: &SqliteConn, from: &str, to: &str) -> Result<(), String> {
+        conn.write("UPDATE peer_identity_aliases SET canonical_key = ?1 WHERE canonical_key = ?2", &[&to, &from])
+    }
+
+    /// Two lasting names of one chat. Keep the strongest name, then the one it has had longest.
+    fn merge(conn: &SqliteConn, a: &str, b: &str, aliases: &[&str], kind: &str) -> Result<String, String> {
+        let read = |key: &str| Self::read_identity_locked(conn, key)?.ok_or_else(|| format!("identity missing for {key}"));
+        let (left, right) = (read(a)?, read(b)?);
+        let age = |who: &PeerIdentity| (std::cmp::Reverse(Self::weight_of_name(who)), who.created_at_ms);
+        let (keep, was) = if age(&left) <= age(&right) { (left, right) } else { (right, left) };
+        let key = &keep.canonical_key;
+        Self::move_aliases(conn, &was.canonical_key, key)?;
+        Self::carry_over(conn, &was, &keep, false)?;
+        conn.write("DELETE FROM peer_identities WHERE canonical_key = ?1", &[&was.canonical_key])?;
+        // The old key still holds its voices and face.
+        Self::keep_alias(conn, key, &was.canonical_key, kind)?;
+        for &alias in aliases {
+            if alias != a && alias != b {
+                Self::keep_alias(conn, key, alias, kind)?;
+            }
+        }
+        Ok(keep.canonical_key)
+    }
+
+    pub fn register_alias(&self, canonical_key: &str, alias_key: &str, kind: &str) -> Result<String, String> {
+        let (first, other) = (canonical_key.trim(), alias_key.trim());
+        if first.is_empty() || other.is_empty() || first == other {
+            return Ok(first.to_string());
         }
         let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
-        let now = now_unix_ms();
-        let resolved_a = Self::resolve_key_locked(&conn, ck_raw)?;
-        let resolved_b = Self::resolve_key_locked(&conn, ak_raw)?;
-
-        match (resolved_a, resolved_b) {
-            (Some(ka), Some(kb)) if ka == kb => Ok(ka),
-            (Some(ka), Some(kb)) => {
-                // Both exist as separate rows -> merge loser into winner!
-                let id_a = Self::read_identity_locked(&conn, &ka)?;
-                let id_b = Self::read_identity_locked(&conn, &kb)?;
-                let (winner, loser) = match (id_a, id_b) {
-                    (Some(a), Some(b)) => {
-                        let age = |who: &PeerIdentity| (std::cmp::Reverse(Self::weight_of_name(who)), who.created_at_ms);
-                        if age(&a) <= age(&b) { (a, b) } else { (b, a) }
-                    }
-                    _ => return Ok(ka),
-                };
-                Self::together(&conn, || {
-                // Re-point all aliases of loser to winner
-                {
-                    let stmt = conn.prepare(
-                        "UPDATE peer_identity_aliases SET canonical_key = ?1 WHERE canonical_key = ?2",
-                    )?;
-                    stmt.bind_text(1, &winner.canonical_key)?;
-                    stmt.bind_text(2, &loser.canonical_key)?;
-                    let _ = stmt.step()?;
-                }
-                Self::carry_over(&conn, &loser, &winner, false)?;
-                // Delete loser row and register loser's key as alias of winner
-                {
-                    let stmt = conn.prepare("DELETE FROM peer_identities WHERE canonical_key = ?1")?;
-                    stmt.bind_text(1, &loser.canonical_key)?;
-                    let _ = stmt.step()?;
-                }
-                for key_to_alias in [loser.canonical_key.as_str(), ck_raw, ak_raw] {
-                    if key_to_alias != winner.canonical_key {
-                        let stmt = conn.prepare(
-                            "INSERT OR REPLACE INTO peer_identity_aliases \
-                             (alias_key, canonical_key, alias_kind, created_at_ms) \
-                             VALUES (?1, ?2, ?3, ?4)",
-                        )?;
-                        stmt.bind_text(1, key_to_alias)?;
-                        stmt.bind_text(2, &winner.canonical_key)?;
-                        stmt.bind_text(3, alias_kind)?;
-                        stmt.bind_i64(4, now)?;
-                        let _ = stmt.step()?;
-                    }
-                }
-                Ok(())
-                })?;
-                Ok(winner.canonical_key)
-            }
-            (Some(ka), None) => {
-                let stmt = conn.prepare(
-                    "INSERT OR REPLACE INTO peer_identity_aliases \
-                     (alias_key, canonical_key, alias_kind, created_at_ms) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                )?;
-                stmt.bind_text(1, ak_raw)?;
-                stmt.bind_text(2, &ka)?;
-                stmt.bind_text(3, alias_kind)?;
-                stmt.bind_i64(4, now)?;
-                let _ = stmt.step()?;
-                Ok(ka)
-            }
-            (None, Some(kb)) => {
-                let stmt = conn.prepare(
-                    "INSERT OR REPLACE INTO peer_identity_aliases \
-                     (alias_key, canonical_key, alias_kind, created_at_ms) \
-                     VALUES (?1, ?2, ?3, ?4)",
-                )?;
-                stmt.bind_text(1, ck_raw)?;
-                stmt.bind_text(2, &kb)?;
-                stmt.bind_text(3, alias_kind)?;
-                stmt.bind_i64(4, now)?;
-                let _ = stmt.step()?;
-                Ok(kb)
-            }
-            (None, None) => Ok(ck_raw.to_string()),
+        match (Self::resolve_key_locked(&conn, first)?, Self::resolve_key_locked(&conn, other)?) {
+            (Some(a), Some(b)) if a != b => Self::together(&conn, || Self::merge(&conn, &a, &b, &[first, other], kind)),
+            (Some(key), Some(_)) => Ok(key),
+            (None, None) => Ok(first.to_string()),
+            (Some(key), None) => Self::keep_alias(&conn, &key, other, kind).map(|_| key),
+            (None, Some(key)) => Self::keep_alias(&conn, &key, first, kind).map(|_| key),
         }
     }
 
@@ -1147,7 +1115,7 @@ impl IdentityStore {
         self.heard.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|it| it.key == seat).for_each(|it| it.key = key.to_string());
         Self::together(&conn, || {
             // Its connection goes along, so it is found again when xdive starts again, and its voices with it.
-            set("UPDATE peer_identity_aliases SET canonical_key = ?1 WHERE canonical_key = ?2", key)?;
+            Self::move_aliases(&conn, seat, key)?;
             // Its face goes along too, but never one it gave itself over one the person chose.
             set("UPDATE OR REPLACE peer_identity_characters SET canonical_key = ?1 WHERE canonical_key = ?2 AND (by_person = 1 OR NOT EXISTS \
                 (SELECT 1 FROM peer_identity_characters WHERE canonical_key = ?1 AND by_person = 1))", key)?;
@@ -2305,6 +2273,42 @@ mod tests {
         assert!(store.choose_voice("a", "one", "x-af_cleo", true).unwrap());
         assert_eq!(store.was_heard("a", "one", "").unwrap().voice, "x-af_cleo", "another choice, and an unknown voice");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn joining_a_split_thread_can_stop_and_begin_again() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let (thread, session) = ("t3:mcp:launch:one", "session:mcp:launch:one");
+        for key in [session, thread] {
+            store.resolve_or_assign(ResolveIdentityReq { canonical_key: key.into(), ..Default::default() }).unwrap();
+        }
+        store.began(session, 1);
+        store.register_alias(session, "client:early", "same_chat").unwrap();
+        store.rename_identity(session, None, Some(true), None, true).unwrap();
+        store.choose_voice(session, "one", "chosen", true).unwrap();
+        store.set_character(session, "animals/owl", true).unwrap();
+        store.set_character(thread, "animals/fox", false).unwrap();
+        store.rename_identity(thread, Some("Compass"), None, None, true).unwrap();
+
+        // Interrupt after the old row is gone, just before its key is kept.
+        let sql = |sql| store.conn.lock().unwrap().exec_batch(sql).unwrap();
+        sql("CREATE TEMP TRIGGER stop BEFORE INSERT ON peer_identity_aliases BEGIN SELECT RAISE(ABORT, 'stop'); END");
+        assert!(store.join_split_threads().is_err());
+        assert_eq!(store.resolve_alias("client:early").as_deref(), Some(session));
+        assert!(!store.get_identity(thread).unwrap().pinned);
+        sql("DROP TRIGGER stop");
+        store.join_split_threads().unwrap();
+        let stamp = store.alias_stamp();
+        store.join_split_threads().unwrap();
+        assert_eq!(store.alias_stamp(), stamp);
+        assert_eq!(store.conn.lock().unwrap().query_i64("SELECT count(*) FROM peer_identities").unwrap(), 1);
+        for key in [thread, session, "client:early"] {
+            let who = store.get_identity(key).unwrap();
+            assert_eq!((who.canonical_key.as_str(), who.call_name.as_str(), who.name_locked, who.pinned), (thread, "Compass", true, true));
+            assert_eq!(store.character_of(key).as_deref(), Some("animals/owl"));
+            let voice = store.voice_to_speak("one", &[], None, key).unwrap().unwrap();
+            assert!(voice.by_person && voice.id == "chosen");
+        }
     }
 
     #[test]
