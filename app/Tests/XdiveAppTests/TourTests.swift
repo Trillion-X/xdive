@@ -711,11 +711,13 @@ import Testing
         let screens = try #require(all.elements.first { $0.title == "Screens" }), mapping = Displays.mapping(for: session.ownDisplay)
         let spot = MarkSpotWire(x: Double(screens.x), y: Double(screens.y), w: Double(screens.w), h: Double(screens.h), table: all.table, n: screens.n)
         let sight = MarkSight(displays: [CGRect(x: 0, y: 0, width: 10_000, height: 10_000)])
-        guard case .ok(let place, let look?) = session.checkMarkSpot(session.markSource(spot, mapping), sight: sight) else { Issue.record("it can't be circled"); return }
+        guard case .ok(let checked) = session.checkMarkSpot(session.markSource(spot, mapping), sight: sight), let look = checked.look else { Issue.record("it can't be circled"); return }
+        let place = checked.rect
         #expect(abs(place.width - Double(screens.w) * session.ownDisplay.widthPt / Double(mapping.shotW)) < 2)
         // Whoever circles half of it gets that half.
         let half = MarkSpotWire(x: spot.x, y: spot.y, w: spot.w / 2, h: spot.h, table: spot.table, n: spot.n)
-        guard case .ok(let part, _) = session.checkMarkSpot(session.markSource(half, mapping), sight: sight) else { Issue.record("half of it can't be circled"); return }
+        guard case .ok(let halfChecked) = session.checkMarkSpot(session.markSource(half, mapping), sight: sight) else { Issue.record("half of it can't be circled"); return }
+        let part = halfChecked.rect
         #expect(abs(part.width - place.width / 2) < 2 && abs(part.minX - place.minX) < 2)
         covered = panel
         guard case .hidden = look() else { Issue.record("something lies over it"); return }
