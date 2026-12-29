@@ -689,23 +689,34 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
         }
         // A reopen waits a moment: macOS can refuse a microphone opened the instant it closed.
         engineQueue.asyncAfter(deadline: .now() + (reopen ? 0.3 : 0)) { [weak self] in
-            guard let self, self.isLatest(gen) else {
-                DispatchQueue.main.async { completion(nil) }
+            guard let self else { return DispatchQueue.main.async { completion(nil) } }
+            self.openNow(gen, targetDeviceID, again: 2, completion)
+        }
+    }
+
+    /// macOS can change its sound setup in the middle of a start, for example when another app begins to play, and refuses that one.
+    /// So a refused start is tried again before anybody hears that the microphone didn't open.
+    private func openNow(_ gen: UInt64, _ targetDeviceID: UInt32?, again: Int, _ completion: @escaping @Sendable (Error?) -> Void) {
+        guard isLatest(gen) else { return DispatchQueue.main.async { completion(nil) } }
+        do {
+            if !running { hearWhileOpening(targetDeviceID) }  // it closed after this start was asked for
+            try opens(self, targetDeviceID)
+            DispatchQueue.main.async { completion(nil) }
+        } catch {
+            if again > 0, isLatest(gen) {
+                engineQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self else { return DispatchQueue.main.async { completion(nil) } }
+                    self.openNow(gen, targetDeviceID, again: again - 1, completion)
+                }
                 return
             }
-            do {
-                if !self.running { self.hearWhileOpening(targetDeviceID) }  // it closed after this start was asked for
-                try self.opens(self, targetDeviceID)
-                DispatchQueue.main.async { completion(nil) }
-            } catch {
-                // When something newer was asked for meanwhile, this failure changes nothing any more.
-                let counts = self.stateLock.withLock {
-                    if self._opGeneration == gen { self.appWants = false }
-                    return self._opGeneration == gen
-                }
-                if counts { self.opening.stop() }
-                DispatchQueue.main.async { completion(counts ? error : nil) }
+            // When something newer was asked for meanwhile, this failure changes nothing any more.
+            let counts = stateLock.withLock {
+                if _opGeneration == gen { appWants = false }
+                return _opGeneration == gen
             }
+            if counts { opening.stop() }
+            DispatchQueue.main.async { completion(counts ? error : nil) }
         }
     }
 
