@@ -110,6 +110,7 @@ pub fn execute_turn(
     decision: &TurnDecision,
     tts_playing: &Arc<AtomicBool>,
     cancel_flag: &Arc<AtomicBool>,
+    session: Option<(&str, &Arc<AtomicBool>)>,
     synthesize_only_tts: bool,
     turn_event_id: Option<&str>,
     speaker: Option<&super::speaker_gate::Speaker>,
@@ -149,14 +150,15 @@ pub fn execute_turn(
             (spoken.ok, spoken.ms, spoken.bytes)
         };
         let t_llm = Instant::now();
-        let words = speaks_with_it.and_then(|peer| peer["words"].as_str()).map(str::to_owned).unwrap_or_else(|| {
+        let screen = session.map(|(session, paused)| thinks_with::Screen { hub: state.computer_rpc(), session, paused, current: &current });
+        let words = || speaks_with_it.and_then(|peer| peer["words"].as_str()).map(str::to_owned).unwrap_or_else(|| {
             let mut words = state.words_for_ai(trimmed_user_text, modality, speaker, false);
             let key = state.line_key("xdive", &mut None);
             state.room().add_notice(&key, &mut words);
             words
         });
         let answer = thinks_with::answer(
-            voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry, speaker_peer_name.as_deref().unwrap_or("xdive")), &words,
+            voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry, speaker_peer_name.as_deref().unwrap_or("xdive")), words, screen,
             || {
                 if current() && voice.speaks_replies() {
                     let words = thinks_with::line("preparing");

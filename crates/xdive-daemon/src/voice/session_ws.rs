@@ -4261,6 +4261,7 @@ fn run_routed_reply(
         &decision,
         tts_playing,
         barge_in_cancel,
+        Some((session_id, mic_paused)),
         synthesize_only_tts,
         Some(turn_event_id),
         speaker,

@@ -360,6 +360,19 @@ impl LivePicture {
         board.whole().filter(|_| self.is_turn(board.turn))
     }
 
+    /// A single question needs a smaller picture than a live call. Shrink the original before encoding it.
+    pub(crate) fn for_a_question(&self, edge: u32, age: Duration) -> Option<(Instant, Arc<[u8]>)> {
+        let board = self.board(Duration::ZERO)?;
+        // Even when nothing changes, the app tells us when it last checked.
+        let checked = board.view.true_at();
+        let until = Instant::now() + age.checked_sub(Duration::from_nanos(now().checked_sub(checked)?))?;
+        let cut = board.view.read(TRIES, cut_of).whole()?.1?;
+        let mut small = Small::new(Shrink::to_edge(cut, edge));
+        small.refresh(&board.view, TRIES).whole()?;
+        let image = jpeg(&small.picture, 70, true);
+        Arc::ptr_eq(&board, &self.board(Duration::ZERO)?).then_some((until, image.bytes))
+    }
+
     /// What a live voice sees now, when that is something else than the `last` it was given. It asks a few times a second.
     pub fn for_a_voice(&self, last: Option<(u64, Option<[u32; 2]>)>) -> Option<Seen> {
         self.looks(|looks| looks.glance = Some(Instant::now()));

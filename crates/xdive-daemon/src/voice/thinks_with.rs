@@ -7,6 +7,7 @@
 //! custom-voice-engines.json under `makers`. Which models there are, each of them says itself. When the picked model can't
 //! answer, the voice says why, and no other model answers in its place.
 
+use crate::computer_rpc::ComputerRpcHub;
 use crate::endpoint_cfg::{
     ask_all, is_loopback_host, nobody_there, own_server_address, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer,
 };
@@ -15,20 +16,67 @@ use crate::state::DaemonState;
 use crate::voice::fast_reply::{
     read_coordinator_config_at, sanitize_spoken_reply, save_coordinator_config, CONFIG_WRITE_LOCK,
 };
+use crate::voice::session_ws::realtime::base64_encode;
 use crate::voice::{
     custom_voice_engines_path_for, read_custom_voice_engines_overlay, save_overlay,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 const MAKERS: &str = include_str!("../../../../tools/route-model-calls/read-data/vendors.json");
 
 /// The longest an answer may take, and the longest somebody may take to say which models they have.
 pub(super) const MOST: Duration = Duration::from_secs(20);
 const MOST_FOR_A_LIST: Duration = Duration::from_secs(5);
+
+const FOR_A_PICTURE: Duration = Duration::from_millis(300);
+
+// Only the server's word about a model survives the question.
+static TAKES_PICTURES: Mutex<BTreeMap<(String, String), bool>> = Mutex::new(BTreeMap::new());
+
+fn takes_pictures(row: &Value) -> bool {
+    let names = |list: &Value, kinds: &[&str]| list.as_array().into_iter().flatten().filter_map(Value::as_str)
+        .any(|name| kinds.iter().any(|kind| name.eq_ignore_ascii_case(kind)));
+    names(&row["architecture"]["input_modalities"], &["image"])
+        || ["capabilities", "modalities"].iter().any(|key| names(&row[key], &["image", "vision", "multimodal"]))
+}
+
+pub(super) struct Screen<'a> {
+    pub hub: &'a Arc<ComputerRpcHub>,
+    pub session: &'a str,
+    pub paused: &'a Arc<AtomicBool>,
+    pub current: &'a dyn Fn() -> bool,
+}
+
+impl Screen<'_> {
+    fn allowed(&self) -> bool {
+        (self.current)() && !self.paused.load(Ordering::Acquire) && self.hub.voice_may_see(self.session)
+    }
+
+    /// Start while the words are being put together. A slow list or encoder can't keep the voice waiting.
+    fn start(&self, maker: &Maker, model: &str) -> Option<(Instant, mpsc::Receiver<(Instant, String)>)> {
+        if maker.company.is_some() || !self.allowed() { return None }
+        let end = Instant::now() + FOR_A_PICTURE;
+        let (send, receive) = mpsc::channel();
+        let (hub, session, paused) = (self.hub.clone(), self.session.to_string(), self.paused.clone());
+        let (maker, model) = (maker.clone(), model.to_string());
+        std::thread::Builder::new().spawn(move || {
+            if !maker.sees(&model) || paused.load(Ordering::Acquire) || !hub.voice_may_see(&session) { return }
+            hub.live.look();
+            while Instant::now() < end && !paused.load(Ordering::Acquire) && hub.voice_may_see(&session) {
+                if let Some((until, bytes)) = hub.voice_picture(&session, FOR_A_PICTURE) {
+                    let _ = send.send((until.min(end), format!("data:image/jpeg;base64,{}", base64_encode(&bytes))));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }).ok()?;
+        Some((end, receive))
+    }
+}
 
 /// Somebody who runs models: a company, or a program on this Mac.
 #[derive(Clone, Debug)]
@@ -85,6 +133,13 @@ enum Trouble {
     Down,
     Empty,
     Refused,
+    Picture,
+}
+
+fn refused_picture(status: u16, text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    matches!(status, 400 | 413 | 415 | 422 | 500 | 501)
+        && ["image", "vision", "multimodal", "mmproj", "content must be a string"].iter().any(|why| text.contains(why))
 }
 
 impl Trouble {
@@ -131,7 +186,7 @@ impl Trouble {
             Self::TooSlow => "slow",
             Self::Down => "down",
             Self::Empty => "empty",
-            Self::Refused => "refused",
+            Self::Refused | Self::Picture => "refused",
         };
         let words = line(cause).replace("{who}", &maker.name).replace("{model}", model).replace("{count}", &count.to_string());
         Problem { cause, words }
@@ -216,7 +271,7 @@ impl Maker {
         saved.map(|key| key.trim().to_string()).find(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()))
     }
 
-    fn request(&self, method: &str, url: &str, body: &str, most: Duration) -> Result<Value, Trouble> {
+    fn request(&self, method: &str, url: &str, body: &str, most: Duration, picture: bool) -> Result<Value, Trouble> {
         let mut headers: Vec<(&str, &str)> = self.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
         let key = self.key();
         let bearer = format!("Bearer {}", key.as_deref().unwrap_or_default());
@@ -229,6 +284,7 @@ impl Maker {
             Ok((status, text)) if (200..300).contains(&status) => serde_json::from_str(&text).map_err(|_| Trouble::Refused),
             Ok((status, text)) => Err(match Trouble::of(status, &text) {
                 Trouble::BadKey if key.is_none() => Trouble::NeedsKey,
+                Trouble::Refused | Trouble::Down if picture && refused_picture(status, &text) => Trouble::Picture,
                 other => other,
             }),
             Err(NoAnswer::NotThere(_)) => Err(Trouble::NotThere),
@@ -237,11 +293,36 @@ impl Maker {
         }
     }
 
+    fn model_rows(&self, most: Duration) -> Result<Vec<Value>, Trouble> {
+        let answer = self.request("GET", &self.list, "", most, false)?;
+        let rows = match answer {
+            Value::Object(mut reply) => reply.remove("data").filter(Value::is_array).or_else(|| reply.remove("models")).ok_or(Trouble::Refused)?,
+            bare => bare,
+        };
+        match rows { Value::Array(rows) => Ok(rows), _ => Err(Trouble::Refused) }
+    }
+
+    fn sees(&self, model: &str) -> bool {
+        let key = (self.chat.clone(), model.to_string());
+        let known = || TAKES_PICTURES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&yes) = known().get(&key) { return yes }
+        // A missing answer isn't a no. Ask again on the next turn.
+        let Ok(rows) = self.model_rows(Duration::from_millis(60)) else { return false };
+        let Some(row) = rows.iter().find(|row| model_id(row) == Some(model)) else { return false };
+        *known().entry(key).or_insert_with(|| takes_pictures(row))
+    }
+
     /// The models it has right now that can hold a conversation, the newest first.
     fn models(&self) -> Result<Vec<Model>, Trouble> {
-        let answer = self.request("GET", &self.list, "", MOST_FOR_A_LIST)?;
-        let list = [&answer, &answer["data"], &answer["models"]].into_iter().find_map(Value::as_array).ok_or(Trouble::Refused)?;
-        let mut rows: Vec<(&str, &Value)> = list.iter().filter_map(|row| Some((row["id"].as_str().or(row["model"].as_str())?, row))).collect();
+        let list = self.model_rows(MOST_FOR_A_LIST)?;
+        let mut rows: Vec<(&str, &Value)> = list.iter().filter_map(|row| Some((model_id(row)?, row))).collect();
+        if self.company.is_none() {
+            // Settings may already have asked. Never undo a refusal with the same advertised capability.
+            let mut known = TAKES_PICTURES.lock().unwrap_or_else(|e| e.into_inner());
+            for (id, row) in &rows {
+                known.entry((self.chat.clone(), id.to_string())).or_insert_with(|| takes_pictures(row));
+            }
+        }
         rows.sort_by(|(_, a), (_, b)| {
             let made = |row: &Value| (row["created"].as_i64(), row["created_at"].as_str().or(row["modified_at"].as_str()).map(String::from));
             made(b).cmp(&made(a))
@@ -272,16 +353,52 @@ impl Maker {
         Some(format!("{router} and {}", company_called(behind).unwrap_or_else(|| behind.to_string())))
     }
 
-    fn ask(&self, model: &str, instructions: &str, said: &str) -> Result<String, Trouble> {
-        let question = json!({
-            "model": model,
-            "messages": [{ "role": "system", "content": instructions }, { "role": "user", "content": said }],
-            "stream": false,
+    fn ask(&self, model: &str, instructions: &str, said: impl FnOnce() -> String, screen: Option<Screen<'_>>) -> Result<String, Trouble> {
+        let pending = screen.as_ref().and_then(|view| view.start(self, model));
+        let said = said();
+        let question = |url: Option<String>| {
+            let with_picture = url.is_some();
+            let how = instructions_for(instructions, with_picture);
+            let content = match url {
+                Some(url) => json!([{ "type": "text", "text": said }, { "type": "image_url", "image_url": { "url": url } }]),
+                None => json!(said),
+            };
+            json!({
+                "model": model,
+                "messages": [{ "role": "system", "content": how }, { "role": "user", "content": content }],
+                "stream": false,
+            }).to_string()
+        };
+        let ask = |body: &str, picture| self.request("POST", &self.chat, body, MOST, picture);
+        let first = pending.and_then(|(end, receive)| {
+            let (until, url) = receive.recv_timeout(end.saturating_duration_since(Instant::now())).ok()?;
+            let body = question(Some(url));
+            // Permission or freshness can lapse while the words and the picture are being prepared.
+            (screen.as_ref()?.allowed() && Instant::now() <= until).then_some(body)
         });
-        let answer = self.request("POST", &self.chat, &question.to_string(), MOST)?;
+        let answer = match first {
+            Some(body) => match ask(&body, true) {
+                Err(Trouble::Picture) => {
+                    TAKES_PICTURES.lock().unwrap_or_else(|e| e.into_inner()).insert((self.chat.clone(), model.to_string()), false);
+                    if !screen.is_some_and(|view| (view.current)()) { return Err(Trouble::Picture) }
+                    ask(&question(None), false)?
+                }
+                other => other?,
+            },
+            None => ask(&question(None), false)?,
+        };
         let text = sanitize_spoken_reply(answer["choices"][0]["message"]["content"].as_str().unwrap_or_default());
         if text.is_empty() { Err(Trouble::Empty) } else { Ok(text) }
     }
+}
+
+fn instructions_for(instructions: &str, sees: bool) -> String {
+    let how = line(if sees { "with_picture" } else { "without_picture" });
+    format!("{instructions}\n{how}")
+}
+
+fn model_id(row: &Value) -> Option<&str> {
+    row["id"].as_str().or(row["model"].as_str())
 }
 
 fn words(list: &Value) -> Vec<String> {
@@ -314,9 +431,9 @@ impl Pick {
         Some(Self { maker: maker.to_string(), model: model.to_string(), name: name.to_string() })
     }
 
-    fn ask(&self, own: &Path, instructions: &str, said: &str) -> Result<String, Problem> {
+    fn ask(&self, own: &Path, instructions: &str, said: impl FnOnce() -> String, screen: Option<Screen<'_>>) -> Result<String, Problem> {
         let maker = Maker::all(own).into_iter().find(|m| m.id == self.maker).ok_or_else(|| problem("gone"))?;
-        maker.ask(&self.model, instructions, said).map_err(|trouble| trouble.explain(&maker, &self.name))
+        maker.ask(&self.model, instructions, said, screen).map_err(|trouble| trouble.explain(&maker, &self.name))
     }
 }
 
@@ -338,10 +455,10 @@ fn ask_this_mac(model: &LiteRtHandle, instructions: &str, said: &str, waiting: i
 }
 
 /// Only the picked model may answer. Loading the on-device model never changes who is asked.
-pub(super) fn answer(config: &Path, this_mac: &LiteRtHandle, instructions: &str, said: &str, waiting: impl FnOnce()) -> Result<(String, String), Problem> {
+pub(super) fn answer(config: &Path, this_mac: &LiteRtHandle, instructions: &str, said: impl FnOnce() -> String, screen: Option<Screen<'_>>, waiting: impl FnOnce()) -> Result<(String, String), Problem> {
     match Pick::of(&read_coordinator_config_at(config)) {
-        Some(pick) => pick.ask(&custom_voice_engines_path_for(config), instructions, said).map(|text| (text, pick.model)),
-        None => ask_this_mac(this_mac, instructions, said, waiting).map(|text| (text, on_this_mac()["model"].as_str().unwrap_or_default().to_string())),
+        Some(pick) => pick.ask(&custom_voice_engines_path_for(config), instructions, said, screen).map(|text| (text, pick.model)),
+        None => ask_this_mac(this_mac, &instructions_for(instructions, false), &said(), waiting).map(|text| (text, on_this_mac()["model"].as_str().unwrap_or_default().to_string())),
     }
 }
 
@@ -641,6 +758,7 @@ pub fn bring_earlier_servers(config: &Path) {
 mod tests {
     use super::*;
     use crate::endpoint_cfg::stand_in::{self, Asked};
+    use crate::live_pictures::tests::App;
     use std::path::PathBuf;
 
     /// A server with models that only this test knows. It answers the way `how` says.
@@ -677,7 +795,235 @@ mod tests {
     }
 
     fn ask(config: &Path) -> Result<(String, String), String> {
-        answer(config, &LiteRtHandle::unavailable(), "Be brief.", "Who are you?", || panic!("nothing to load")).map_err(|why| why.words)
+        answer(config, &LiteRtHandle::unavailable(), "Be brief.", || "Who are you?".into(), None, || panic!("nothing to load")).map_err(|why| why.words)
+    }
+
+
+    const WITH: &str = "With each question you get a picture of the person's screen as it is right now. Say only what is in it.";
+    const WITHOUT: &str = "You get only the person's words, no picture. You can't see their screen, their windows or their files. When they ask about something on it, say that you can't see their screen.";
+
+    fn own(url: &str) -> Maker {
+        Maker::of("mine", &json!({ "base_url": url }), &[], Some("/chat/completions")).unwrap()
+    }
+
+    fn screen() -> Arc<ComputerRpcHub> {
+        let hub = Arc::new(ComputerRpcHub::new());
+        hub.attach_session("here", mpsc::channel().0);
+        hub
+    }
+
+    fn frame(hub: &ComputerRpcHub) {
+        let mut bytes = Vec::new();
+        jpeg_encoder::Encoder::new(&mut bytes, 70).encode(&[90; 32 * 32], 32, 32, jpeg_encoder::ColorType::Luma).unwrap();
+        hub.record_jpeg_frame(1, bytes);
+    }
+
+    fn question(maker: &Maker, model: &str, hub: &Arc<ComputerRpcHub>, paused: &Arc<AtomicBool>) -> Result<String, Trouble> {
+        maker.ask(model, "Be brief.", || "What is here?".into(), Some(Screen { hub, session: "here", paused, current: &|| true }))
+    }
+
+    fn chats(asked: &Asked) -> Vec<Value> {
+        asked.lock().unwrap().iter().filter(|q| q.what.starts_with("POST")).map(|q| q.json()["messages"].clone()).collect()
+    }
+
+    fn only_words(messages: &Value) {
+        assert_eq!(messages[1]["content"].as_str(), Some("What is here?"));
+        assert_eq!(messages[0]["content"], format!("Be brief.\n{WITHOUT}"));
+    }
+
+    fn picture(messages: &Value) -> Vec<u8> {
+        assert_eq!(messages[0]["content"], format!("Be brief.\n{WITH}"));
+        let parts = messages[1]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], json!({"type":"text","text":"What is here?"}));
+        assert_eq!(parts[1]["type"], "image_url");
+        let data = parts[1]["image_url"]["url"].as_str().unwrap().strip_prefix("data:image/jpeg;base64,").unwrap();
+        crate::voice::session_ws::realtime::base64_decode(data).unwrap()
+    }
+
+    fn sees() -> (u16, Value) {
+        (200, json!({"data":[{"id":"a","architecture":{"input_modalities":["text","image"]}}, {"id":"b","modalities":["text"]}]}))
+    }
+
+    #[test]
+    fn an_own_model_gets_one_small_live_picture_with_each_question() {
+        let (url, asked) = server(|path, _| if path.ends_with("/models") { sees() } else { says("Here.") });
+        let hub = screen();
+        let (app, service) = std::os::unix::net::UnixStream::pair().unwrap();
+        let other = hub.clone();
+        let turn = hub.live.anew();
+        std::thread::spawn(move || other.live.keep(service, turn, &AtomicBool::new(false), || other.picture_came(), || ()));
+        let mut page = App::new(1728, 96, 0);
+        page.paint(0, 0, 1728, 96, 90);
+        page.hand_over(&app);
+        assert!(hub.live.comes_within(Duration::from_secs(2)));
+        for gray in [110, 130] {
+            page.paint(0, 0, 1728, 96, gray);
+            question(&own(&url), "a", &hub, &Arc::default()).unwrap();
+        }
+        let sent = chats(&asked);
+        assert_eq!(sent.len(), 2);
+        let first = picture(&sent[0]);
+        let at = first.windows(2).position(|p| p == [0xff, 0xc0]).unwrap();
+        assert_eq!(u16::from_be_bytes([first[at + 7], first[at + 8]]), 1024);
+        assert!(first != picture(&sent[1]));
+        assert_eq!(asked.lock().unwrap().len(), 3, "one list for both questions");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_large_jpeg_of_the_chosen_app_is_small_too() {
+        let (url, asked) = server(|path, _| if path.ends_with("/models") { sees() } else { says("Here.") });
+        let hub = screen();
+        hub.sync_session_config(None, Some("Dictionary"), None);
+        hub.sync_share(Some("app"), Some("Dictionary"));
+        let mut bytes = Vec::new();
+        jpeg_encoder::Encoder::new(&mut bytes, 70).encode(&vec![90; 1728 * 96], 1728, 96, jpeg_encoder::ColorType::Luma).unwrap();
+        hub.record_jpeg_frame(2, bytes);
+        question(&own(&url), "a", &hub, &Arc::default()).unwrap();
+        let small = picture(&chats(&asked)[0]);
+        let at = small.windows(2).position(|p| p == [0xff, 0xc0]).unwrap();
+        assert_eq!(u16::from_be_bytes([small[at + 7], small[at + 8]]), 1024);
+    }
+
+    #[test]
+    fn pausing_or_changing_sessions_while_the_list_comes_withdraws_the_picture() {
+        for pause in [true, false] {
+            let (hub, paused) = (screen(), Arc::new(AtomicBool::new(false)));
+            let (other, stop) = (hub.clone(), paused.clone());
+            let (url, asked) = server(move |path, _| {
+                if !path.ends_with("/models") { return says("Here.") }
+                if pause { stop.store(true, Ordering::Release); }
+                else { other.attach_session_owned("new", true, mpsc::channel().0); frame(&other); }
+                sees()
+            });
+            frame(&hub);
+            question(&own(&url), "a", &hub, &paused).unwrap();
+            only_words(&chats(&asked)[0]);
+        }
+    }
+
+    #[test]
+    fn an_unrelated_failure_is_not_retried_or_remembered_as_a_refused_picture() {
+        let (url, asked) = server(|path, _| if path.ends_with("/models") {
+            (200, json!([{"id":"a","modalities":["multimodal"]}]))
+        } else { (429, json!({"error":"busy"})) });
+        let hub = screen();
+        for _ in 0..2 {
+            frame(&hub);
+            assert_eq!(question(&own(&url), "a", &hub, &Arc::default()), Err(Trouble::TooMany));
+        }
+        let sent = chats(&asked);
+        assert_eq!(sent.len(), 2);
+        for messages in sent { picture(&messages); }
+    }
+
+    #[test]
+    fn a_text_model_never_borrows_another_models_eyes() {
+        let (url, asked) = server(|path, _| if path.ends_with("/models") { sees() } else { says("Here.") });
+        let hub = screen();
+        frame(&hub);
+        for _ in 0..2 { question(&own(&url), "b", &hub, &Arc::default()).unwrap(); }
+        for sent in chats(&asked) { only_words(&sent); }
+        assert_eq!(asked.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_company_gets_only_words_even_if_the_model_takes_pictures() {
+        let (url, asked) = server(|path, _| if path.ends_with("/models") { sees() } else { says("Here.") });
+        let mut maker = own(&url);
+        maker.company = Some("Company".into());
+        let hub = screen();
+        frame(&hub);
+        question(&maker, "a", &hub, &Arc::default()).unwrap();
+        only_words(&chats(&asked)[0]);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_refused_picture_is_tried_once_without_and_remembered() {
+        let (url, asked) = server(|path, body| {
+            if path.ends_with("/models") { sees() }
+            else if body["messages"][1]["content"].is_array() { (400, json!({"error":{"message":"This model does not support images"}})) }
+            else { says("Words.") }
+        });
+        let hub = screen();
+        for _ in 0..2 {
+            frame(&hub);
+            assert_eq!(question(&own(&url), "a", &hub, &Arc::default()).unwrap(), "Words.");
+        }
+        let sent = chats(&asked);
+        assert_eq!(sent.len(), 3);
+        picture(&sent[0]);
+        only_words(&sent[1]);
+        only_words(&sent[2]);
+        assert_eq!(asked.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn no_permission_held_paused_wrong_app_or_stale_means_words_only() {
+        let (url, asked) = server(|path, _| if path.ends_with("/models") { sees() } else { says("Here.") });
+        for why in ["closed", "held", "paused", "unchosen", "other", "stale"] {
+            let hub = screen();
+            let paused = Arc::new(AtomicBool::new(why == "paused"));
+            match why {
+                "closed" => hub.detach_session("here"),
+                "held" => hub.sync_held_back(Some("password")),
+                "unchosen" => hub.sync_share(Some("app"), None),
+                "other" => {
+                    hub.sync_share(Some("app"), Some("Dictionary"));
+                    hub.sync_session_config(None, Some("Other"), None);
+                }
+                _ => (),
+            }
+            frame(&hub);
+            if why == "stale" { std::thread::sleep(Duration::from_millis(330)); }
+            let start = Instant::now();
+            question(&own(&url), "a", &hub, &paused).unwrap();
+            assert!(start.elapsed() < Duration::from_millis(550));
+            only_words(chats(&asked).last().unwrap());
+        }
+    }
+
+    #[test]
+    fn the_picture_must_still_be_fresh_when_the_words_are_ready() {
+        let (url, asked) = server(|path, _| if path.ends_with("/models") { sees() } else { says("Here.") });
+        let config = settings("fresh", &[("mine", &url)]);
+        pick(&config, "mine:a");
+        let hub = screen();
+        let view = Screen { hub: &hub, session: "here", paused: &Arc::default(), current: &|| true };
+        frame(&hub);
+        std::thread::sleep(Duration::from_millis(180));
+        let words = || {
+            std::thread::sleep(Duration::from_millis(180));
+            "What is here?".to_string()
+        };
+        answer(&config, &LiteRtHandle::unavailable(), "Be brief.", words, Some(view), || panic!()).unwrap();
+        only_words(&chats(&asked)[0]);
+    }
+
+    #[test]
+    fn a_slow_or_broken_list_does_not_delay_or_disable_an_answer() {
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let (url, asked) = server(move |path, _| {
+            if !path.ends_with("/models") { return says("Here.") }
+            match attempts.fetch_add(1, Ordering::Relaxed) {
+                0 => (503, json!("busy")),
+                1 => (200, json!({"models":[{"model":"a","capabilities":["completion","vision"]}]})),
+                _ => { std::thread::sleep(Duration::from_secs(2)); sees() }
+            }
+        });
+        let hub = screen();
+        for model in ["a", "a", "slow"] {
+            frame(&hub);
+            let start = Instant::now();
+            assert_eq!(question(&own(&url), model, &hub, &Arc::default()).unwrap(), "Here.");
+            assert!(start.elapsed() < Duration::from_millis(250));
+        }
+        let sent = chats(&asked);
+        only_words(&sent[0]);
+        picture(&sent[1]);
+        only_words(&sent[2]);
     }
 
     #[test]
@@ -822,10 +1168,10 @@ mod tests {
         let (url, asked) = server(|_, _| (401, json!({ "error": "Incorrect API key provided: made-up-51bb" })));
         let row = json!({ "label": "Somebody", "base_url": url, "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_KEY_51BB"], "headers": { "a-version": "2026" } });
         let maker = Maker::of("somebody", &row, &[], None).unwrap();
-        assert_eq!(maker.ask("a", "", "Hello"), Err(Trouble::NeedsKey));
+        assert_eq!(maker.ask("a", "", || "Hello".into(), None), Err(Trouble::NeedsKey));
         assert!(asked.lock().unwrap().is_empty(), "without a key there's no use in asking");
         std::env::set_var("XDIVE_TEST_KEY_51BB", " made-up-51bb\n");
-        assert_eq!(maker.ask("a", "", "Hello"), Err(Trouble::BadKey));
+        assert_eq!(maker.ask("a", "", || "Hello".into(), None), Err(Trouble::BadKey));
         assert_eq!(asked.lock().unwrap()[0].key, "Bearer made-up-51bb");
         assert!(!Trouble::BadKey.aloud(&maker, "a").contains("51bb"));
         let open_line = json!({ "base_url": "http://models.example.com/v1", "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_KEY_51BB"] });
@@ -842,7 +1188,7 @@ mod tests {
             Maker::of(id, &json!({ "label": "Mine", "base_url": url, "has_key": has_key }), &[], Some("/chat/completions")).unwrap()
         };
         for (id, has_key, got, trouble) in [("own-51bb", false, "", Trouble::NeedsKey), ("OWN_51bb", false, "", Trouble::NeedsKey), ("own-51bb", true, "Bearer made-up-51bb", Trouble::BadKey)] {
-            assert_eq!(own(id, &url, has_key).ask("a", "", "Hello"), Err(trouble), "{id}");
+            assert_eq!(own(id, &url, has_key).ask("a", "", || "Hello".into(), None), Err(trouble), "{id}");
             assert_eq!(asked.lock().unwrap().last().unwrap().key, got, "{id}");
         }
         assert_eq!(own("own-51bb", "http://models.example.com/v1", true).key(), None, "not over an open line either");

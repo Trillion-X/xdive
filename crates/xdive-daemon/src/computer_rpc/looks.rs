@@ -88,6 +88,53 @@ impl From<Whole> for FrameSnapshot {
     }
 }
 
+/// An app without a live board sends a JPEG already. Let the Mac read it in memory, never through a file.
+#[cfg(target_os = "macos")]
+fn smaller_jpeg(bytes: &[u8], width: u32, height: u32, edge: u32) -> Option<Arc<[u8]>> {
+    use std::ffi::c_void;
+    use std::ptr::null;
+    type Object = *const c_void;
+    #[repr(C)]
+    struct Rect { x: f64, y: f64, width: f64, height: f64 }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGDataProviderCreateWithCFData(data: Object) -> Object;
+        fn CGImageCreateWithJPEGDataProvider(data: Object, decode: *const f64, interpolate: bool, intent: i32) -> Object;
+        fn CGColorSpaceCreateDeviceRGB() -> Object;
+        fn CGBitmapContextCreate(data: *mut u8, width: usize, height: usize, bits: usize, stride: usize, space: Object, info: u32) -> Object;
+        fn CGContextDrawImage(context: Object, rect: Rect, image: Object);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFDataCreate(allocator: Object, bytes: *const u8, size: isize) -> Object;
+        fn CFRelease(object: Object);
+    }
+    struct Owned(Object);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: each object came from a Create function and is released exactly once.
+            unsafe { CFRelease(self.0) }
+        }
+    }
+    let take = |object: Object| (!object.is_null()).then(|| Owned(object));
+    let w = edge as usize;
+    let h = (height as usize * w / width as usize).max(1);
+    if h > 4096 { return None }
+    let mut pixels = vec![0; w * h * 4];
+    // SAFETY: the data is copied, and the RGBA buffer outlives its context. 1 is premultiplied alpha last.
+    unsafe {
+        let data = take(CFDataCreate(null(), bytes.as_ptr(), bytes.len() as isize))?;
+        let provider = take(CGDataProviderCreateWithCFData(data.0))?;
+        let image = take(CGImageCreateWithJPEGDataProvider(provider.0, null(), true, 0))?;
+        let space = take(CGColorSpaceCreateDeviceRGB())?;
+        let context = take(CGBitmapContextCreate(pixels.as_mut_ptr(), w, h, 8, w * 4, space.0, 1))?;
+        CGContextDrawImage(context.0, Rect { x: 0., y: 0., width: w as f64, height: h as f64 }, image.0);
+    }
+    let mut bytes = Vec::new();
+    jpeg_encoder::Encoder::new(&mut bytes, 70).encode(&pixels, w as u16, h as u16, jpeg_encoder::ColorType::Rgba).ok()?;
+    Some(bytes.into())
+}
+
 /// How the screen was before an AI last did something on it.
 #[derive(Clone)]
 pub(super) enum Before {
@@ -161,6 +208,32 @@ impl ComputerRpcHub {
     /// The newest picture of all of the screen, waiting at most `most` for the first one.
     pub(super) fn picture(&self, most: Duration) -> Option<FrameSnapshot> {
         self.has_picture(most).then(|| self.live.whole(Duration::ZERO).map(Into::into).or_else(|| self.lock().latest_frame.clone()))?
+    }
+
+    /// A turn belongs to one session. Neither the grace period between sessions nor a kept picture grants a look.
+    pub(crate) fn voice_may_see(&self, session: &str) -> bool {
+        let g = self.lock();
+        g.active_session.as_ref().is_some_and(|slot| slot.session_id == session) && g.held_back.is_none()
+            && g.may_see().is_ok() && g.may_look_at(g.target_app.as_deref().filter(|_| g.capture_mode == "app")).is_ok()
+    }
+
+    /// Unlike observe, a question cannot wait seconds for the app to wake, or use its last picture while it does.
+    pub(crate) fn voice_picture(&self, session: &str, age: Duration) -> Option<(Instant, Arc<[u8]>)> {
+        const EDGE: u32 = 1024;
+        if !self.voice_may_see(session) { return None }
+        if self.live.can_show() || self.live.is_here() {
+            return self.live.for_a_question(EDGE, age);
+        }
+        let sent = self.lock().latest_frame.clone()?;
+        let ms = now_epoch_ms().checked_sub(sent.ts_ms)?;
+        let until = Instant::now() + age.checked_sub(Duration::from_millis(ms.try_into().ok()?))?;
+        let (width, height) = super::parse_jpeg_dimensions(&sent.jpeg_bytes)?;
+        if width == 0 || height == 0 { return None }
+        if width <= EDGE { return Some((until, sent.jpeg_bytes)) }
+        #[cfg(target_os = "macos")]
+        return Some((until, smaller_jpeg(&sent.jpeg_bytes, width, height, EDGE)?));
+        #[cfg(not(target_os = "macos"))]
+        None
     }
 
     /// The number of the newest picture, without making one.

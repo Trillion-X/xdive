@@ -2593,7 +2593,7 @@ mod voice_stack_tests {
             assert_eq!(status["active"]["hears"], ears);
             let heard = rt.transcribe_16k(&[0; 16_000]).unwrap().text;
             assert_eq!(heard, format!("{name} heard it all"));
-            let (answer, model) = thinks_with::answer(&config, &local, "Be brief.", &heard, || {}).unwrap();
+            let (answer, model) = thinks_with::answer(&config, &local, "Be brief.", || heard, None, || {}).unwrap();
             assert_eq!(model, name);
             assert_eq!(answer, name);
             assert!(rt.speaker().say(&answer, None, 1.0, false).ok);
@@ -3484,7 +3484,7 @@ mod voice_stack_tests {
         assert_eq!(back["active"]["stt_engine_id"], "ears");
         assert_eq!(back["active"]["voice_engine_id"], "vbox");
         let local = crate::litert_coreai::LiteRtHandle::unavailable();
-        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", "Hi", || {}).unwrap().0, "from-chat-1");
+        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", || "Hi".into(), None, || {}).unwrap().0, "from-chat-1");
         assert_eq!(rt.transcribe_16k(&[0; 16_000]).unwrap().text, "from-stt-1");
     }
 
@@ -3512,7 +3512,7 @@ mod voice_stack_tests {
         )
         .unwrap();
         rt.configure_voice_stack(&row(json!({ "thinks_with": "wait-key-box:m1" })), None).unwrap();
-        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", "Hi", || {}).unwrap().0, "keyed-reply");
+        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", || "Hi".into(), None, || {}).unwrap().0, "keyed-reply");
 
         // Emma removes it: key stays held while waiting, and no other address can take its id or key name.
         rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "wait-key-box", "remove": true })), Some("Emma")).unwrap();
@@ -3527,7 +3527,7 @@ mod voice_stack_tests {
         // Take it back restores the server AND it thinks immediately with its key.
         let before_calls = asked.lock().unwrap().len();
         rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
-        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", "Again", || {}).unwrap().0, "keyed-reply");
+        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", || "Again".into(), None, || {}).unwrap().0, "keyed-reply");
         assert!(asked.lock().unwrap().len() > before_calls);
 
         // Emma removes it again, and the person keeps the change -> key is forgotten now.
@@ -3563,7 +3563,7 @@ mod voice_stack_tests {
         assert_eq!(back["changed_by_other"], Value::Null);
         reopened.configure_voice_stack(&row(json!({ "thinks_with": "box:m1" })), None).unwrap();
         let local = crate::litert_coreai::LiteRtHandle::unavailable();
-        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", "Hi", || {}).unwrap().0, "box-reply");
+        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", || "Hi".into(), None, || {}).unwrap().0, "box-reply");
     }
 
     #[test]
