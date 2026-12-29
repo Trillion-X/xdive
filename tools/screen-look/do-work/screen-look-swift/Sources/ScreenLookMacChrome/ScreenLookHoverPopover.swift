@@ -34,7 +34,7 @@ public enum ScreenLookSafeCorridor {
     public static func polygon(
         from exitPoint: CGPoint,
         to targetRect: CGRect,
-        buffer: CGFloat = 6
+        buffer: CGFloat = 8
     ) -> [CGPoint] {
         guard !targetRect.isNull, targetRect.width > 0, targetRect.height > 0 else {
             return []
@@ -65,7 +65,7 @@ public enum ScreenLookSafeCorridor {
         point: CGPoint,
         from exitPoint: CGPoint,
         to targetRect: CGRect,
-        buffer: CGFloat = 6
+        buffer: CGFloat = 8
     ) -> Bool {
         guard !targetRect.isNull, targetRect.width > 0, targetRect.height > 0 else {
             return false
@@ -84,6 +84,40 @@ public enum ScreenLookSafeCorridor {
         let hull = polygon(from: exitPoint, to: targetRect, buffer: b)
         guard hull.count >= 3 else { return false }
         return pointInConvexPolygonCCW(point, polygon: hull)
+    }
+
+    /// Returns `true` when `point` has moved away from `targetRect` past `threshold` relative to
+    /// `exitPoint` along the axis opposite `arrowEdge` (in AppKit screen coordinates where Y grows
+    /// upward). Enables `0ms` away-from-panel dismiss matching xStage while preserving diagonal
+    /// travel into the panel.
+    public static func isMovingAway(
+        point: CGPoint,
+        from exitPoint: CGPoint,
+        target targetRect: CGRect,
+        arrowEdge: PopoverArrowEdge,
+        threshold: CGFloat = 6
+    ) -> Bool {
+        guard !targetRect.isNull, targetRect.width > 0, targetRect.height > 0 else {
+            return false
+        }
+        if targetRect.insetBy(dx: -4, dy: -4).contains(point) {
+            return false
+        }
+        let t = max(0, threshold)
+        switch arrowEdge {
+        case .top:
+            // Panel sits below trigger (AppKit Y grows upward); moving up moves away.
+            return point.y > exitPoint.y + t
+        case .bottom:
+            // Panel sits above trigger; moving down moves away.
+            return point.y < exitPoint.y - t
+        case .leading:
+            // Panel sits right of trigger; moving left moves away.
+            return point.x < exitPoint.x - t
+        case .trailing:
+            // Panel sits left of trigger; moving right moves away.
+            return point.x > exitPoint.x + t
+        }
     }
 
     // Andrew's monotone chain — O(n log n) on <= 8 points, returns CCW convex hull.
@@ -349,6 +383,7 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
         var onPresent: () -> Void
         var onDismiss: () -> Void
         var isPointerProtected: () -> Bool
+        var isPointerMovingAway: () -> Bool
         var isPanelVisible: () -> Bool
     }
 
@@ -387,12 +422,14 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
         onPresent: @escaping () -> Void,
         onDismiss: @escaping () -> Void,
         isPointerProtected: @escaping () -> Bool = { false },
+        isPointerMovingAway: @escaping () -> Bool = { false },
         isPanelVisible: @escaping () -> Bool = { true }
     ) {
         registrations[id] = Registration(
             onPresent: onPresent,
             onDismiss: onDismiss,
             isPointerProtected: isPointerProtected,
+            isPointerMovingAway: isPointerMovingAway,
             isPanelVisible: isPanelVisible
         )
     }
@@ -446,6 +483,10 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
         }
         guard activeID == id else { return }
         if pinnedID == id || isInteracting {
+            return
+        }
+        if registrations[id]?.isPointerMovingAway() == true {
+            dismissAll(recordWarmTimestamp: true)
             return
         }
         if registrations[id]?.isPointerProtected() == true {
@@ -640,8 +681,9 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
 
     public var triggerScreenRect: CGRect = .zero
     public var safeCorridorExitPoint: CGPoint?
-    public var safeCorridorBuffer: CGFloat = 6
-    public var watchdogIntervalMs: Int = 100
+    public var safeCorridorBuffer: CGFloat = 8
+    public var maxCorridorHoldMs: Int = 300
+    public var watchdogIntervalMs: Int = 45
     public var leaveGraceMs: Int = 220
     public var surface: ScreenLookPopoverSurface = ScreenLookHoverPopoverGroup.plainSurface
     public var ordersFront = true
@@ -651,6 +693,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
     private let renderModel = HoverPopoverRenderModel()
     private var watchdogTask: Task<Void, Never>?
     private var outsideSince: Date?
+    private var corridorEnteredAt: Date?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
     private var currentPreferredEdge: PopoverArrowEdge = .top
@@ -750,6 +793,47 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         return false
     }
 
+    /// Returns `true` when the pointer left the trigger moving away from this floating panel
+    /// (never inside the panel or trigger itself), enabling immediate `0ms` dismiss.
+    @MainActor
+    public func isPointerMovingAwayFromPanel(mouseLocation: CGPoint = NSEvent.mouseLocation) -> Bool {
+        guard isShowing, (isVisible || !ordersFront) else { return false }
+        if frame.insetBy(dx: -4, dy: -4).contains(mouseLocation) {
+            return false
+        }
+        let activeTriggerRect: CGRect = {
+            if let live = resolveTriggerScreenRect?(), !live.isEmpty {
+                triggerScreenRect = live
+                return live
+            }
+            return triggerScreenRect
+        }()
+        if !activeTriggerRect.isEmpty {
+            if activeTriggerRect.insetBy(dx: -4, dy: -4).contains(mouseLocation) {
+                return false
+            }
+            // Detect immediate exit across the opposite edge of the trigger from the panel even
+            // at t=0ms when `mouseLocation == safeCorridorExitPoint` (zero post-exit displacement).
+            switch renderModel.arrowEdge {
+            case .top:
+                if mouseLocation.y > activeTriggerRect.maxY { return true }
+            case .bottom:
+                if mouseLocation.y < activeTriggerRect.minY { return true }
+            case .leading:
+                if mouseLocation.x < activeTriggerRect.minX { return true }
+            case .trailing:
+                if mouseLocation.x > activeTriggerRect.maxX { return true }
+            }
+        }
+        guard let exitPoint = safeCorridorExitPoint else { return false }
+        return ScreenLookSafeCorridor.isMovingAway(
+            point: mouseLocation,
+            from: exitPoint,
+            target: frame,
+            arrowEdge: renderModel.arrowEdge
+        )
+    }
+
     /// Presents SwiftUI `content` inside this borderless Liquid Glass `PopoverBubbleShape` panel
     /// anchored to `triggerRect` (in AppKit screen coordinates), auto-flipping bottom/top to stay
     /// inside `screen.visibleFrame`, without stealing focus from the parent popover.
@@ -766,6 +850,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         currentGap = gap
         currentEdgeMargin = edgeMargin
         outsideSince = nil
+        corridorEnteredAt = nil
         renderModel.arrowEdge = preferredArrowEdge
         renderModel.bodyContent = AnyView(content())
 
@@ -829,6 +914,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
                 guard let self else { return }
                 if hovering {
                     self.safeCorridorExitPoint = nil
+                    self.corridorEnteredAt = nil
                     self.outsideSince = nil
                 }
                 self.onPointerHoverChanged?(hovering)
@@ -868,6 +954,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         watchdogTask?.cancel()
         watchdogTask = nil
         outsideSince = nil
+        corridorEnteredAt = nil
         safeCorridorExitPoint = nil
         removeOutsideClickMonitors()
         renderModel.isVisible = false
@@ -885,19 +972,46 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
                 guard let self, !Task.isCancelled, self.isVisible else { return }
                 if self.isDismissalPaused?() == true {
                     self.outsideSince = nil
+                    self.corridorEnteredAt = nil
                     continue
                 }
                 let mouse = NSEvent.mouseLocation
                 if self.frame.insetBy(dx: -4, dy: -4).contains(mouse) {
                     self.safeCorridorExitPoint = nil
+                    self.corridorEnteredAt = nil
                     self.outsideSince = nil
                     continue
                 }
-                if self.isPointerInSafeRegion(mouseLocation: mouse) {
-                    self.outsideSince = nil
-                    continue
+                let activeTriggerRect = self.resolveTriggerScreenRect?() ?? self.triggerScreenRect
+                if !activeTriggerRect.isEmpty {
+                    self.triggerScreenRect = activeTriggerRect
+                    if activeTriggerRect.insetBy(dx: -4, dy: -4).contains(mouse) {
+                        self.corridorEnteredAt = nil
+                        self.outsideSince = nil
+                        continue
+                    }
+                }
+                if self.isPointerMovingAwayFromPanel(mouseLocation: mouse) {
+                    self.onDismiss?()
+                    return
                 }
                 let now = Date()
+                if self.isPointerInSafeRegion(mouseLocation: mouse) {
+                    if let entered = self.corridorEnteredAt {
+                        if now.timeIntervalSince(entered) * 1000.0 < Double(self.maxCorridorHoldMs) {
+                            self.outsideSince = nil
+                            continue
+                        }
+                        // Corridor hold ceiling reached (300ms): dismiss immediately without
+                        // stacking another 220ms leaveGraceMs on top.
+                        self.onDismiss?()
+                        return
+                    } else {
+                        self.corridorEnteredAt = now
+                        self.outsideSince = nil
+                        continue
+                    }
+                }
                 if let started = self.outsideSince {
                     if now.timeIntervalSince(started) * 1000.0 >= Double(self.leaveGraceMs) {
                         self.onDismiss?()
@@ -1112,6 +1226,11 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
         return panel.isPointerInSafeRegion()
     }
 
+    func isPointerMovingAway() -> Bool {
+        guard let panel, panel.isVisible else { return false }
+        return panel.isPointerMovingAwayFromPanel()
+    }
+
     var isPanelVisible: Bool {
         panel?.isVisible == true
     }
@@ -1289,6 +1408,9 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
             isPointerProtected: {
                 controller.isPointerProtected()
             },
+            isPointerMovingAway: {
+                controller.isPointerMovingAway()
+            },
             isPanelVisible: {
                 controller.isPanelVisible
             }
@@ -1296,10 +1418,67 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
     }
 }
 
+private struct ScreenLookScreenHoverModifier: ViewModifier {
+    let enabled: Bool
+    let onChange: (Bool, CGRect) -> Void
+    @State private var lastRect: CGRect = .zero
+    @State private var isHovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if enabled {
+                    ScreenLookHoverAnchorRepresentable(
+                        onAttach: { view in
+                            if let rect = view.currentScreenRect(), !rect.isEmpty {
+                                lastRect = rect
+                            }
+                        },
+                        onMouseEntered: { rect in
+                            lastRect = rect
+                            isHovering = true
+                            onChange(true, rect)
+                        },
+                        onMouseExited: { _ in
+                            isHovering = false
+                            onChange(false, lastRect)
+                        },
+                        onScreenRectResolved: { rect in
+                            lastRect = rect
+                        }
+                    )
+                    .onDisappear {
+                        if isHovering {
+                            isHovering = false
+                            onChange(false, lastRect)
+                        }
+                    }
+                }
+            }
+            .onDisappear {
+                if isHovering {
+                    isHovering = false
+                    onChange(false, lastRect)
+                }
+            }
+    }
+}
+
 public extension View {
+    /// Reports pointer enter/exit along with the trigger's exact AppKit screen-space `CGRect`,
+    /// using an `.activeAlways` tracking area that works reliably inside non-activating menu-bar
+    /// panels (e.g., to peek a live wall or auxiliary panel on hover).
+    func screenLookScreenHover(
+        enabled: Bool = true,
+        onChange: @escaping (Bool, CGRect) -> Void
+    ) -> some View {
+        modifier(ScreenLookScreenHoverModifier(enabled: enabled, onChange: onChange))
+    }
+
     /// Attaches a canonical borderless Liquid Glass hover-and-click popover anchored directly to
-    /// this trigger view with Floating-UI safe-corridor mouse handoff, `65ms` cold dwell / `0ms`
-    /// warm sibling switch, `220ms` leave grace, `100ms` real-cursor watchdog, and click-to-pin.
+    /// this trigger view with Floating-UI safe-corridor mouse handoff (`8pt` slack, `300ms` corridor
+    /// ceiling, `0ms` away-from-panel dismiss), `65ms` cold dwell / `0ms` warm sibling switch,
+    /// `220ms` leave grace, `45ms` real-cursor watchdog, and click-to-pin.
     /// An open panel is drawn and measured again when `contentStamp` changes: pass what its content is made from.
     func screenLookHoverPopover<Content: View>(
         id: String,

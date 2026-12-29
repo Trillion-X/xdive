@@ -70,5 +70,139 @@ final class ScreenLookMacChromeTests: XCTestCase {
         XCTAssertFalse(panel.isOpaque)
         XCTAssertFalse(panel.hidesOnDeactivate)
         XCTAssertTrue(panel.isFloatingPanel)
+        XCTAssertEqual(panel.safeCorridorBuffer, 8)
+        XCTAssertEqual(panel.maxCorridorHoldMs, 300)
+        XCTAssertEqual(panel.watchdogIntervalMs, 45)
+    }
+
+    func testSafeCorridorDetectsMovingAwayOnAllFourEdgesAndProtectsTarget() {
+        let exit = CGPoint(x: 500, y: 500)
+        let below = CGRect(x: 420, y: 300, width: 200, height: 180)
+        let above = CGRect(x: 420, y: 520, width: 200, height: 180)
+        let right = CGRect(x: 520, y: 400, width: 200, height: 180)
+        let left = CGRect(x: 280, y: 400, width: 200, height: 180)
+
+        // Panel below trigger (.top caret): moving UP (Y grows in AppKit) moves away; moving DOWN enters corridor.
+        XCTAssertTrue(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 500, y: 512), from: exit, target: below, arrowEdge: .top))
+        XCTAssertFalse(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 500, y: 492), from: exit, target: below, arrowEdge: .top))
+        XCTAssertFalse(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 500, y: 420), from: exit, target: below, arrowEdge: .top))
+
+        // Panel above trigger (.bottom caret): moving DOWN moves away.
+        XCTAssertTrue(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 500, y: 488), from: exit, target: above, arrowEdge: .bottom))
+        XCTAssertFalse(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 500, y: 508), from: exit, target: above, arrowEdge: .bottom))
+
+        // Panel right of trigger (.leading caret): moving LEFT moves away.
+        XCTAssertTrue(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 488, y: 500), from: exit, target: right, arrowEdge: .leading))
+        XCTAssertFalse(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 508, y: 500), from: exit, target: right, arrowEdge: .leading))
+
+        // Panel left of trigger (.trailing caret): moving RIGHT moves away.
+        XCTAssertTrue(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 512, y: 500), from: exit, target: left, arrowEdge: .trailing))
+        XCTAssertFalse(ScreenLookSafeCorridor.isMovingAway(point: CGPoint(x: 492, y: 500), from: exit, target: left, arrowEdge: .trailing))
+    }
+
+    @MainActor
+    func testHoverGroupDismissesImmediatelyWhenPointerMovesAwayFromPanel() {
+        let group = ScreenLookHoverPopoverGroup(coldDwellMs: 0, warmWindowMs: 300, leaveGraceMs: 220)
+        var presented = 0
+        var dismissed = 0
+        var movingAway = false
+        group.register(
+            id: "controls",
+            onPresent: { presented += 1 },
+            onDismiss: { dismissed += 1 },
+            isPointerProtected: { false },
+            isPointerMovingAway: { movingAway },
+            isPanelVisible: { presented > dismissed }
+        )
+
+        group.beginHover(id: "controls")
+        XCTAssertEqual(group.activeID, "controls")
+        XCTAssertEqual(presented, 1)
+
+        movingAway = true
+        group.endHover(id: "controls")
+        XCTAssertNil(group.activeID, "Moving away from panel must dismiss immediately in 0ms without 220ms grace lag")
+        XCTAssertEqual(dismissed, 1)
+    }
+
+    @MainActor
+    func testPanelImmediateAwayDetectionAtTriggerExitOppositeEdge() {
+        let trigger = CGRect(x: 500, y: 500, width: 32, height: 28)
+
+        // Panel below trigger (.top caret): exiting above maxY is moving away immediately at t=0ms
+        // even when mouseLocation == safeCorridorExitPoint.
+        do {
+            let panel = ScreenLookHoverPopoverPanel()
+            panel.ordersFront = false
+            panel.present(anchoredTo: trigger, preferredArrowEdge: .top) {
+                Text("Controls")
+            }
+            defer { panel.dismissPanel() }
+
+            let topExit = CGPoint(x: 516, y: 534)
+            panel.safeCorridorExitPoint = topExit
+            XCTAssertTrue(panel.isPointerMovingAwayFromPanel(mouseLocation: topExit))
+
+            let insideTrigger = CGPoint(x: 516, y: 514)
+            XCTAssertFalse(panel.isPointerMovingAwayFromPanel(mouseLocation: insideTrigger))
+
+            let towardPanel = CGPoint(x: 516, y: 492)
+            panel.safeCorridorExitPoint = towardPanel
+            XCTAssertFalse(panel.isPointerMovingAwayFromPanel(mouseLocation: towardPanel))
+        }
+
+        // Panel above trigger (.bottom caret): exiting below minY is moving away immediately at t=0ms.
+        do {
+            let panel = ScreenLookHoverPopoverPanel()
+            panel.ordersFront = false
+            panel.present(anchoredTo: trigger, preferredArrowEdge: .bottom) {
+                Text("Controls")
+            }
+            defer { panel.dismissPanel() }
+
+            let bottomExit = CGPoint(x: 516, y: 494)
+            panel.safeCorridorExitPoint = bottomExit
+            XCTAssertTrue(panel.isPointerMovingAwayFromPanel(mouseLocation: bottomExit))
+
+            let towardPanel = CGPoint(x: 516, y: 534)
+            panel.safeCorridorExitPoint = towardPanel
+            XCTAssertFalse(panel.isPointerMovingAwayFromPanel(mouseLocation: towardPanel))
+        }
+
+        // Panel right of trigger (.leading caret): exiting left of minX is moving away immediately at t=0ms.
+        do {
+            let panel = ScreenLookHoverPopoverPanel()
+            panel.ordersFront = false
+            panel.present(anchoredTo: trigger, preferredArrowEdge: .leading) {
+                Text("Controls")
+            }
+            defer { panel.dismissPanel() }
+
+            let leftExit = CGPoint(x: 494, y: 514)
+            panel.safeCorridorExitPoint = leftExit
+            XCTAssertTrue(panel.isPointerMovingAwayFromPanel(mouseLocation: leftExit))
+
+            let towardPanel = CGPoint(x: 538, y: 514)
+            panel.safeCorridorExitPoint = towardPanel
+            XCTAssertFalse(panel.isPointerMovingAwayFromPanel(mouseLocation: towardPanel))
+        }
+
+        // Panel left of trigger (.trailing caret): exiting right of maxX is moving away immediately at t=0ms.
+        do {
+            let panel = ScreenLookHoverPopoverPanel()
+            panel.ordersFront = false
+            panel.present(anchoredTo: trigger, preferredArrowEdge: .trailing) {
+                Text("Controls")
+            }
+            defer { panel.dismissPanel() }
+
+            let rightExit = CGPoint(x: 538, y: 514)
+            panel.safeCorridorExitPoint = rightExit
+            XCTAssertTrue(panel.isPointerMovingAwayFromPanel(mouseLocation: rightExit))
+
+            let towardPanel = CGPoint(x: 494, y: 514)
+            panel.safeCorridorExitPoint = towardPanel
+            XCTAssertFalse(panel.isPointerMovingAwayFromPanel(mouseLocation: towardPanel))
+        }
     }
 }

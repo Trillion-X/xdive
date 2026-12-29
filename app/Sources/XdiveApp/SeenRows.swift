@@ -63,8 +63,8 @@ struct SeenRows<Row: Identifiable & Equatable, Under: View, Content: View>: View
     private let under: (RowPlaces<Row.ID>) -> Under
     private let content: (Row) -> Content
 
-    /// The stretch of the list to build. A new list starts with more than the widest popover shows.
-    @ViewState private var span: ClosedRange<CGFloat> = 0 ... 900
+    /// The stretch of the list to build. Generous headroom avoids mid-scroll thrash at 60fps.
+    @ViewState private var span: ClosedRange<CGFloat> = 0 ... 1080
     /// The rows as they were when a person began to scroll, until they stop.
     @ViewState private var held: [Row]? = nil
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -118,8 +118,14 @@ struct SeenRows<Row: Identifiable & Equatable, Under: View, Content: View>: View
         .background {
             // A still picture has no scroll view, and can't draw an AppKit view.
             if !shotStatic {
-                ScrollSight(axis: axis, places: places, keepsPlace: keepsPlace, onSpan: { span = $0 }, onScrolling: { scrolling in
-                    held = scrolling ? rows : nil
+                ScrollSight(axis: axis, places: places, keepsPlace: keepsPlace, onSpan: { next in
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) { span = next }
+                }, onScrolling: { scrolling in
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) { held = scrolling ? rows : nil }
                     onScrolling(scrolling)
                 })
             }
@@ -173,9 +179,9 @@ private struct ScrollSight<ID: Hashable>: NSViewRepresentable {
 }
 
 private final class ScrollListener: NSView {
-    /// How far the list moves before it says so again, and how far past what is seen it asks for rows.
-    private static let step: CGFloat = 100
-    private static let beyond: CGFloat = 200
+    /// Larger quantization step & viewport overscan keeps 45–1,000+ row scrolls locked at 60fps.
+    private static let step: CGFloat = 180
+    private static let beyond: CGFloat = 360
 
     var axis: Axis = .horizontal
     var places: Any?

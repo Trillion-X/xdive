@@ -468,6 +468,8 @@ struct PopoverView: View {
     @ViewState private var liveBurstExpanded: Bool = false
     @ViewState private var showAddPeerLauncher: Bool
     @ViewState private var showRoomSwitcherCard: Bool = false
+    @ViewState private var controlsSubpanel: ControlsHoverSubpanel = .root
+    @ViewState private var roomsSubpanel: RoomsHoverSubpanel = .rooms
     @ViewState private var inviteCopied = false
     @ViewState private var showShareQRPopover = false
     @ViewState private var dropTargetActor: ActorSeen? = nil
@@ -817,8 +819,8 @@ struct PopoverView: View {
                 }
             }
         if let maxH = effectiveMaxHeight, !shotStatic {
-            // What stands above and below it, so it scrolls in exactly the room that is left.
-            let above = (showArrow ? Self.arrowHeight : 0) + 16 + 2 * (ScreenLookControlMetrics.height + 10)
+            // Single calm header row above, so the list scrolls cleanly with zero layout jump.
+            let above = (showArrow ? Self.arrowHeight : 0) + 16 + (ScreenLookControlMetrics.height + 10)
             let maxMiddle = max(100, (maxH - above - belowHeight - 16).rounded(.down))
             if state.showsAIs, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
                 GivesWay(most: maxMiddle) { measured }
@@ -855,8 +857,6 @@ struct PopoverView: View {
                 if state.moments.makerOpen {
                     ScreenOpener.open("screen:xdive/moment-maker") { MakerInMenu(maker: state.moments.maker, moments: state.moments, songs: state.moments.songs, width: width ?? activeWidth, most: effectiveMaxHeight) }
                 } else {
-                    if !isCutOff { roomToolbarRow }
-
                     adaptiveMiddleSection
                 }
             }
@@ -881,7 +881,7 @@ struct PopoverView: View {
         .frame(width: width, alignment: .top)
         .frame(height: customHeight, alignment: .top)
 
-        Group {
+        let decoratedCard = Group {
             if customHeight != nil {
                 cardBody
                     .frame(width: width, alignment: .top)
@@ -971,32 +971,58 @@ struct PopoverView: View {
         }
         .contentShape(bubbleShape)
         .background { Color.clear.modifier(ScreenMark(corner: Self.cornerRadius)).padding(.top, activeArrowHeight) }
-        .animation(.easeOut(duration: 0.18), value: stepsExpanded)
-        .animation(Theme.Motion.snappy, value: coordinatorChatExpanded)
-        .animation(Theme.Motion.snappy, value: focusedActorID)
-        .onChange(of: state.addPeerLauncherOpen) { _, open in
-            if open && !showAddPeerLauncher {
-                showAddPeerLauncher = true
-                Task { await state.refreshPeerCatalog() }
+
+        let withLifecycle = decoratedCard
+            .animation(.easeOut(duration: 0.18), value: stepsExpanded)
+            .animation(Theme.Motion.snappy, value: coordinatorChatExpanded)
+            .animation(Theme.Motion.snappy, value: focusedActorID)
+            .onChange(of: state.addPeerLauncherOpen) { _, open in
+                if open && !showAddPeerLauncher {
+                    showAddPeerLauncher = true
+                    Task { await state.refreshPeerCatalog() }
+                }
             }
-        }
-        .onAppear {
-            registerDismissMentionPicker? {
-                dismissMentionPicker()
+            .onAppear {
+                registerDismissMentionPicker? {
+                    dismissMentionPicker()
+                }
+                registerCloseInFront? { [hoverPopoverGroup] in Self.closeInFront(of: hoverPopoverGroup) }
+                onMentionPickerOpenChanged?(isMentionPickerVisible)
+                state.setRoomChatExpanded(coordinatorChatExpanded)
+                answerRequestedPeer(peerReply.message)
+                if let words = state.takeWhatWasLeft() { inlineChatDraft = words }
             }
-            registerCloseInFront? { [hoverPopoverGroup] in Self.closeInFront(of: hoverPopoverGroup) }
-            onMentionPickerOpenChanged?(isMentionPickerVisible)
-            state.setRoomChatExpanded(coordinatorChatExpanded)
-            answerRequestedPeer(peerReply.message)
-            if let words = state.takeWhatWasLeft() { inlineChatDraft = words }
-        }
-        .onChange(of: peerReply.message) { _, message in
-            answerRequestedPeer(message)
-        }
-        .onDisappear {
-            hoverPopoverGroup.dismissAll(recordWarmTimestamp: false)
-        }
-        .onChange(of: aiList.whoHears) {
+            .onChange(of: peerReply.message) { _, message in
+                answerRequestedPeer(message)
+            }
+            .onDisappear {
+                hoverPopoverGroup.dismissAll(recordWarmTimestamp: false)
+            }
+            .onChange(of: hoverPopoverGroup.activeID) { _, active in
+                if active != "controls" && controlsSubpanel != .root {
+                    controlsSubpanel = .root
+                }
+                if active != "rooms" && roomsSubpanel != .rooms {
+                    roomsSubpanel = .rooms
+                }
+            }
+            .background {
+                if !shotStatic {
+                    Button("") { openSettings() }
+                        .keyboardShortcut(",", modifiers: .command)
+                        .frame(width: 0, height: 0)
+                        .opacity(0.001)
+                        .accessibilityHidden(true)
+                }
+            }
+
+        return withLifecycle
+            .onChange(of: canSearchList, initial: true) { _, allowed in
+                if !allowed, aiList.search != nil {
+                    aiList.search = nil
+                }
+            }
+            .onChange(of: aiList.whoHears) {
             if nobodyGotIt != nil, state.peerDispatchError == nobodyGotIt { state.peerDispatchError = nil }
             nobodyGotIt = nil
         }
@@ -1058,7 +1084,8 @@ struct PopoverView: View {
     /// Reply does. A choice answers the question. Any other press opens that AI, as pressing it in the app's list does.
     private func noticeAction(_ record: NoticeRecord, _ action: NoticeAction, _ words: String?) {
         if record.kind == "transfer" {
-            hoverPopoverGroup.toggleClickPin(id: "drops")
+            controlsSubpanel = .drops
+            hoverPopoverGroup.toggleClickPin(id: "controls")
         } else if record.kind == "moment", let id = record.about {
             state.moments.open(id)
         } else if action.id == "reply" {
@@ -1259,7 +1286,7 @@ struct PopoverView: View {
         }
     }
 
-    // MARK: - Header (1 clean line: brand + quiet Party pill + utility icons; drag to tear off / redock)
+    // MARK: - Single-Row Apple-Grade Header (collapsed 17 controls -> 1 calm bar + zero-click xStage hover drawers)
 
     /// Plain human tooltip copy for the Show All / Hide All agent cursors header toggle.
     static func allCursorsTooltip(showAll: Bool) -> String {
@@ -1267,6 +1294,7 @@ struct PopoverView: View {
     }
 
     private func openSurfaceViewer(_ actors: [ActorSeen]) {
+        hoverPopoverGroup.dismissAll(recordWarmTimestamp: false)
         if let onOpenSurfaceViewer {
             onOpenSurfaceViewer(actors)
         } else {
@@ -1274,24 +1302,14 @@ struct PopoverView: View {
         }
     }
 
-    var header: some View {
-        let partyDesc = state.partyPresence.currentDescriptor
-        let partyTint: Color? = {
-            switch state.partyPresence.effectiveMode {
-            case "open": return P.landed
-            case "lock": return P.cutaway
-            default: return nil
-            }
-        }()
+    private var allOutputMuted: Bool {
         let voiceMuted = state.voiceMuted || state.voiceVolume <= 0.001
         let sfxMuted = !soundEngine.enabled || soundEngine.packID == SoundFeedbackEngine.silentPackID || soundEngine.volume <= 0.001
-        let allOutputMuted = voiceMuted && sfxMuted
-        let soundActive = hoverPopoverGroup.activeID == "sound"
-        let inviteActive = hoverPopoverGroup.activeID == "invite"
-        let handActive = hoverPopoverGroup.activeID == "hand"
-        let dropsActive = hoverPopoverGroup.activeID == "drops"
-        let noticesActive = hoverPopoverGroup.activeID == "notices"
-        let sfxMutedBinding = Binding<Bool>(
+        return voiceMuted && sfxMuted
+    }
+
+    private var sfxMutedBinding: Binding<Bool> {
+        Binding<Bool>(
             get: { !soundEngine.enabled || soundEngine.packID == SoundFeedbackEngine.silentPackID || soundEngine.volume <= 0.001 },
             set: { nextMuted in
                 soundEngine.enabled = !nextMuted
@@ -1300,108 +1318,206 @@ struct PopoverView: View {
                 }
             }
         )
+    }
 
-        return HStack(spacing: 5) {
-            Color.clear
-                .frame(minWidth: 16, maxWidth: .infinity, minHeight: 28, maxHeight: 28)
-                .overlay {
-                    if !shotStatic && onHeaderDragChanged != nil {
-                        ScreenLookPopoverDragHandle(
-                            isFloating: isFloating,
-                            onDragChanged: onHeaderDragChanged,
-                            onDragEnded: onHeaderDragEnded
-                        )
+    /// Subtle single-dot indicator on the far-right Controls button so muted sound, hidden cursors,
+    /// locked screen access, or unread drops stay glanceable without cluttering the header bar.
+    private var controlsStatusDotTint: Color? {
+        if state.unreadDropsCount > 0 { return P.canopy }
+        if allOutputMuted || !cursorVisibility.showsEverybody || state.partyPresence.effectiveMode == "lock" {
+            return P.cutaway
+        }
+        return nil
+    }
+
+    private var canSearchList: Bool {
+        !isCutOff && !state.moments.makerOpen && !showsConversation
+    }
+
+    var header: some View {
+        let inviteActive = hoverPopoverGroup.activeID == "invite"
+        let noticesActive = hoverPopoverGroup.activeID == "notices"
+        let controlsActive = hoverPopoverGroup.activeID == "controls"
+        let isSearching = canSearchList && aiList.search != nil
+
+        return HStack(spacing: ScreenLookControlMetrics.gap) {
+            if isSearching {
+                AISearch(list: aiList)
+                    .frame(maxWidth: .infinity)
+            } else {
+                if !isCutOff {
+                    roomHeaderTitle
+                        .layoutPriority(1)
+
+                    ScreenLookTactileButton(symbol: showAddPeerLauncher ? "xmark" : "plus", variant: .subtle, isOpen: showAddPeerLauncher) {
+                        toggleAddPeer()
+                    }
+                    .accessibilityLabel(showAddPeerLauncher ? "Close" : "Add an AI")
+                    .xdiveTooltip(showAddPeerLauncher ? "Close" : "Add an AI")
+
+                    if canSearchList {
+                        AISearch(list: aiList)
                     }
                 }
 
-            HStack(spacing: ScreenLookControlMetrics.gap) {
-                // Invite (unified hover + direct-click popover)
-                ScreenLookTactileButton(
-                    title: inviteCopied ? "Copied" : "Invite",
-                    symbol: inviteCopied ? "checkmark" : "paperplane",
-                    variant: .subtle,
-                    isOpen: inviteActive,
-                    tint: inviteCopied ? P.landed : nil
-                ) {
-                    ensureInviteLinkReady()
-                    hoverPopoverGroup.toggleClickPin(id: "invite")
-                }
-                .onHover { if $0 { ensureInviteLinkReady() } }
-                .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                    ScreenOpener.open("screen:xdive/invite-popover") {
-                        InviteHoverPopoverView(
-                            surfaceShare: state.surfaceShare,
-                            roomDisplayName: state.activeRoomDisplayName,
-                            controlSocketPort: state.controlSocketPort,
-                            onTryAgain: ensureInviteLinkReady,
-                            inviteCopied: $inviteCopied,
-                            showShareQRPopover: $showShareQRPopover,
-                            // Otherwise this closes, and the list with it, as soon as the pointer moves onto the list.
-                            onShareListOpenChanged: { hoverPopoverGroup.isInteracting = $0 }
-                        )
-                    }
-                }
-                .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
-
-                ScreenLookTactileButton(
-                    title: "Fun",
-                    symbol: "party.popper",
-                    variant: .subtle,
-                    isOpen: state.moments.makerOpen
-                ) { state.moments.turnMaker() }
-                    .iconTooltip("Games, songs, sounds and effects")
-                    .accessibilityLabel("Fun: games, songs, sounds and effects")
-
-                // Hand / Screen access (unified hover + direct-click popover)
-                ScreenLookTactileButton(symbol: partyDesc.symbol, variant: .subtle, isOpen: handActive, tint: partyTint) {
-                    hoverPopoverGroup.toggleClickPin(id: "hand")
-                }
-                .screenLookHoverPopover(id: "hand", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                    ScreenOpener.open("screen:xdive/screen-access-popover") {
-                        PartyPresenceHoverContent(controller: state.partyPresence) {
-                            hoverPopoverGroup.dismiss(id: "hand")
+                Color.clear
+                    .frame(minWidth: 6, maxWidth: .infinity, minHeight: ScreenLookControlMetrics.height, maxHeight: ScreenLookControlMetrics.height)
+                    .layoutPriority(-1)
+                    .overlay {
+                        if !shotStatic && onHeaderDragChanged != nil {
+                            ScreenLookPopoverDragHandle(
+                                isFloating: isFloating,
+                                onDragChanged: onHeaderDragChanged,
+                                onDragEnded: onHeaderDragEnded
+                            )
                         }
                     }
-                }
-                .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
 
-                // Notifications list (unified hover + direct-click popover), left of the tray
-                NoticeBellButton(center: NoticeFeed.shared.center, notices: state.overlay.model, isOpen: noticesActive) {
-                    hoverPopoverGroup.toggleClickPin(id: "notices")
-                }
-                .screenLookHoverPopover(id: "notices", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                    ScreenOpener.open("screen:xdive/notifications-popover") { noticesPopoverView }
-                }
+                HStack(spacing: ScreenLookControlMetrics.gap) {
+                    WallSign(state: state, group: hoverPopoverGroup, title: "Screens") { openSurfaceViewer([]) }
 
-                // Drops inbox (unified hover + direct-click popover)
-                ScreenLookTactileButton(symbol: "tray", variant: .subtle, isOpen: dropsActive, tint: state.unreadDropsCount > 0 ? P.canopy : nil) {
-                    if !shotStatic {
-                        Task { _ = await state.refreshDropsInbox() }
+                    if !isCutOff {
+                        ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle, isActive: isLiveOn) {
+                            if !state.pressedByAnAI() { state.setLive(!isLiveOn) }
+                        }
+                        .xdiveTooltip(Self.liveButtonTooltip(isLiveOn: isLiveOn), visibleTriggerLabel: "Live")
+
+                        if isLiveOn {
+                            ScreenLookTactileButton(
+                                symbol: state.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                                variant: .subtle,
+                                isActive: state.isMicMuted,
+                                tint: state.isMicMuted ? P.cutaway : nil
+                            ) {
+                                if !state.pressedByAnAI() { state.toggleMicMute() }
+                            }
+                            .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+                            .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+                        }
                     }
-                    hoverPopoverGroup.toggleClickPin(id: "drops")
-                }
-                .overlay(alignment: .topTrailing) { HeaderCountBadge(count: state.unreadDropsCount) }
-                .onHover { hovering in
-                    if hovering && !shotStatic {
-                        Task { _ = await state.refreshDropsInbox() }
+
+                    // Invite (zero-click hover + click popover; preserves Tour target "Invite anyone to this room")
+                    ScreenLookTactileButton(
+                        symbol: inviteCopied ? "checkmark" : "paperplane",
+                        variant: .subtle,
+                        isOpen: inviteActive,
+                        tint: inviteCopied ? P.landed : nil
+                    ) {
+                        ensureInviteLinkReady()
+                        hoverPopoverGroup.toggleClickPin(id: "invite")
                     }
+                    .onHover { if $0 { ensureInviteLinkReady() } }
+                    .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                        ScreenOpener.open("screen:xdive/invite-popover") {
+                            InviteHoverPopoverView(
+                                surfaceShare: state.surfaceShare,
+                                roomDisplayName: state.activeRoomDisplayName,
+                                controlSocketPort: state.controlSocketPort,
+                                onTryAgain: ensureInviteLinkReady,
+                                inviteCopied: $inviteCopied,
+                                showShareQRPopover: $showShareQRPopover,
+                                onShareListOpenChanged: { hoverPopoverGroup.isInteracting = $0 }
+                            )
+                        }
+                    }
+                    .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
+
+                    // Notifications bell (zero-click hover + click popover)
+                    NoticeBellButton(center: NoticeFeed.shared.center, notices: state.overlay.model, isOpen: noticesActive) {
+                        hoverPopoverGroup.toggleClickPin(id: "notices")
+                    }
+                    .screenLookHoverPopover(id: "notices", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                        ScreenOpener.open("screen:xdive/notifications-popover") { noticesPopoverView }
+                    }
+
+                    // Far-right zero-click Controls & Settings drawer (matches xStage's far-right hover pattern)
+                    ScreenLookTactileButton(
+                        symbol: "slider.horizontal.3",
+                        variant: .subtle,
+                        isOpen: controlsActive
+                    ) {
+                        controlsSubpanel = .root
+                        hoverPopoverGroup.toggleClickPin(id: "controls")
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if let dotTint = controlsStatusDotTint {
+                            Circle()
+                                .fill(dotTint)
+                                .frame(width: 6, height: 6)
+                                .offset(x: -2, y: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .onHover { hovering in
+                        if hovering && !shotStatic {
+                            Task { _ = await state.refreshDropsInbox() }
+                        }
+                    }
+                    .screenLookHoverPopover(
+                        id: "controls",
+                        group: hoverPopoverGroup,
+                        arrowEdge: .top,
+                        enabled: !shotStatic,
+                        handlesTap: false,
+                        contentStamp: controlsSubpanel
+                    ) {
+                        controlsHoverPopoverView
+                    }
+                    .accessibilityLabel("Controls and settings")
                 }
-                .screenLookHoverPopover(id: "drops", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    /// Far-right zero-click Controls & Settings drawer matching xStage's craft with inline drill-in
+    /// subviews for Screen access, Drops, and Voices & sounds (zero nested floating popovers).
+    var controlsHoverPopoverView: some View {
+        let partyDesc = state.partyPresence.currentDescriptor
+        return ControlsHoverPopoverView(
+            subpanel: $controlsSubpanel,
+            partyDescriptor: partyDesc,
+            unreadDropsCount: state.unreadDropsCount,
+            allOutputMuted: allOutputMuted,
+            showsAllCursors: cursorVisibility.showsEverybody,
+            funMakerOpen: state.moments.makerOpen,
+            isFloating: isFloating,
+            canToggleDock: onToggleDock != nil,
+            onToggleCursors: { cursorVisibility.toggleEverybody() },
+            onToggleFun: {
+                hoverPopoverGroup.dismiss(id: "controls")
+                state.moments.turnMaker()
+            },
+            onToggleDock: {
+                hoverPopoverGroup.dismiss(id: "controls")
+                onToggleDock?()
+            },
+            onOpenSettings: {
+                hoverPopoverGroup.dismiss(id: "controls")
+                openSettings()
+            },
+            onRefreshDrops: {
+                guard !shotStatic else { return }
+                Task { _ = await state.refreshDropsInbox() }
+            },
+            accessView: {
+                AnyView(
+                    ScreenOpener.open("screen:xdive/screen-access-popover") {
+                        PartyPresenceHoverContent(controller: state.partyPresence) {
+                            controlsSubpanel = .root
+                            hoverPopoverGroup.dismiss(id: "controls")
+                        }
+                    }
+                )
+            },
+            dropsView: {
+                AnyView(
                     ScreenOpener.open("screen:xdive/drops-inbox-popover") { dropsInboxPopoverView }
-                }
-                .accessibilityLabel(state.unreadDropsCount > 0 ? "Drops inbox, \(state.unreadDropsCount) unread" : "Drops inbox")
-
-                // Sound mixer + per-peer mute toggles (unified hover + direct-click popover)
-                ScreenLookTactileButton(
-                    symbol: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                    variant: .subtle,
-                    isActive: allOutputMuted,
-                    isOpen: soundActive,
-                    tint: allOutputMuted ? P.cutaway : nil
-                ) {
-                    hoverPopoverGroup.toggleClickPin(id: "sound")
-                }
-                .screenLookHoverPopover(id: "sound", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                )
+            },
+            audioView: {
+                AnyView(
                     ScreenOpener.open("screen:xdive/sound-mixer-popover") {
                         ScreenLookAudioMixerPanel(
                             voiceMuted: $state.voiceMuted,
@@ -1422,48 +1538,92 @@ struct PopoverView: View {
                             }
                         )
                     }
-                }
-                .accessibilityLabel("Voices and sounds of your AIs")
-
-                // Mic Mute appears ONLY while Live is on
-                if isLiveOn {
-                    ScreenLookTactileButton(
-                        symbol: state.isMicMuted ? "mic.slash.fill" : "mic.fill",
-                        variant: .subtle,
-                        isActive: state.isMicMuted,
-                        tint: state.isMicMuted ? P.cutaway : nil
-                    ) {
-                        if !state.pressedByAnAI() { state.toggleMicMute() }
-                    }
-                    .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
-                    .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
-                }
-
-                ScreenLookTactileButton(
-                    symbol: cursorVisibility.showsEverybody ? "eye" : "eye.slash",
-                    variant: .subtle,
-                    isActive: !cursorVisibility.showsEverybody,
-                    tint: cursorVisibility.showsEverybody ? nil : P.cutaway
-                ) {
-                    cursorVisibility.toggleEverybody()
-                }
-                .iconTooltip(Self.allCursorsTooltip(showAll: cursorVisibility.showsEverybody))
-
-                WallSign(state: state, group: hoverPopoverGroup) { openSurfaceViewer([]) }
-
-                if let onToggleDock {
-                    ScreenLookTactileButton(symbol: isFloating ? "pin.slash" : "pin", variant: .subtle, isActive: isFloating) {
-                        onToggleDock()
-                    }
-                    .iconTooltip(isFloating ? "Unpin & dock back to menu bar" : "Pin as floating panel")
-                }
-
-                ScreenLookTactileButton(symbol: "gearshape", variant: .subtle, action: openSettings)
-                    .iconTooltip("Settings", shortcut: "⌘,")
+                )
             }
-            .fixedSize(horizontal: true, vertical: false)
+        )
+    }
+
+    /// Zero-click hover popover for `[Main · N ⌄]` combining room switching and peer kind filtering.
+    var roomsHoverPopoverView: some View {
+        let roomsList = state.rooms.isEmpty
+            ? [RoomSummary(id: "main", name: "Main", peerCount: ActiveActors.awake(state.liveAgents).count, shared: state.surfaceShare.isLive)]
+            : state.rooms
+        let choices = RoomKindFilter.Choices(state.liveAgents)
+        let filterValueLabel: String = {
+            guard let selectedKindFilter, !selectedKindFilter.isEmpty else { return "Everybody" }
+            return RoomKindFilter.displayLabel(for: selectedKindFilter, catalog: state.peerCatalog)
+        }()
+
+        return Group {
+            if roomsSubpanel == .filter && !choices.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ScreenLookMenuRow(label: "Rooms", symbol: "chevron.left") {
+                        withAnimation(Theme.Motion.snappy) { roomsSubpanel = .rooms }
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.top, 2)
+                    ScreenOpener.open("screen:xdive/filter-popover") { kindFilterList }
+                }
+            } else {
+                MenuCard("Rooms") {
+                    MenuCardLines(high: 220) {
+                        ScreenLookMenuRow(
+                            label: "All rooms",
+                            symbol: "square.grid.2x2",
+                            isSelected: state.showsAllRooms
+                        ) {
+                            clearTargets()
+                            withAnimation(Theme.Motion.snappy) { state.showsAllRooms = true }
+                            hoverPopoverGroup.dismiss(id: "rooms")
+                        }
+
+                        ForEach(roomsList) { room in
+                            let isCurrent = !state.showsAllRooms && room.id == state.activeRoomID
+                            HStack(spacing: 4) {
+                                ScreenLookMenuRow(
+                                    label: room.name,
+                                    dotColor: isCurrent ? P.landed : P.ink3.opacity(0.35),
+                                    trailingText: "\(room.peerCount)"
+                                ) {
+                                    clearTargets()
+                                    withAnimation(Theme.Motion.snappy) { state.goToRoom(room.id) }
+                                    hoverPopoverGroup.dismiss(id: "rooms")
+                                }
+                                ScreenLookTactileButton(symbol: "pencil", variant: .subtle) {
+                                    hoverPopoverGroup.dismiss(id: "rooms")
+                                    state.promptRenameRoom(room: room)
+                                }
+                                .iconTooltip("Rename \(room.name)")
+                            }
+                            .background(
+                                RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
+                                    .fill(isCurrent ? P.glassHover : Color.clear)
+                            )
+                        }
+                    }
+
+                    if !choices.isEmpty {
+                        MenuCardLines(isApart: true) {
+                            ScreenLookMenuRow(
+                                label: "Filter",
+                                symbol: "line.3.horizontal.decrease",
+                                trailingText: filterValueLabel,
+                                trailingSymbol: "chevron.right",
+                                isSelected: selectedKindFilter != nil
+                            ) {
+                                withAnimation(Theme.Motion.snappy) { roomsSubpanel = .filter }
+                            }
+                        }
+                    }
+                } end: {
+                    ScreenLookTactileButton(title: "New", symbol: "plus", variant: .subtle) {
+                        hoverPopoverGroup.dismiss(id: "rooms")
+                        state.promptCreateRoom()
+                    }
+                    .accessibilityLabel("New room")
+                }
+            }
         }
-        .contentShape(Rectangle())
     }
 
     // MARK: - Equal-Peer Multiplayer Room (State A: 0 peers | State B: 1+ equal peers)
@@ -1536,18 +1696,38 @@ struct PopoverView: View {
         // As many as one sees: helpers stand with the AI that started them.
         let visibleCount = aiList.howManyHere(state.liveAgents)
         let room = state.showsAllRooms ? "All rooms" : state.activeRoomDisplayName
-        let titleText = visibleCount == 0 ? room : "\(room) · \(visibleCount) here"
-        ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
-            withAnimation(Theme.Motion.snappy) {
-                showRoomSwitcherCard.toggle()
-            }
-            if showRoomSwitcherCard {
-                Task { @MainActor in
-                    await state.refreshRooms()
-                }
+        let titleText = visibleCount == 0 ? room : "\(room) · \(visibleCount)"
+        let roomsOpen = hoverPopoverGroup.activeID == "rooms"
+        ScreenLookTactileButton(
+            title: titleText,
+            variant: .subtle,
+            isActive: selectedKindFilter != nil,
+            isOpen: roomsOpen,
+            opensMenu: true,
+            truncates: true
+        ) {
+            roomsSubpanel = .rooms
+            hoverPopoverGroup.toggleClickPin(id: "rooms")
+            if !shotStatic {
+                Task { @MainActor in await state.refreshRooms() }
             }
         }
-        .accessibilityLabel("Switch or create room")
+        .onHover { hovering in
+            if hovering && !shotStatic {
+                Task { @MainActor in await state.refreshRooms() }
+            }
+        }
+        .screenLookHoverPopover(
+            id: "rooms",
+            group: hoverPopoverGroup,
+            arrowEdge: .top,
+            enabled: !shotStatic,
+            handlesTap: false,
+            contentStamp: roomsSubpanel
+        ) {
+            roomsHoverPopoverView
+        }
+        .accessibilityLabel("Switch room or filter peers")
     }
 
     @ViewBuilder
@@ -1742,31 +1922,6 @@ struct PopoverView: View {
         .transition(.opacity)
     }
 
-    /// Open-DATA Row-2 filter trigger + hover-popover listing `"All"` plus every declared `harness_kind`.
-    @ViewBuilder
-    private var kindFilterTrigger: some View {
-        let active = hoverPopoverGroup.activeID == "filter"
-        let labelText: String = {
-            guard let selectedKindFilter, !selectedKindFilter.isEmpty else { return "Filter" }
-            return RoomKindFilter.displayLabel(for: selectedKindFilter, catalog: state.peerCatalog)
-        }()
-
-        ScreenLookTactileButton(
-            title: labelText,
-            variant: .subtle,
-            isActive: selectedKindFilter != nil,
-            isOpen: active,
-            opensMenu: true,
-            truncates: true
-        ) {
-            hoverPopoverGroup.toggleClickPin(id: "filter")
-        }
-        .screenLookHoverPopover(id: "filter", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-            ScreenOpener.open("screen:xdive/filter-popover") { kindFilterList }
-        }
-        .accessibilityLabel("Filter peers by kind: \(labelText)")
-    }
-
     var kindFilterList: some View {
         let choices = RoomKindFilter.Choices(state.liveAgents)
         return MenuCard {
@@ -1784,7 +1939,8 @@ struct PopoverView: View {
     private func kindFilterRow(_ label: String, kind: String?, mark: AnyView? = nil) -> some View {
         ScreenLookMenuRow(label: label, mark: mark, isSelected: selectedKindFilter?.lowercased() == kind?.lowercased()) {
             withAnimation(Theme.Motion.snappy) { selectedKindFilter = kind }
-            hoverPopoverGroup.dismiss(id: "filter")
+            roomsSubpanel = .rooms
+            hoverPopoverGroup.dismiss(id: "rooms")
         }
     }
 
@@ -1800,58 +1956,6 @@ struct PopoverView: View {
             }
         }
         .frame(width: 60, alignment: .leading)
-    }
-
-    /// Pinned Row 2 toolbar: `[Room · N here ⌄] [+] [Filter ⌄]` — Spacer — `[Live] [💬 N] [All]`
-    @ViewBuilder
-    private var roomToolbarRow: some View {
-        let visible = state.liveAgents, choices = RoomKindFilter.Choices(visible)
-        HStack(spacing: ScreenLookControlMetrics.gap) {
-            roomHeaderTitle
-
-            ScreenLookTactileButton(symbol: showAddPeerLauncher ? "xmark" : "plus", variant: .subtle, isOpen: showAddPeerLauncher) {
-                toggleAddPeer()
-            }
-            .accessibilityLabel(showAddPeerLauncher ? "Close" : "Add an AI")
-            .xdiveTooltip(showAddPeerLauncher ? "Close" : "Add an AI")
-
-            if !choices.isEmpty { kindFilterTrigger }
-
-            AISearch(list: aiList)
-
-            // The right-hand controls keep their full words; a long room or filter name truncates first.
-            Group {
-                ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle, isActive: isLiveOn) {
-                    if !state.pressedByAnAI() { state.setLive(!isLiveOn) }
-                }
-                .xdiveTooltip(Self.liveButtonTooltip(isLiveOn: isLiveOn), visibleTriggerLabel: "Live")
-
-                if !visibleRoomMessages.isEmpty {
-                    ScreenLookTactileButton(
-                        title: "\(visibleRoomMessages.count)",
-                        symbol: "bubble.left.and.bubble.right",
-                        variant: .subtle,
-                        isOpen: coordinatorChatExpanded
-                    ) {
-                        withAnimation(Theme.Motion.snappy) {
-                            coordinatorChatExpanded.toggle()
-                        }
-                    }
-                    .accessibilityLabel(coordinatorChatExpanded ? "Hide room messages" : "Show room messages")
-                    .xdiveTooltip("Room messages")
-                }
-
-                if !visible.isEmpty {
-                    ScreenLookTactileButton(title: "All", variant: .subtle, isActive: showsAllAsChosen) { clearTargets() }
-                        .accessibilityLabel(state.isHeard && state.voiceCaptureMode == .liveDuplex ? "Everybody hears you" : "Write to everybody")
-                }
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .onChange(of: choices, initial: true) { _, available in
-            if let selectedKindFilter, !available.contains(selectedKindFilter) { self.selectedKindFilter = nil }
-            if available.isEmpty { hoverPopoverGroup.dismiss(id: "filter") }
-        }
     }
 
     private func toggleAddPeer() {
@@ -1999,6 +2103,10 @@ struct PopoverView: View {
             if state.voiceCaptureMode == .liveDuplex, let problem = hearingProblem {
                 NoticeLine(problem, symbol: "ear", press: canAddListener ? "Add one" : nil, act: toggleAddPeer)
             }
+        }
+        .onChange(of: RoomKindFilter.Choices(state.liveAgents), initial: true) { _, available in
+            if let selectedKindFilter, !available.contains(selectedKindFilter) { self.selectedKindFilter = nil }
+            if available.isEmpty && roomsSubpanel == .filter { roomsSubpanel = .rooms }
         }
         .onChange(of: place, initial: true) { _, now in aiList.go(to: now) }
         // Without anybody there is no list that would say so, and all of this is built anew.
@@ -2527,12 +2635,34 @@ struct PopoverView: View {
                         .accessibilityLabel("Finish dictating and send")
                         .xdiveTooltip("Send")
                     } else {
-                        // Idle composer: [ @ ] Mention, space, [ 🎙 ] Dictate + [ ↑ ] Send. While you talk, the wave is in the middle.
+                        // Idle composer: [ @ ] Mention, optional bare [ 💬 ] with count badge, optional [ All ] when subset chosen, space, [ 🎙 ] Dictate + [ ↑ ] Send.
                         ScreenLookTactileButton(symbol: "at", variant: .subtle, isActive: isMentionPickerVisible) {
                             toggleMentionPickerButton()
                         }
                         .accessibilityLabel("Mention a peer")
                         .xdiveTooltip("Mention", shortcut: "@")
+
+                        if !visibleRoomMessages.isEmpty {
+                            ScreenLookTactileButton(
+                                symbol: "bubble.left.and.bubble.right",
+                                variant: .subtle,
+                                isOpen: coordinatorChatExpanded
+                            ) {
+                                withAnimation(Theme.Motion.snappy) {
+                                    coordinatorChatExpanded.toggle()
+                                }
+                            }
+                            .overlay(alignment: .topTrailing) { HeaderCountBadge(count: visibleRoomMessages.count) }
+                            .accessibilityLabel(coordinatorChatExpanded ? "Hide room messages" : "Show \(visibleRoomMessages.count) room messages")
+                            .xdiveTooltip("Room messages")
+                        }
+
+                        if !targetedActorIDs.isEmpty {
+                            ScreenLookTactileButton(title: "All", variant: .subtle, isActive: showsAllAsChosen) {
+                                clearTargets()
+                            }
+                            .accessibilityLabel(state.isHeard && state.voiceCaptureMode == .liveDuplex ? "Everybody hears you" : "Write to everybody")
+                        }
 
                         if mode == .turnTalk {
                             PopoverLiveWaveView(
@@ -2908,6 +3038,132 @@ struct PopoverView: View {
     }
 
     func elapsed(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+}
+
+enum ControlsHoverSubpanel: Hashable {
+    case root
+    case access
+    case drops
+    case audio
+}
+
+enum RoomsHoverSubpanel: Hashable {
+    case rooms
+    case filter
+}
+
+/// Far-right zero-click Controls & Settings hover drawer matching xStage's craft.
+/// Organizes secondary room controls behind one clean header icon with inline drill-in
+/// subviews (zero nested floating popovers, full keyboard & VoiceOver accessibility).
+struct ControlsHoverPopoverView: View {
+    @Binding var subpanel: ControlsHoverSubpanel
+    let partyDescriptor: PartyModeDescriptor
+    let unreadDropsCount: Int
+    let allOutputMuted: Bool
+    let showsAllCursors: Bool
+    let funMakerOpen: Bool
+    let isFloating: Bool
+    let canToggleDock: Bool
+    let onToggleCursors: () -> Void
+    let onToggleFun: () -> Void
+    let onToggleDock: () -> Void
+    let onOpenSettings: () -> Void
+    let onRefreshDrops: () -> Void
+    let accessView: () -> AnyView
+    let dropsView: () -> AnyView
+    let audioView: () -> AnyView
+
+    var body: some View {
+        switch subpanel {
+        case .root:
+            MenuCard("Controls") {
+                MenuCardLines {
+                    ScreenLookMenuRow(
+                        label: "Screen access",
+                        symbol: partyDescriptor.symbol,
+                        trailingText: partyDescriptor.plainLabel,
+                        trailingSymbol: "chevron.right"
+                    ) {
+                        withAnimation(Theme.Motion.snappy) { subpanel = .access }
+                    }
+                    ScreenLookMenuRow(
+                        label: "Drops",
+                        symbol: "tray",
+                        trailingText: unreadDropsCount > 0 ? "\(unreadDropsCount)" : nil,
+                        trailingSymbol: "chevron.right"
+                    ) {
+                        onRefreshDrops()
+                        withAnimation(Theme.Motion.snappy) { subpanel = .drops }
+                    }
+                    ScreenLookMenuRow(
+                        label: "Voices and sounds",
+                        symbol: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                        trailingText: allOutputMuted ? "Muted" : nil,
+                        trailingSymbol: "chevron.right"
+                    ) {
+                        withAnimation(Theme.Motion.snappy) { subpanel = .audio }
+                    }
+                }
+
+                MenuCardLines(isApart: true) {
+                    ScreenLookMenuRow(
+                        label: "Agent cursors",
+                        symbol: showsAllCursors ? "eye" : "eye.slash",
+                        trailingText: showsAllCursors ? "On" : "Off",
+                        isSelected: !showsAllCursors,
+                        action: onToggleCursors
+                    )
+                    ScreenLookMenuRow(
+                        label: "Fun",
+                        symbol: "party.popper",
+                        trailingText: funMakerOpen ? "Open" : nil,
+                        isSelected: funMakerOpen,
+                        action: onToggleFun
+                    )
+                    if canToggleDock {
+                        ScreenLookMenuRow(
+                            label: isFloating ? "Dock to menu bar" : "Pin floating panel",
+                            symbol: isFloating ? "pin.slash" : "pin",
+                            isSelected: isFloating,
+                            action: onToggleDock
+                        )
+                    }
+                }
+
+                MenuCardLines(isApart: true) {
+                    ScreenLookMenuRow(
+                        label: "Settings…",
+                        symbol: "gearshape",
+                        trailingText: "⌘,",
+                        action: onOpenSettings
+                    )
+                }
+            }
+        case .access:
+            VStack(alignment: .leading, spacing: 0) {
+                backRow
+                accessView()
+            }
+        case .drops:
+            VStack(alignment: .leading, spacing: 0) {
+                backRow
+                dropsView()
+            }
+        case .audio:
+            VStack(alignment: .leading, spacing: 0) {
+                backRow
+                audioView()
+            }
+        }
+    }
+
+    private var backRow: some View {
+        ScreenLookMenuRow(label: "Controls", symbol: "chevron.left") {
+            withAnimation(Theme.Motion.snappy) { subpanel = .root }
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 2)
+    }
 }
 
 /// Isolated leaf view owning the live voice waveform inside the menu bar popover.

@@ -139,13 +139,13 @@ struct AIListActions: View {
     }
 }
 
-/// The magnifier, and the field it turns into. ⌘F opens it, Escape closes it, Return takes the first one found.
+/// The magnifier, and the full-width field it turns into. ⌘F opens it, Escape closes it, Return takes the first one found.
 struct AISearch: View {
     @ObservedObject var list: AIList
     @FocusState private var isTyping: Bool
     @Environment(\.popoverShotStatic) private var shotStatic
 
-    private static let says = "Find an AI"
+    private static let says = "Find an AI, room, or task"
 
     var body: some View {
         if let search = list.search {
@@ -154,20 +154,46 @@ struct AISearch: View {
                 // The field says goodbye with an empty word, which must not open the search again.
                 text: Binding(get: { search }, set: { if list.search != nil { list.search = $0 } }),
                 isStatic: shotStatic, height: ScreenLookControlMetrics.height, isTyping: $isTyping,
-                onSubmit: { list.takeFirst() }, onClose: { look(for: nil) }
+                onSubmit: { list.takeFirst() },
+                onClose: {
+                    if !search.isEmpty {
+                        list.search = ""
+                        focusField()
+                    } else {
+                        look(for: nil)
+                    }
+                }
             )
-            .onAppear { isTyping = true }
+            .frame(maxWidth: .infinity)
+            .onAppear { focusField() }
+            .onKeyPress(.escape) {
+                look(for: nil)
+                return .handled
+            }
             .transition(.opacity)
         } else {
-            ScreenLookTactileButton(symbol: "magnifyingglass", variant: .subtle, accessibilityLabelText: Self.says) { look(for: "") }
-                .keyboardShortcut("f")
-                .xdiveTooltip(Self.says, shortcut: "⌘F")
-            Spacer(minLength: 0)
+            ScreenLookTactileButton(symbol: "magnifyingglass", variant: .subtle, accessibilityLabelText: "Find an AI") {
+                look(for: "")
+            }
+            .keyboardShortcut("f")
+            .xdiveTooltip("Find an AI", shortcut: "⌘F")
+        }
+    }
+
+    private func focusField() {
+        guard !shotStatic else { return }
+        if let panel = NSApp.windows.first(where: { $0 is PopoverPanel && $0.isVisible }) {
+            NSApp.activate(ignoringOtherApps: false)
+            panel.makeKey()
+        }
+        DispatchQueue.main.async {
+            isTyping = true
         }
     }
 
     private func look(for words: String?) {
         withAnimation(Theme.Motion.reduce ? nil : Theme.Motion.snappy) { list.search = words }
+        if words != nil { focusField() }
     }
 }
 

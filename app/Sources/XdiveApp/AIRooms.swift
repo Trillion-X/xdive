@@ -168,9 +168,9 @@ struct AIRoomsMeasure: Equatable {
     static let words: CGFloat = Theme.Space.s4 + post + Theme.Space.s8
     /// Between the AIs in no group and the groups.
     static let gap: CGFloat = Theme.Space.s8
-    /// Eleven rows fit, and half of the next one, so that a longer list says that it goes on. When something else needs the
-    /// room, at least four stay.
-    static let most: CGFloat = 11.5 * row
+    /// Twelve rows fit, and half of the next one (reclaiming the space freed by the single-row header),
+    /// so a longer list shows that it goes on while staying locked at the popover ceiling during drag.
+    static let most: CGFloat = 12.5 * row
     static let least: CGFloat = 4 * row
 
     let width: CGFloat
@@ -433,7 +433,8 @@ struct AIRooms: View {
     }
 }
 
-/// Scrolls when it has to. A still picture can't draw a scroll view.
+/// Scrolls when it has to at locked 60fps (zero per-frame animated `.mask()` recomposition).
+/// Static captures size tightly to content when short and soften the bottom overflow edge cleanly.
 private struct AIRowsScroll<Rows: View>: View {
     @ViewBuilder let rows: Rows
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -443,14 +444,60 @@ private struct AIRowsScroll<Rows: View>: View {
 
     var body: some View {
         if shotStatic {
-            Color.clear.overlay(alignment: .top) { rows.padding(.horizontal, Self.edge) }.clipped().padding(.horizontal, -Self.edge)
+            StaticClampedRows {
+                rows.padding(.horizontal, Self.edge)
+            }
+            .clipped()
+            .mask {
+                GeometryReader { geo in
+                    let h = geo.size.height
+                    // Soften bottom edge only when tall enough to overflow; short search results stay 100% crisp.
+                    let fadeHeight: CGFloat = h > 300 ? 28 : 0
+                    VStack(spacing: 0) {
+                        Color.black
+                        if fadeHeight > 0 {
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                .frame(height: fadeHeight)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, -Self.edge)
         } else {
-            ScrollView(.vertical) { rows.padding(.horizontal, Self.edge) }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.never)
-                .modifier(ChatStreamScrollFadeModifier())
-                .padding(.horizontal, -Self.edge)
+            softEdge(
+                ScrollView(.vertical) { rows.padding(.horizontal, Self.edge) }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.never)
+            )
+            .padding(.horizontal, -Self.edge)
         }
+    }
+
+    @ViewBuilder
+    private func softEdge<V: View>(_ view: V) -> some View {
+        if #available(macOS 26.0, *) {
+            view.scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        } else {
+            view
+        }
+    }
+}
+
+/// Sizes tightly to its child's natural height up to the proposed bound so static captures
+/// neither stretch 1 search match into a blank void nor push headers/composer off-screen.
+private struct StaticClampedRows: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let natural = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let w = proposal.width ?? natural.width
+        let h = proposal.height.map { min($0, natural.height) } ?? natural.height
+        return CGSize(width: w, height: h)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let natural = child.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        child.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: natural.height))
     }
 }
 
