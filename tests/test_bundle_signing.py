@@ -4,10 +4,13 @@
 own keychain by app/scripts/local-identity.sh. The DMG for other Macs never
 uses it. `security` is a stub here; nothing touches a real keychain."""
 
+import hashlib
+import json
 import plistlib
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -118,6 +121,27 @@ def test_the_build_output_says_what_it_did_and_how_to_undo_it():
     assert "signing: ad hoc. Each rebuild drops macOS permissions" in text
 
 
+def prepare_voice_runtime(root, library):
+    """Use the demo library for both downloads so the build works offline."""
+    scripts = root / "scripts"
+    scripts.mkdir()
+    shutil.copy(ROOT / "scripts/stage_voice_runtime.py", scripts)
+    licences = root / "app/licences"
+    licences.mkdir()
+    shutil.copy(ROOT / "app/licences/LiteRT.txt", licences)
+    cache = root / "Library/Caches/xdive-voice-runtime"
+    cache.mkdir(parents=True)
+    lock = "voice-runtime.lock.json"
+    rows = json.loads((ROOT / "scripts" / lock).read_text())
+    for row in rows:
+        archive = cache / Path(row["url"]).name
+        with zipfile.ZipFile(archive, "w") as package:
+            package.write(library, row["member"])
+        row["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        row["library_sha256"] = hashlib.sha256(library.read_bytes()).hexdigest()
+    (scripts / lock).write_text(json.dumps(rows))
+
+
 @pytest.mark.skipif(sys.platform != "darwin" or shutil.which("swiftc") is None, reason="needs Swift on a Mac")
 def test_a_package_framework_ships_signed_with_its_licence_and_the_app_starts(tmp_path):
     """WebRTC comes as a framework. macOS refuses to start the app when the framework is missing, when the
@@ -148,6 +172,7 @@ def test_a_package_framework_ships_signed_with_its_licence_and_the_app_starts(tm
     run("swiftc", "-emit-library", "-emit-module", "-module-name", "Demo", tmp_path / "lib.swift",
         "-emit-module-path", tmp_path / "Demo.swiftmodule", "-o", version / "Demo",
         "-Xlinker", "-install_name", "-Xlinker", name)  # fmt: skip
+    prepare_voice_runtime(tmp_path, version / "Demo")
     (out / "Demo.framework" / "Versions" / "Current").symlink_to("A")
     for link in ("Demo", "Headers", "Resources"):
         (out / "Demo.framework" / link).symlink_to(f"Versions/Current/{link}")
@@ -175,6 +200,7 @@ esac
     run("sh", "scripts/bundle.sh")
 
     built = app / "build" / "xdive.app" / "Contents"
+    assert (built / "Resources/licences/LiteRT.txt").read_bytes() == (ROOT / "app/licences/LiteRT.txt").read_bytes()
     shutil.rmtree(out)
     assert run(built / "MacOS" / "xdive").strip() == "framework loaded"
     assert (built / "Resources" / "licences" / "Demo" / "LICENSE.md").read_text(encoding="utf-8") == "BSD"
