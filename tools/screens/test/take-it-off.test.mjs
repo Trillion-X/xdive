@@ -107,7 +107,8 @@ describe('Take it off',{skip:!chromium},() => {
       await point(630,225);
       assert.equal(await lifted.count(),0);
       await x.click();
-      await back.click();
+      // A released cover never offers JS-only restore without reacquiring the native mask.
+      assert.equal(await back.count(),0);
       await page.evaluate(() => b.pushOperation({id:'lock',made_by:'host',body:{coordinate_sets:[],
         effects:{lock_by_ref:{'parallel:set:0':{locked:true,owner:'host'}}}}}));
       await move(300,400);
@@ -622,5 +623,69 @@ describe('Where the drawing was',{skip:!chromium},() => {
     assert.equal(await x.count(),0);
     await move(220,200);
     await x.waitFor();
+  });
+});
+
+describe('Cover lifecycle and sheet marks',{skip:!chromium},() => {
+  it('releases covers via ink:taken on Delete, Take everything off and AI erase without JS undo',async t => {
+    const {page,frame,marks} = await open(t,'light',true,true);
+    await frame(line('cov1',0,0,{save:false,lines:[],areas:[[200,200,90,40]],cover:true}),
+      line('cov2',0,0,{save:false,lines:[],areas:[[400,200,90,40]],cover:true}),
+      line('keep',200,320));
+    assert.equal(await marks.count(),3);
+    // AI erase releases cov1 to Swift and undo does not restore it.
+    assert.equal(await page.evaluate(() => b.editInk('one',{action:'erase',refs:['cov1:set:0']})),true);
+    assert.equal(await marks.count(),2);
+    // Toolbar "Take everything off" releases cov2 too; undo restores only the non-cover line.
+    await page.locator('[data-testid="mark-clear"]').click();
+    assert.equal(await marks.count(),0);
+    await page.keyboard.press('Meta+z');
+    assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(g => g.dataset.markRef)),['keep:set:0']);
+    const taken = await page.evaluate(() => told.filter(m => m.type==='ink:taken').flatMap(m => m.payload.ids));
+    assert.ok(taken.includes('cov1') && taken.includes('cov2'));
+  });
+
+  it('refuses moving or grouping a cover',async t => {
+    const {page,frame} = await open(t,'light',true);
+    await frame(line('cov',0,0,{save:false,lines:[],areas:[[200,200,90,40]],cover:true}),
+      line('other',400,200));
+    assert.equal(await page.evaluate(() => b.editInk('one',{action:'move',refs:['cov:set:0'],dx:50,dy:30})),false);
+    assert.equal(await page.evaluate(() => b.editInk('one',{action:'group',refs:['cov:set:0','other:set:0']})),false);
+  });
+
+  it('keeps a cover alive when an earlier stroke in the same batch is taken off',async t => {
+    const {page,frame,point,x,marks} = await open(t,'light');
+    await frame(line('stroke',200,200,{batch:'mix',save:false,part:0.5}));
+    await point(230,200);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await x.click();
+    await frame(line('later',400,200,{batch:'mix',save:false,part:0.5}),
+      line('cov',0,0,{batch:'mix',save:false,lines:[],areas:[[500,200,90,40]],cover:true}));
+    assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(g => g.dataset.markRef)),['cov:set:0']);
+  });
+
+  it('excludes covers from saved sessions and never replays covers',async t => {
+    const {page,frame,marks} = await open(t,'light',true);
+    await frame(line('cov',0,0,{save:false,lines:[],areas:[[200,200,90,40]],cover:true}),
+      line('keep',200,320));
+    const saved = await page.evaluate(() => b.saveSession('Check'));
+    assert.equal(saved.operations.some(op => op.cover),false);
+    await page.evaluate((id) => b.replaySession(id,{positionRatio:1,play:false}),saved.id);
+    assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(g => g.dataset.markRef)),['keep:set:0']);
+    // Replaying live operations also excludes covers.
+    await page.evaluate(() => b.replaySession('live',{positionRatio:1,play:false}));
+    assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(g => g.dataset.markRef)),['keep:set:0']);
+  });
+
+  it('keeps an AI stroke targeting an open paper drawing visible on that sheet',async t => {
+    const {page,frame,marks} = await open(t,'light',true);
+    await page.evaluate(() => b.putItem({
+      id:'drawing:12345678', kind:'drawing', x:100, y:100, width:400, height:300, made_by:'actor:human',
+      data:{paper:1,refs:[],away:false},
+    }, true));
+    await frame(line('onSheet',180,180,{on:'drawing:12345678'}), line('behind',180,220));
+    assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(g => g.dataset.markRef)),['onSheet:set:0']);
+    await page.evaluate(() => b.setInteractive(false));
+    assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(g => g.dataset.markRef)),['behind:set:0']);
   });
 });

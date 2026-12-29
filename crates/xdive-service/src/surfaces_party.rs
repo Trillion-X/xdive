@@ -853,6 +853,8 @@ struct SurfacesPartyInner {
     total_probes_executed: u64,
     probe_override: Option<ProbeFn>,
     cursor_handoffs: BTreeMap<String, CursorHandoffRoomState>,
+    room_mark_keys: BTreeMap<(String, String, String, String), String>,
+    room_mark_seq: u64,
 }
 
 impl Drop for SurfacesPartyInner {
@@ -1099,6 +1101,8 @@ impl SurfacesPartyStore {
                 total_probes_executed: 0,
                 probe_override: None,
                 cursor_handoffs: BTreeMap::new(),
+                room_mark_keys: BTreeMap::new(),
+                room_mark_seq: 0,
             }),
             owner: OnceLock::new(),
             control_change: Mutex::new(()),
@@ -2759,8 +2763,29 @@ impl SurfacesPartyStore {
         if outbound.is_none() || item.item_id != id {
             return Err(ServiceError::BadRequest("Check the item ID, layer visibility and surface bounds.".into()));
         }
-        let key = format!("room-{}-{}-{}-{}", hex_encode(room_id.as_bytes()), hex_encode(surface.surface_id.as_bytes()), hex_encode(actor_id.as_bytes()), id);
+        let base = format!("room-{}-{}-{}-{}", hex_encode(room_id.as_bytes()), hex_encode(surface.surface_id.as_bytes()), hex_encode(actor_id.as_bytes()), id);
+        let slot = (room_id.to_owned(), surface.surface_id.clone(), actor_id.to_owned(), id.clone());
+        let key = if item.kind == "erase" {
+            self.inner
+                .lock()
+                .ok()
+                .and_then(|g| g.room_mark_keys.get(&slot).cloned())
+                .unwrap_or_else(|| base.clone())
+        } else {
+            let seq = self.inner.lock().map(|mut g| {
+                g.room_mark_seq = g.room_mark_seq.saturating_add(1);
+                g.room_mark_seq
+            }).unwrap_or(1);
+            format!("{base}-{seq}")
+        };
         hub.show_room_mark(client, actor_id, &key, &item.kind, item.mapped.as_ref().unwrap_or(&event))?;
+        if let Ok(mut g) = self.inner.lock() {
+            if item.kind == "erase" {
+                g.room_mark_keys.remove(&slot);
+            } else {
+                g.room_mark_keys.insert(slot, key);
+            }
+        }
         let report = self.room_item_local(&json!({"room_id":room_id, "origin":"owner", "event":event}))?;
         Ok(json!({
             "ok": true, "room_id": room_id, "surface_id": surface.surface_id, "item_id": id,

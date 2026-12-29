@@ -624,7 +624,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
   it('gives a drawing away once: its picture, its words, and where it is', async () => {
     const whole = [0, 0, SCREEN.width, SCREEN.height];
     const panel = await open({ screen: { here: whole, main: true, all: [whole] } });
-    assert.ok(await panel.page.isDisabled(byId('give-drawing')), 'nothing to give yet');
+    assert.equal(await panel.page.locator(byId('give-drawing')).count(), 0, 'nothing to give yet');
     await panel.state(() => window.xdiveLayerBridge.setReceiver({ id: 'juno', name: 'Juno', face: '' }));
     await panel.stroke([200, 200], [400, 200]);
     await panel.take('text');
@@ -653,7 +653,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     assert.equal(await panel.state(() => window.xdiveLayerBridge.getState().items[0].data.to_actor_id), 'juno');
     await panel.take('brush');
     await panel.stroke([500, 200], [700, 200]);
-    assert.equal(await panel.page.textContent(byId('give-drawing')), 'Send drawing', 'you drew on, so there is something new');
+    assert.equal(await panel.page.textContent(byId('give-drawing')), 'Send to Juno', 'you drew on, so there is something new');
     const next = await panel.state(() => window.xdiveLayerBridge.drawing());
     assert.ok(next.id !== id && next.place.x > 450, 'and only that');
     await panel.close();
@@ -880,7 +880,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
       assert.ok(!await panel.page.isVisible(byId('paper')), 'it went with the page');
       await panel.paint(350, 200, false);
       await panel.paint(350, 350, more);
-      assert.equal(await panel.page.isEnabled(byId('give-drawing')), more);
+      assert.equal(await panel.page.isVisible(byId('give-drawing')) && await panel.page.isEnabled(byId('give-drawing')), more);
       if (more) {
         const next = await give(panel);
         assert.ok(next.id !== id && !next.paper && next.place.y > 300 && next.place.height < 100, 'only the new line goes, as a drawing of its own');

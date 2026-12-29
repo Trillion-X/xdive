@@ -49,6 +49,7 @@ public struct NewMark {
     var color: String?
     var width: Double?
     var layer: String?
+    var on: String?
     /// What it covers is black for everybody who watches this screen, as long as the mark is there.
     var cover: SecureFieldMask.Cover?
 }
@@ -131,6 +132,7 @@ public final class LiveMark: Identifiable {
     fileprivate let pen: MarkInkRows
     fileprivate static let labelSize: CGFloat = 14
     var layer: String?
+    fileprivate var on: String?
     fileprivate var batch = ""
     var sent: (part: Double, alpha: Double)?
     var changed = true
@@ -188,6 +190,7 @@ public final class LiveMark: Identifiable {
                 "shadow": ["colour": pen.shadow.colour.light, "radius": pen.shadow.radius, "y": pen.shadow.y] as [String: Any],
             ] as [String: Any]
             row["layer"] = layer
+            if let on { row["on"] = on }
             var labels = [[Any]]()
             if let number { labels.append([String(number), thing.minX - 12, thing.minY - 12, 13, 24, 24, "step"]) }
             if let text, let at = labelAt { labels.append([text, at.x, at.y, Self.labelSize, wordsSize.width, wordsSize.height]) }
@@ -268,8 +271,10 @@ public final class LiveMarks {
     }
 
     /// Stop following what went, and put down a pen that still had more to draw in this request.
+    /// Protected covers stay active until their own ID is explicitly taken off.
     func tookOff(ids: Set<String>, batches: Set<String>) {
-        let gone = shown.filter { ids.contains($0.id) || (batches.contains($0.batch) && $0.finishedAt == nil) }
+        let gone = shown.filter { ids.contains($0.id) || (batches.contains($0.batch) && $0.finishedAt == nil && $0.cover == nil && !$0.shape.covers) }
+        for mark in gone { mark.cover = nil }
         let stopped = Set(gone.map(\.id))
         shown.removeAll { stopped.contains($0.id) }
         for by in Set(gone.map(\.by)) where penOn.contains(by) && !shown.contains(where: { $0.by == by && $0.isDrawing }) {
@@ -316,6 +321,7 @@ public final class LiveMarks {
         let shade = colours.indices.contains(made.colour) ? colours[made.colour].light : "#3478ea"
         made.color = mark.color ?? shade
         made.layer = mark.layer
+        made.on = mark.on
         made.wordsSize = mark.text.map { MarkWords.size($0, card: card, fontSize: LiveMark.labelSize, maxLines: look.label.lines) } ?? .zero
         made.around = around.map { $0.offsetBy(dx: -thing.minX, dy: -thing.minY) }
         made.cover = mark.cover
@@ -422,7 +428,7 @@ public final class LiveMarks {
         shown.removeAll { mark in
             let gone = mark.leavingSince.map { now - $0 >= look.leaveSeconds } ?? false
             // What covers something stays with whoever keeps it black for others.
-            let save = layer != nil && mark.cover == nil && mark.finishedAt != nil && mark.stay == nil && mark.leavingSince == nil
+            let save = layer != nil && mark.cover == nil && !mark.shape.covers && mark.finishedAt != nil && mark.stay == nil && mark.leavingSince == nil
                 && mark.opacity == 1 && !mark.spots.contains { $0.look != nil }
             if layer != nil, mark.startedAt != nil, gone || save || mark.changed || mark.sent?.part != mark.drawn || mark.sent?.alpha != mark.opacity {
                 rows.append(mark.frame(save: save, gone: gone))

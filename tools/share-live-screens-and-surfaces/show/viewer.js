@@ -1713,8 +1713,16 @@ function initViewer() {
       }
 
       const layerPath = `/actors/${ev.actor_id}`;
+      const activeOps = (applyStandardOverlayToBridge._ops ??= new Map());
+      const nextSeq = () => {
+        applyStandardOverlayToBridge._seq = (applyStandardOverlayToBridge._seq || 0) + 1;
+        return applyStandardOverlayToBridge._seq;
+      };
+      const slot = ev.item_id ? `${ev.surface_id || ''}\0${ev.actor_id}\0${ev.item_id}` : '';
       const baseOp = {
-        id: ev.item_id || `remote:${ev.actor_id}:${Date.now()}`,
+        id: ev.item_id
+          ? `room:${ev.surface_id || ''}:${ev.actor_id}:${ev.item_id}:${nextSeq()}`
+          : `remote:${ev.actor_id}:${Date.now()}:${nextSeq()}`,
         target: markTargetOf(ev.surface_id),
         made_by: ev.actor_id,
         layer_path: layerPath,
@@ -1722,6 +1730,10 @@ function initViewer() {
       };
 
       if (kind === 'clear') {
+        const actorNeedle = `\0${ev.actor_id}\0`;
+        for (const k of [...activeOps.keys()]) {
+          if (k.includes(actorNeedle)) activeOps.delete(k);
+        }
         const st = bridge.getState();
         const refs = marksOf(st, ev.actor_id).map((op) => op.id);
         if (refs.length > 0) {
@@ -1735,14 +1747,17 @@ function initViewer() {
       }
 
       if (kind === 'erase' && ev.item_id) {
+        const targetId = activeOps.get(slot) || ev.item_id;
+        activeOps.delete(slot);
         bridge.pushOperation({
           ...baseOp,
-          id: `erase:${ev.item_id}:${Date.now()}`,
+          id: `erase:${targetId}:${Date.now()}:${nextSeq()}`,
           tool_ref: 'tool:erase',
-          body: { coordinate_sets: [], effects: { hide_refs: [ev.item_id] } },
+          body: { coordinate_sets: [], effects: { hide_refs: [targetId] } },
         });
         return;
       }
+      if (slot) activeOps.set(slot, baseOp.id);
 
       let points = [];
       let toolRef = 'tool:draw';

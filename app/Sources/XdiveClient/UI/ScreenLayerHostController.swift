@@ -821,16 +821,50 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         return try? JSONDecoder().decode(JSONValue.self, from: data)
     }
 
+    private static func waitingRowIntersects(_ row: [String: Any], area: CGRect) -> Bool {
+        var box = CGRect.null
+        if let lines = row["lines"] as? [[[Double]]] {
+            for stroke in lines {
+                for pt in stroke where pt.count >= 2 {
+                    box = box.union(CGRect(x: pt[0], y: pt[1], width: 0, height: 0))
+                }
+            }
+        }
+        if let areas = row["areas"] as? [[Double]] {
+            for rect in areas where rect.count >= 4 {
+                box = box.union(CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3]))
+            }
+        }
+        if let labels = row["labels"] as? [[Any]] {
+            for label in labels where label.count >= 4 {
+                guard let x = (label[1] as? NSNumber)?.doubleValue, let y = (label[2] as? NSNumber)?.doubleValue else { continue }
+                let w = label.count >= 5 ? (label[4] as? NSNumber)?.doubleValue ?? 0 : 0
+                let h = label.count >= 6 ? (label[5] as? NSNumber)?.doubleValue ?? 0 : 0
+                box = box.union(CGRect(x: x, y: y, width: w, height: h))
+            }
+        }
+        return !box.isNull && area.contains(CGPoint(x: box.midX, y: box.midY))
+    }
+
     @MainActor func clearInk(_ by: String, ids: [String], area: [Double]?) async -> Int {
         var count = 0
-        if area == nil {
-            let pending = waitingOrder.filter { id in
-                guard let row = waitingInk[id], row["save"] as? Bool == true else { return false }
-                return (by.isEmpty || row["by"] as? String == by) && (ids.isEmpty || ids.contains(id))
-            }
-            for id in pending { waitingInk[id] = nil }
-            waitingOrder.removeAll { waitingInk[$0] == nil }
-            count = pending.count
+        let box = area.flatMap { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil }
+        let pending = waitingOrder.filter { id in
+            guard let row = waitingInk[id], row["save"] as? Bool == true else { return false }
+            guard (by.isEmpty || row["by"] as? String == by) && (ids.isEmpty || ids.contains(id)) else { return false }
+            guard let box else { return true }
+            return Self.waitingRowIntersects(row, area: box)
+        }
+        for id in pending { waitingInk[id] = nil }
+        waitingOrder.removeAll { waitingInk[$0] == nil }
+        count = pending.count
+        if hosts.contains(where: { !$0.ready }),
+           let byJSON = Self.encodeJSONString(by), let idsJSON = Self.encodeJSON(ids),
+           let areaJSON = area.flatMap(Self.encodeJSON) {
+            pendingScripts.append("window.xdiveLayerBridge?.clearInk(\(byJSON), \(idsJSON), \(areaJSON));")
+        } else if hosts.contains(where: { !$0.ready }), area == nil,
+                  let byJSON = Self.encodeJSONString(by), let idsJSON = Self.encodeJSON(ids) {
+            pendingScripts.append("window.xdiveLayerBridge?.clearInk(\(byJSON), \(idsJSON));")
         }
         for host in hosts where host.ready {
             let raw = try? await host.webView.callAsyncJavaScript("return window.xdiveLayerBridge.clearInk(by, ids, area.length === 4 ? area : undefined)",

@@ -252,7 +252,7 @@ impl RoomBridge {
             ("cursor", _) => {
                 m.cursors.insert(out.from_actor.clone(), out.clone());
             }
-            (_, "erase") => m.drawings.retain(|(_, id), _| *id != out.item_id),
+            (_, "erase") => m.drawings.retain(|(actor, id), _| !(actor == &out.from_actor && id == &out.item_id)),
             (_, "clear") => m.drawings.clear(),
             _ => {
                 m.drawings.insert((out.from_actor.clone(), out.item_id.clone()), out.clone());
@@ -928,5 +928,23 @@ mod tests {
         assert!(!proof.exists(), "a guest's card ran its command for the person's Yes");
         assert!(state.list_auto_approve_rules().is_empty(), "a guest's card saved a rule");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erasing_one_actors_drawing_keeps_another_actors_drawing_with_the_same_name() {
+        let link = RoomLink { room_id: "room-e".into(), host_actor: "host".into(), e2ee_key: ROOT.into() };
+        let b = RoomBridge::open(link, BTreeMap::new(), Weak::new()).unwrap();
+        for actor in ["ai-a", "ai-b"] {
+            let out = OutMessage {
+                lane: "control", from_actor: actor.into(), kind: "circle".into(), item_id: "ring".into(), payload: "{}".into(),
+            };
+            b.remember(&out);
+        }
+        let erase = OutMessage {
+            lane: "control", from_actor: "ai-b".into(), kind: "erase".into(), item_id: "ring".into(), payload: "{}".into(),
+        };
+        b.remember(&erase);
+        let kept: Vec<String> = b.replay().into_iter().map(|m| m.from_actor).collect();
+        assert_eq!(kept, vec!["ai-a".to_string()]);
     }
 }

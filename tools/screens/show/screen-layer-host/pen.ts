@@ -17,6 +17,7 @@ export interface PenFrame {
   ink?: PenInk;
   areas?: [number, number, number, number][];
   cover?: boolean;
+  on?: string;
   color?: string;
   width?: number;
   layer?: string;
@@ -27,7 +28,7 @@ export interface PenFrame {
 }
 
 export function penBody(frame: PenFrame) {
-  const { lines = [], labels = [], areas = [], color, width, cover, ink } = frame;
+  const { lines = [], labels = [], areas = [], color, width, cover, on, ink } = frame;
   // A swipe's middle guides the cursor. The area itself is the ink.
   const sets = areas.length ? [] : lines.filter(points => points.length).map(points => ({ points: points.map(values => ({ values })) }));
   const blocks = areas.map(([x,y,w,h]) => ({
@@ -39,6 +40,7 @@ export function penBody(frame: PenFrame) {
   }));
   return {
     ...(ink ? {ink} : {}),
+    ...(on ? {on} : {}),
     coordinate_sets: [...sets, ...blocks, ...words],
     style: {
       stroke: color, stroke_width: areas.length ? 0 : ink ? ink.width ?? 3.4 : width,

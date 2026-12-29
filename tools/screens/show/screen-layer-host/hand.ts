@@ -453,22 +453,39 @@ export class DrawingHand {
     if (!held || !close || !line) return this.drop();
     const {left,right,top} = close.getBoundingClientRect();
     this.spend(close);
+    const hasRestorable = (refs: Set<string>) => this.lines.some(l => refs.has(l.path.ref) && !l.path.operation.raw.cover);
+    let canRestore = hasRestorable(held.refs);
     const restore = [this.remove(held.refs)];
     const back = wordButton('Put it back',() => {
       this.spend(back);
       this.dismiss();
       for (const put of restore.reverse()) put();
     });
-    this.offer.replaceChildren(back);
+    this.offer.replaceChildren();
+    if (canRestore) this.offer.append(back);
     const name = this.editor.name(line.path);
     const rest = () => new Set(this.lines.filter(l => l.path.madeBy === line.path.madeBy).map(l => l.path.ref));
     if (name && rest().size) {
       const all = wordButton('Take off everything '+Array.from(name).slice(0,16).join('')+' drew',() => {
         this.drop();
         this.spend(all);
-        restore.push(this.remove(rest()));
+        const others = rest();
+        const moreRestorable = hasRestorable(others);
+        restore.push(this.remove(others));
+        if (!canRestore && moreRestorable) {
+          canRestore = true;
+          this.offer.prepend(back);
+          this.report();
+        }
       });
       this.offer.append(all);
+    }
+    if (!this.offer.childElementCount) {
+      this.until = 0;
+      clearTimeout(this.ending);
+      this.ending = 0;
+      this.report();
+      return;
     }
     // Beside the X, so that nothing new lies under the pointer.
     const fits = right+8+this.offer.offsetWidth <= innerWidth, {style} = this.offer;

@@ -245,6 +245,7 @@ struct CoordinatorActivityAndSoundCuesTests {
         #expect(level() == 0.63)
         engine.headphonesOnly = true
         #expect(level() == 0)
+        #expect(level(headphones: true) == 0.63)
         engine.headphonesOnly = false
         #expect(level() == 0.63)
         engine.enabled = false

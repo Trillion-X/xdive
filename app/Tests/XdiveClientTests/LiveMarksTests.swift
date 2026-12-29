@@ -260,6 +260,29 @@ final class MarkCount: @unchecked Sendable {
         #expect(day.marks.shown.isEmpty && held == nil)
     }
 
+    @Test func stoppingABatchLeavesItsCoverInPlaceAndCarriesSheetName() throws {
+        let day = MarkDay(), mask = SecureFieldMask()
+        var rows = [[String: Any]]()
+        day.marks.layer = { rows += $0 }
+        day.marks.lead = nil
+        weak var held: SecureFieldMask.Cover?
+        do {
+            let cover = mask.cover(.init(covering: [MarkDay.spot(300, 100)], room: 2)) { _ in }
+            held = cover
+            day.marks.show([
+                NewMark(id: "s1", by: "pen", kind: .circle, at: [MarkDay.spot(100, 100)], says: "First", on: "drawing:12345678"),
+                NewMark(id: "c1", by: "pen", kind: .cover, at: [MarkDay.spot(300, 100)], says: "Hidden", cover: cover),
+            ], now: day.now)
+        }
+        day.pass(0.05)
+        let batch = try #require(rows.first?["batch"] as? String)
+        #expect(rows.first?["on"] as? String == "drawing:12345678")
+        day.marks.tookOff(ids: ["s1"], batches: [batch])
+        #expect(day.marks.shown.map(\.id) == ["c1"] && held != nil)
+        day.marks.tookOff(ids: ["c1"], batches: [batch])
+        #expect(day.marks.shown.isEmpty && held == nil)
+    }
+
     /// A busy app doesn't answer in time.
     @Test func aMarkStaysWhereItIsWhileItsAppSaysNothing() {
         let day = MarkDay()

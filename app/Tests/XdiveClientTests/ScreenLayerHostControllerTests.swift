@@ -871,4 +871,19 @@ extension ScreenLayerHostControllerTests {
         layer.setInteractive(false)
         #expect(!panel.acceptsInjected(.keyDown))
     }
+
+    @MainActor @Test func areaClearDropsPendingSavedInkInThatAreaOnly() async {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        layer.inkFrame([
+            ["id": "inside", "by": "ai", "save": true, "lines": [[[120.0, 120.0], [180.0, 180.0]]]],
+            ["id": "outside", "by": "ai", "save": true, "lines": [[[620.0, 620.0], [680.0, 680.0]]]],
+        ])
+        let cleared = await layer.clearInk("ai", ids: [], area: [100, 100, 150, 150])
+        #expect(cleared == 1)
+        let rest = await layer.clearInk("ai", ids: [], area: nil)
+        #expect(rest == 1)
+    }
 }

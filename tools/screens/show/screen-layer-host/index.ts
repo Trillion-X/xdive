@@ -1150,14 +1150,35 @@ export class ScreenLayerHostApp {
       if (path.madeBy && !this.isYours(path.madeBy)) makers.add(path.madeBy);
     }
     // The pen may already have started the next line when the press gets here.
+    // Protected covers stay active until their own ID is explicitly taken off.
     if (batches.size) this.state.operations = this.state.operations.filter(op => {
-      if (!op.raw.transient || !batches.has(String(op.raw.batch)) || ids.has(op.id) || op.raw.part === 1) return true;
+      if (!op.raw.transient || op.raw.cover || !batches.has(String(op.raw.batch)) || ids.has(op.id) || op.raw.part === 1) return true;
       this.stopped.set(op.id,true);
       op.body.coordinateSets.forEach((_,i) => this.groups.delete(op.id+':set:'+i));
       return false;
     });
     if (ids.size) this.emit('ink:taken',{ids:[...ids],batches:[...batches]});
     return this.takeOff(paths.map(p => p.ref),[],false,this.state.actor,[...makers]);
+  }
+
+  /** Releasing any cover tells the app to drop its shared-screen mask; covers are never restored by JS undo alone. */
+  private releaseCovers(refs: readonly string[]): Set<string> {
+    const refSet = new Set(refs);
+    const coverRefs = new Set<string>();
+    const toRelease = new Set<string>();
+    for (const op of this.state.operations) {
+      if (!op.raw.cover) continue;
+      const opRefs = [op.id, ...op.body.coordinateSets.map((_, i) => `${op.id}:set:${i}`)];
+      const hit = opRefs.filter((r) => refSet.has(r));
+      if (!hit.length) continue;
+      for (const r of hit) coverRefs.add(r);
+      if (!this.stopped.has(op.id)) {
+        this.stopped.set(op.id, true);
+        toRelease.add(op.id);
+      }
+    }
+    if (toRelease.size) this.emit('ink:taken', { ids: [...toRelease], batches: [] });
+    return coverRefs;
   }
 
   private family(ref: string): MarkMaterialPath[] {
@@ -1233,13 +1254,15 @@ export class ScreenLayerHostApp {
     // Select/Move tool: drag an existing mark (append-only translate_by_ref)
     if (tool?.mode === 'select-move') {
       const hitRef = this.drawingHand.hit(e.clientX,e.clientY,18)?.path.ref ?? null;
-      if (e.shiftKey && hitRef && this.state.selectedMarkRef) {
+      const hitPath = hitRef ? this.visibleMaterial().paths.find((p) => p.ref === hitRef) : undefined;
+      const isCover = Boolean(hitPath?.operation.raw.cover);
+      if (e.shiftKey && hitRef && this.state.selectedMarkRef && !isCover
+          && !this.family(this.state.selectedMarkRef).some((p) => p.operation.raw.cover)) {
         this.edit([...this.family(this.state.selectedMarkRef), ...this.family(hitRef)], {group: uid('group')});
       }
       this.state.selectedMarkRef = hitRef;
       this.state.selectedItemId = null;
-      if (hitRef) {
-        const hitPath = this.visibleMaterial().paths.find((p) => p.ref === hitRef);
+      if (hitRef && !isCover) {
         if (!this.isLayerLocked(hitPath?.layerPath)) {
           this.moveMarkDrag = {
             ref: hitRef,
@@ -1427,23 +1450,31 @@ export class ScreenLayerHostApp {
       },
     } : null;
     if (!rub && refs.length === 0) return;
+    const coverRefs = this.releaseCovers(refs);
+    const restorable = refs.filter((r) => !coverRefs.has(r));
+    if (!rub && restorable.length === 0) {
+      this.change({ hide_refs: refs });
+      return;
+    }
     let isNew = true;
     this.steps.take({
       again: () => {
-        if (refs.length > 0) this.change({ hide_refs: refs });
+        if (refs.length > 0) this.change({ hide_refs: isNew ? refs : restorable });
         if (rub && isNew) this.appendOperation(rub);
         else if (rub) this.change({ show_refs: [rub.id] });
         isNew = false;
       },
       back: () => {
         if (rub) this.change({ hide_refs: [rub.id] });
-        if (refs.length > 0) this.change({ show_refs: refs });
+        if (restorable.length > 0) this.change({ show_refs: restorable });
       },
     });
   }
 
   private moveLines(paths: MarkMaterialPath[], dx: number, dy: number, actor = this.state.actor, steps = this.steps): void {
-    const shift = (n: number) => this.change({translate_by_ref: Object.fromEntries(paths.map(p => [p.ref, [n*dx, n*dy]]))}, 'tool:select-move', false, actor);
+    const movable = paths.filter(p => !p.operation.raw.cover);
+    if (!movable.length) return;
+    const shift = (n: number) => this.change({translate_by_ref: Object.fromEntries(movable.map(p => [p.ref, [n*dx, n*dy]]))}, 'tool:select-move', false, actor);
     steps.take({again: () => shift(1), back: () => shift(-1)});
   }
 
@@ -1525,9 +1556,9 @@ export class ScreenLayerHostApp {
       return this.state.operations;
     }
     const session = this.state.sessions.find((s) => s.id === this.state.replay.sessionId);
-    const sourceOps = session
+    const sourceOps = (session
       ? [...readMarkOperationRecords(session.operations)]
-      : this.state.operations;
+      : this.state.operations).filter((op) => !op.raw.cover);
     const count = Math.max(0, Math.min(sourceOps.length, this.state.replay.atIndex));
     return sourceOps.slice(0, count);
   }
@@ -1956,6 +1987,7 @@ export class ScreenLayerHostApp {
     switch (action) {
       case 'move':
         if (typeof dx !== 'number' || typeof dy !== 'number' || !Number.isFinite(dx + dy)) return false;
+        if (selected.some(p => p.operation.raw.cover)) return false;
         this.moveLines(selected, dx, dy, by, hand);
         return true;
       case 'erase': {
@@ -1964,6 +1996,7 @@ export class ScreenLayerHostApp {
       }
       case 'group':
       case 'ungroup':
+        if (action === 'group' && selected.some(p => p.operation.raw.cover)) return false;
         return this.edit(selected, {group: action === 'group' ? uid('group') : null}, by, hand);
       case 'change': {
         const edit: InkEdit = {};
@@ -2022,7 +2055,7 @@ export class ScreenLayerHostApp {
     let changed = false;
     for (const row of rows) {
       const old = ops.get(row.id);
-      if (this.stopped.has(row.id) || (!old && row.batch && this.stoppedBatches.has(row.batch))) continue;
+      if (this.stopped.has(row.id) || (!old && row.batch && !row.cover && this.stoppedBatches.has(row.batch))) continue;
       if (old && (old.madeBy !== row.by || !old.raw.transient)) continue;
       if (row.gone) {
         if (old?.raw.transient) {
@@ -2137,21 +2170,31 @@ export class ScreenLayerHostApp {
   /** Lines and things off the screen, in one step. `fromServer`: another page saves it. */
   private takeOff(refs: readonly string[], items: readonly PlacedItemRecord[] = [], fromServer = false, actor = this.state.actor, taken: string[] = []): () => void {
     if (refs.length + items.length === 0) return () => {};
+    const coverRefs = this.releaseCovers(refs);
+    const restorableRefs = refs.filter((ref) => !coverRefs.has(ref));
     const ids = new Set(items.map((item) => item.id));
     const links = this.state.links.filter((link) => ids.has(link.from_id) || ids.has(link.to_id));
     // A snapshot from the service knows nothing about a stopped preview.
-    const previews = this.state.operations.filter(op => op.raw.transient && this.stopped.has(op.id)
-      && op.body.coordinateSets.some((_,i) => refs.includes(op.id+':set:'+i)));
+    const previews = this.state.operations.filter(op => op.raw.transient && !op.raw.cover && this.stopped.has(op.id)
+      && op.body.coordinateSets.some((_,i) => restorableRefs.includes(op.id+':set:'+i)));
+    if (restorableRefs.length + items.length === 0) {
+      if (refs.length > 0) this.change({ hide_refs: refs, ...(taken.length ? {taken_off:taken} : {}) }, 'tool:erase', fromServer, actor);
+      this.renderChrome();
+      return () => {};
+    }
     let removal: string;
+    let firstRun = true;
     const step = {
       again: () => {
         for (const op of previews) this.stopped.set(op.id,true);
-        if (refs.length > 0) removal = this.change({ hide_refs: refs, ...(taken.length ? {taken_off:taken} : {}) }, 'tool:erase', fromServer, actor);
+        const toHide = firstRun ? refs : restorableRefs;
+        firstRun = false;
+        if (toHide.length > 0) removal = this.change({ hide_refs: toHide, ...(taken.length ? {taken_off:taken} : {}) }, 'tool:erase', fromServer, actor);
         for (const id of ids) this.removeItem(id, fromServer);
       },
       back: () => {
-        // Another hand may since have taken the same lines off.
-        const back = new Set(refs);
+        // Another hand may since have taken the same lines off. Covers are never restored without a native mask.
+        const back = new Set(restorableRefs);
         for (let i = this.state.operations.length-1; i>=0 && back.size; i--) {
           const op = this.state.operations[i]!;
           if (op.id === removal) break;
@@ -2404,7 +2447,7 @@ export class ScreenLayerHostApp {
   }
 
   private saveSession(name?: string): SessionSnapshotRecord {
-    const rawOps = this.state.operations.map((op) => structuredClone(op.raw));
+    const rawOps = this.state.operations.filter((op) => !op.raw.cover).map((op) => structuredClone(op.raw));
     const id = uid('session');
     const session: SessionSnapshotRecord = {
       id,

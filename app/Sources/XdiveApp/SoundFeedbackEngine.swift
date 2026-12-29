@@ -548,7 +548,8 @@ final class SoundFeedbackEngine: ObservableObject {
     }
 
     private func request(for event: SoundCueEventID, chime: ChimeRuleItem? = nil,
-                         contextOverride: SoundCueContext? = nil, actorGain: Double = 1) -> SoundRequest {
+                         contextOverride: SoundCueContext? = nil, actorGain: Double = 1,
+                         headphonesOnly: Bool? = nil) -> SoundRequest {
         let scaled = max(0.0, min(1.0, volume * actorGain))
         let master = abs(scaled - volume) > 0.005 ? scaled : volume
         let uri = chime.map { $0.enabled ? soundURI(for: $0) : "silent" } ?? customFileURI(for: event) ?? ""
@@ -562,7 +563,7 @@ final class SoundFeedbackEngine: ObservableObject {
             rule: effectiveRule(for: event).rawValue,
             openStates: (contextOverride ?? context).openStates,
             snoozedUntil: snoozedUntil,
-            headphonesOnly: headphonesOnly,
+            headphonesOnly: headphonesOnly ?? self.headphonesOnly,
             now: Date()
         )
     }
@@ -572,7 +573,7 @@ final class SoundFeedbackEngine: ObservableObject {
         guard !held, !live, headphones || !(listening || headphonesOnly) else { return 0 }
         var current = context
         if let quiet { current.dndActive = quiet }
-        return player.answer(request(for: .drawingBrush, contextOverride: current)).played ? volume : 0
+        return player.answer(request(for: .drawingBrush, contextOverride: current, headphonesOnly: false)).played ? volume : 0
     }
 
     /// A change in Settings, the talk key or the output reaches even a line already under way.
