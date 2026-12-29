@@ -190,10 +190,11 @@ import Testing
     }
 
     @Test(arguments: screens) @MainActor func `where to click stands in the middle of the ring, clear of its line`(size: CGSize) throws {
+        try #require(ShowType.isHere, "asking loads the film's type, whichever test runs first")
         let cue = show.cue, stage = stage(size), ring = show.ink(at: show.holds, on: stage).flatMap(\.points)
         let inside = ring.map { hypot($0.x - stage.gather.x, $0.y - stage.gather.y) }.min() ?? 0
         let font = try #require(NSFont(name: "CalSans-Regular", size: cue.size * stage.unit)), words = (cue.say as NSString).size(withAttributes: [.font: font])
-        #expect(ShowType.isHere && cue.far * stage.unit < inside - 20 * stage.unit)
+        #expect(cue.far * stage.unit < inside - 20 * stage.unit)
         #expect(hypot(words.width / 2, cue.up * stage.unit + words.height / 2) < inside - 10 * stage.unit)
         #expect(cue.far * stage.unit < cue.up * stage.unit - words.height / 2, "no circle runs through the words")
     }
