@@ -94,6 +94,7 @@ public enum EventType {
     public static let roomCursorForget = "room.cursor.forget"
     /// An AI was held back: the person has Preview or Guide picked.
     public static let modeHeld = "mode.held"
+    public static let voiceSubstitution = "voice.substitution"
     public static let error = "error"
 }
 
@@ -1559,6 +1560,13 @@ public struct ClockReport: Codable, Equatable, Sendable {
     public var disp: Double?
     public var app: Double?
     public var fb: Double?
+}
+
+/// The key follows the AI across connections. Only its spoken name belongs in the notice.
+public struct VoiceSubstitution: Decodable, Equatable, Sendable {
+    public var key: String
+    public var active: Bool
+    public var name: String?
 }
 
 public struct ErrorEvent: Codable, Equatable, Sendable {

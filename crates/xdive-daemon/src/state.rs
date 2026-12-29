@@ -3953,7 +3953,9 @@ impl DaemonState {
                 .rename_identity(key, new_name, pinned, provider, lock_as_user)
                 .map_err(DaemonError::BadRequest)?;
             if let Some((engine, voice, speaks_now)) = &chosen {
-                self.identities.choose_voice(&ident.canonical_key, engine, voice, *speaks_now).map_err(DaemonError::Internal)?;
+                if self.identities.choose_voice(&ident.canonical_key, engine, voice, *speaks_now).map_err(DaemonError::Internal)? {
+                    self.voice_substitution(&ident.canonical_key, false);
+                }
             }
             self.chats.changed(&ident);
             self.call_them_by_name();
@@ -5144,23 +5146,36 @@ impl DaemonState {
         level(doc.get("volume")) * level(own)
     }
 
+    fn voice_substitution(&self, key: &str, active: bool) {
+        let mut data = json!({ "key": key, "active": active });
+        if active {
+            if let Some(who) = self.identities.get_identity(key) {
+                let name = who.call_name.trim();
+                if !name.is_empty() && name != "Peer" && name != key && !name.contains("://") {
+                    data["name"] = json!(name);
+                }
+            }
+        }
+        self.computer_rpc().tell_app("voice.substitution", data);
+    }
+
     /// Says it as `actor` (`None`: xdive itself), in its voice or the one it asks for, as loud as the person wants it, and shows them when
     /// nobody can.
     pub fn say_aloud(&self, words: &str, voice: Option<&str>, actor: Option<&str>, silently: bool) -> Spoken {
         let speaker = self.voice_runtime().speaker();
         let who = actor.map(|actor| self.line_key(actor, &mut None));
         let whose = |engine: &str, usual: Option<&str>| self.voice_of_line(&speaker, engine, who.as_deref(), voice, usual);
-        let missed = RefCell::new(None);
+        let change = RefCell::new(None);
         let heard = |engine: &str, voice: &str| {
             // When another engine stands in, the person hears why.
-            missed.replace(self.identities.was_heard(who.as_deref().unwrap_or_default(), engine, voice).filter(|_| speaker.engine() == Some(engine)));
+            change.replace(self.identities.was_heard(who.as_deref().unwrap_or_default(), engine, voice).filter(|_| speaker.engine() == Some(engine)));
         };
         let spoken = speaker.say_as(words, &whose, &heard, self.voice_volume(actor), silently).shown(self.computer_rpc());
-        if let (true, Some(voice), Some(who)) = (spoken.ok && self.computer_rpc().has_active_session(), missed.take(), who) {
-            let name = self.identities.get_identity(&who).map_or_else(|| "this AI".to_string(), |ident| ident.call_name);
-            let news = format!("{} doesn't have the voice you picked for {name} right now, so you hear another one. To pick a new one, right-click xdive in the menu bar and open Voices.", speaker.name().unwrap_or("This Mac"));
-            self.computer_rpc().tell_app("error", json!({ "code": "other_voice", "message": news }));
-            self.identities.was_told(&who, &voice);
+        if let (true, Some(change), Some(who), Some(engine)) = (spoken.ok, change.take(), who, speaker.engine()) {
+            // A return counts even while the app is away. A loss waits until somebody can be told.
+            if (!change.active || self.computer_rpc().has_active_session()) && self.identities.was_told(&who, engine, &change) {
+                self.voice_substitution(&who, change.active);
+            }
         }
         spoken
     }

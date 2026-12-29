@@ -362,6 +362,13 @@ pub struct ItsVoice {
     becomes_own: Option<String>,
 }
 
+/// A change in what the person hears for one choice.
+#[derive(Debug, PartialEq, Eq)]
+pub struct VoiceSubstitution {
+    voice: String,
+    pub active: bool,
+}
+
 /// A voice an AI has.
 struct Has {
     id: String,
@@ -1231,12 +1238,18 @@ impl IdentityStore {
     }
 
     /// The person chose a voice for an AI. It holds with this engine. When that one `speaks_now`, an older xdive speaks with this voice too.
-    pub fn choose_voice(&self, id_or_alias: &str, engine: &str, voice: &str, speaks_now: bool) -> Result<(), String> {
+    /// True if this ends a substitution the person was told about.
+    pub fn choose_voice(&self, id_or_alias: &str, engine: &str, voice: &str, speaks_now: bool) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
         let key = Self::resolve_key_locked(&conn, id_or_alias)?.ok_or("nobody has that id")?;
         Self::together(&conn, || {
-            Self::keep_voice_locked(&conn, &key, engine, voice, true)?;
-            conn.write("UPDATE peer_identities SET voice_id = ?2, voice_locked = 2 WHERE canonical_key = ?1 AND ?3", &[&key, &voice, &speaks_now])
+            let previous = Self::voices_it_has(&conn, &key, engine)?.into_iter().find(|v| v.by_person);
+            let same = previous.as_ref().is_some_and(|v| v.id == voice && !v.is_from_before);
+            if !same {
+                Self::keep_voice_locked(&conn, &key, engine, voice, true)?;
+            }
+            conn.write("UPDATE peer_identities SET voice_id = ?2, voice_locked = 2 WHERE canonical_key = ?1 AND ?3", &[&key, &voice, &speaks_now])?;
+            Ok(!same && previous.is_some_and(|v| v.is_told))
         })
     }
 
@@ -1359,9 +1372,9 @@ impl IdentityStore {
         Ok(id.map(|id| ItsVoice { id, by_person: false, becomes_own }))
     }
 
-    /// Somebody was heard out loud with this voice just now. `''` is xdive itself, and the person picks its voice. Comes back with the voice
-    /// the person chose for them when it was another one and the person doesn't know that yet.
-    pub fn was_heard(&self, who: &str, engine: &str, voice: &str) -> Option<String> {
+    /// Somebody was heard out loud with this voice just now. `''` is xdive itself, and the person picks its voice. Only a change
+    /// between the chosen voice and a stand-in is news.
+    pub fn was_heard(&self, who: &str, engine: &str, voice: &str) -> Option<VoiceSubstitution> {
         let conn = self.conn.lock().ok()?;
         let key = Self::resolve_key_locked(&conn, who).ok().flatten().unwrap_or_default();
         if key.is_empty() && !who.is_empty() {
@@ -1369,7 +1382,7 @@ impl IdentityStore {
         }
         let has = Self::voices_it_has(&conn, &key, engine).unwrap_or_default();
         let mut chosen = has.iter().filter(|has| has.by_person);
-        let missed = chosen.clone().next().filter(|newest| !newest.is_told).map(|newest| newest.id.clone());
+        let newest = chosen.clone().next();
         let is_chosen = chosen.any(|has| crate::voice::speaks_with::named(&has.id, &[json!({ "id": voice })]).is_some());
         let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
         let now = now_epoch_ms();
@@ -1378,15 +1391,16 @@ impl IdentityStore {
         let since_ms = before.map_or_else(|| heard.iter().map(|it| it.since_ms + 1).fold(now, i64::max), |before| before.since_ms);
         heard.retain(|it| it.last_ms > now - ONE_CONVERSATION_MS && (it.key != key || it.engine != engine));
         heard.push(Heard { by_person: is_chosen || key.is_empty(), key, engine: engine.to_string(), voice: voice.to_string(), since_ms, last_ms: now });
-        missed.filter(|_| !is_chosen)
+        let active = !is_chosen;
+        newest.filter(|v| v.is_told != active).map(|v| VoiceSubstitution { voice: v.id.clone(), active })
     }
 
-    /// The person was told that they hear another voice than this one, which they chose for `who`. Once is enough.
-    pub fn was_told(&self, who: &str, voice: &str) {
-        let Ok(conn) = self.conn.lock() else { return };
-        if let Ok(Some(key)) = Self::resolve_key_locked(&conn, who) {
-            let _ = conn.write(&format!("UPDATE peer_voices SET is_told = 1 WHERE {ITS_KEYS} AND by_person = 1 AND voice_id = ?2"), &[&key, &voice]);
-        }
+    /// Keep the change across restarts, unless the choice changed while the line played.
+    pub fn was_told(&self, who: &str, engine: &str, change: &VoiceSubstitution) -> bool {
+        let Ok(conn) = self.conn.lock() else { return false };
+        let Ok(Some(key)) = Self::resolve_key_locked(&conn, who) else { return false };
+        conn.write(&format!("UPDATE peer_voices SET is_told = ?4 WHERE {ITS_KEYS} AND by_person = 1 AND engine IN (?2, '') AND voice_id = ?3 AND is_told <> ?4"),
+                   &[&key, &engine, &change.voice, &change.active]).is_ok() && conn.query_i64("SELECT changes()").is_ok_and(|n| n > 0)
     }
 
     /// Everything that was heard was heard an hour earlier, for a test that can't wait.
@@ -2264,17 +2278,24 @@ mod tests {
 
     #[test]
     fn a_choice_that_was_not_heard_is_news_until_the_person_knows() {
-        let store = IdentityStore::open_in_memory().unwrap();
-        comes(&store, "a", "Emma");
+        let dir = temp_dir("voice-news");
+        let store = IdentityStore::open(&dir).unwrap();
+        comes(&store, "a", "Comet");
         assert_eq!(store.was_heard("a", "one", "x-af_ada"), None, "nobody chose");
         store.choose_voice("a", "one", "af_bea", true).unwrap();
         assert_eq!(store.was_heard("a", "one", "x-af_bea"), None, "that is the same one");
         assert_eq!(store.was_heard("a", "two", "en-us-f"), None, "it was chosen for another engine");
-        for _ in 0..2 { assert_eq!(store.was_heard("a", "one", "x-af_ada").as_deref(), Some("af_bea"), "no app was there"); }
-        store.was_told("a", "af_bea");
+        let loss = VoiceSubstitution { voice: "af_bea".into(), active: true };
+        for _ in 0..2 { assert_eq!(store.was_heard("a", "one", "x-af_ada").as_ref(), Some(&loss), "no app was there"); }
+        assert!(store.was_told("a", "one", &loss));
+        drop(store);
+        let store = IdentityStore::open(&dir).unwrap();
         assert_eq!(store.was_heard("a", "one", ""), None);
-        store.choose_voice("a", "one", "x-af_cleo", true).unwrap();
-        assert_eq!(store.was_heard("a", "one", "").as_deref(), Some("x-af_cleo"), "another choice, and an unknown voice");
+        assert!(!store.choose_voice("a", "one", "af_bea", true).unwrap());
+        assert_eq!(store.was_heard("a", "one", ""), None);
+        assert!(store.choose_voice("a", "one", "x-af_cleo", true).unwrap());
+        assert_eq!(store.was_heard("a", "one", "").unwrap().voice, "x-af_cleo", "another choice, and an unknown voice");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -163,6 +163,7 @@
             "confirm.request",
             "confirm.withdrawn",
             "mode.held",
+            "voice.substitution",
             "ink.draw",
             "say",
             "task.updated",
@@ -732,6 +733,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/ModeHeld"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "voice.substitution"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/VoiceSubstitution"
               }
             }
           }
@@ -3523,6 +3541,47 @@
       "examples": [
         {
           "mode": "dry-run"
+        }
+      ]
+    },
+    "VoiceSubstitution": {
+      "x-events": [
+        "voice.substitution"
+      ],
+      "x-direction": "brain-to-client",
+      "x-swift": "VoiceSubstitution",
+      "description": "Another voice stands in for the one picked for this AI. Inactive when the chosen voice returns or the person picks another. The key is for matching only.",
+      "type": "object",
+      "required": [
+        "key",
+        "active"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "examples": [
+        {
+          "key": "chat:1",
+          "active": true,
+          "name": "Comet"
+        },
+        {
+          "key": "chat:2",
+          "active": true
+        },
+        {
+          "key": "chat:1",
+          "active": false
         }
       ]
     },

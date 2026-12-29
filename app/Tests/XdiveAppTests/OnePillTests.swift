@@ -381,6 +381,82 @@ import Testing
         _ = control.perform(NSSelectorFromString("accessibilityPerformPress"))
     }
 
+    @Test func substituteVoiceWaitsOnlyInTheBellAndSettingsUntilItIsBack() throws {
+        let stage = Stage()
+        let state = stage.state, model = state.overlay.model
+        state.actors[0].canonicalKey = "chat:1"
+        state.actors[1].canonicalKey = "chat:2"
+        var sounded = false
+        state.onSoundCue = { _ in sounded = true }
+        let first = try Envelope.decode(#"{"type":"voice.substitution","id":"evt_1","ts":1,"data":{"key":"chat:1","name":"Comet","active":true}}"#)
+        state.session?.handle(first)
+        state.session?.handle(first)
+        state.session?.handle(try Envelope.decode(#"{"type":"voice.substitution","id":"evt_2","ts":2,"data":{"key":"chat:2","active":true}}"#))
+        stage.step(0.1)
+        #expect(!sounded && !state.answerIsProblem && model.bubble == nil)
+        #expect(model.noticeCursorID == nil && !model.showsMiddleCard && model.cardRect == nil)
+        #expect(model.quietNotices.map(\.text) == [
+            "Comet's voice isn't here right now. You hear another one until it's back.",
+            "One of your AIs' voices isn't here right now. You hear another one until it's back.",
+        ])
+        let notice = try #require(model.notice)
+        #expect(notice.isQuiet && notice.button == "Pick another" && notice.close == "OK")
+        state.session?.handle(try Envelope.decode(#"{"type":"voice.substitution","id":"evt_3","ts":3,"data":{"key":"chat:1","active":false}}"#))
+        #expect(model.quietNotices.count == 1 && model.notice?.id != notice.id)
+        state.actors.removeAll { $0.canonicalKey == "chat:2" }
+        #expect(model.notices.isEmpty)
+    }
+
+    @Test func substituteVoiceButtonsWorkFromBothPlaces() async throws {
+        let stage = Stage()
+        let state = stage.state, model = state.overlay.model
+        state.actors[0].canonicalKey = "chat:1"
+        let service = try MadeUpService { _ in (200, VoiceStackTests.answer(generation: 1, changedByOther: "null")) }
+        state.decisionsBaseURLOverride = service.url
+        state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
+        let settingsFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: settingsFile) }
+        let feed = NoticeFeed()
+        let list = hidden(PopoverView.NoticeList(center: feed.center, notices: model, onAction: { _, _, _ in }),
+                          size: CGSize(width: 340, height: 240))
+        let pane = hidden(SettingsVoicePane(state: state, capabilities: CapabilitiesSettingsStore(fileURL: settingsFile),
+                                            store: state.voiceStack, models: SpeechModelsTests.models(#"echo "parakeet:v3:hearing 0""#),
+                                            navigation: SettingsNavigationState(selectedPane: .voice)),
+                          size: CGSize(width: 820, height: 1100))
+        var picked: [String] = []
+        state.onPickVoice = { picked.append($0) }
+        let loss = try Envelope.decode(#"{"type":"voice.substitution","id":"evt_1","ts":1,"data":{"key":"chat:1","name":"Comet","active":true}}"#)
+        try await withAScreenReader {
+            state.session?.handle(loss)
+            stage.now += 1
+            let text = try #require(model.notice?.text)
+            for window in [list, pane] {
+                try await settle(window, 6)
+                #expect(labels(in: window.contentView).contains(text))
+            }
+            try Self.pressNoticeButton("Pick another", in: list.contentView)
+            #expect(picked == ["chat:1"] && model.notice?.text == text)
+            try Self.pressNoticeButton("OK", in: pane.contentView)
+            for window in [list, pane] {
+                try await settle(window, 4)
+                #expect(!labels(in: window.contentView).contains(text))
+            }
+            #expect(picked == ["chat:1"] && model.notice == nil)
+        }
+
+        state.session?.handle(loss)
+        state.voices = [.init(id: "v1", label: "Low", engine: "one")]
+        var saved: URLRequest?
+        state.peerTransport = { request in
+            saved = request
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let delegate = AppDelegate(state: state)
+        delegate.voiceChoices(for: "chat:1", current: nil).performActionForItem(at: 0)
+        await SpeechModelsTests.wait { model.notice == nil }
+        #expect(saved?.url?.path == "/api/peers/chat:1/identity" && model.notice == nil)
+    }
+
     @Test func voiceChangeWithoutVisibleCursorWaitsQuietlyInTheBellWithItsCount() async throws {
         let stage = Stage()
         let state = stage.state, model = state.overlay.model, cursors = state.overlay.cursors

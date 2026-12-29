@@ -13,6 +13,8 @@ public struct PersonNotice: Equatable {
     public let mark: String?
     /// Waits in the bell list and Voice settings instead of opening a floating bar when no cursor carries it.
     public var isQuiet: Bool = false
+    /// Opening a picker leaves the notice waiting until a choice is saved.
+    var dismissOnPress = true
     public var problem: String?
     public var busy: Bool
     let shown: Double
@@ -33,14 +35,14 @@ public struct PersonNotice: Equatable {
 
     public static func == (a: Self, b: Self) -> Bool {
         a.id == b.id && a.text == b.text && a.details == b.details && a.by == b.by && a.button == b.button && a.close == b.close
-            && a.mark == b.mark && a.isQuiet == b.isQuiet && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
+            && a.mark == b.mark && a.isQuiet == b.isQuiet && a.dismissOnPress == b.dismissOnPress && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
     }
 }
 
 extension BuddyModel {
     public func tell(_ text: String, id: String = UUID().uuidString, by: String? = nil, button: String, close: String = "Not now",
-                     isQuiet: Bool = false, dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
-        enqueueNotice(PersonNotice(id: id, text: text, by: by, button: button, close: close, mark: nil, isQuiet: isQuiet, problem: nil, busy: false, shown: clock(),
+                     isQuiet: Bool = false, dismissOnPress: Bool = true, dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
+        enqueueNotice(PersonNotice(id: id, text: text, by: by, button: button, close: close, mark: nil, isQuiet: isQuiet, dismissOnPress: dismissOnPress, problem: nil, busy: false, shown: clock(),
                                    handle: { $0 ? press() : dismiss() }, asyncHandle: nil))
     }
 
@@ -56,7 +58,7 @@ extension BuddyModel {
             let existing = notices[idx]
             let same = existing.text == next.text && existing.mark == next.mark
             notices[idx] = PersonNotice(id: next.id, text: next.text, details: next.details, by: next.by, button: next.button, close: next.close,
-                                        mark: next.mark, isQuiet: next.isQuiet,
+                                        mark: next.mark, isQuiet: next.isQuiet, dismissOnPress: next.dismissOnPress,
                                         problem: same ? existing.problem : nil,
                                         busy: same ? existing.busy : false,
                                         shown: same ? existing.shown : next.shown,
@@ -97,7 +99,7 @@ extension BuddyModel {
     private func showNextNotice() {
         guard let first = notices.first else { return }
         notices[0] = PersonNotice(id: first.id, text: first.text, details: first.details, by: first.by, button: first.button, close: first.close,
-                                  mark: first.mark, isQuiet: first.isQuiet, problem: first.problem, busy: first.busy, shown: clock(),
+                                  mark: first.mark, isQuiet: first.isQuiet, dismissOnPress: first.dismissOnPress, problem: first.problem, busy: first.busy, shown: clock(),
                                   handle: first.handle, asyncHandle: first.asyncHandle)
         if !first.isQuiet {
             cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
@@ -145,8 +147,10 @@ extension BuddyModel {
             }
             return
         }
-        notices.remove(at: idx)
-        if idx == 0 { showNextNotice() }
+        if !pressed || told.dismissOnPress {
+            notices.remove(at: idx)
+            if idx == 0 { showNextNotice() }
+        }
         told.handle(pressed)
     }
 }

@@ -823,6 +823,21 @@ final class AppState: ObservableObject {
         return store
     }()
     static let voiceChangeNoticeID = "voice-stack-change"
+    static let substitutionPrefix = "voice-substitution:"
+    var onPickVoice: ((String) -> Void)?
+
+    @MainActor private func voiceSubstitution(_ change: VoiceSubstitution) {
+        let id = Self.substitutionPrefix + change.key
+        guard change.active else { return overlay.model.clearNotice(id: id) }
+        let name = change.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let whose = name.isEmpty ? "One of your AIs' voices" : "\(name)'s voice"
+        // No 'by' here. Even a visible cursor must leave this one in the bell.
+        overlay.model.tell("\(whose) isn't here right now. You hear another one until it's back.",
+                           id: id, button: "Pick another", close: "OK", isQuiet: true, dismissOnPress: false) { [weak self] in
+            guard let self, !pressedByAnAI() else { return }
+            onPickVoice?(change.key)
+        }
+    }
 
     @MainActor func voiceStackChangedByOther(_ change: VoiceStackSnapshot.ExternalChange?) {
         guard let change else {
@@ -1218,6 +1233,12 @@ final class AppState: ObservableObject {
     /// Every actor row the brain reports (actors.updated), in the order sent: the Teammates list.
     @Published var actors: [ActorSeen] = [] {
         didSet {
+            for notice in overlay.model.quietNotices where notice.id.hasPrefix(Self.substitutionPrefix) {
+                let key = notice.id.dropFirst(Self.substitutionPrefix.count)
+                if !actors.contains(where: { ($0.canonicalKey ?? $0.id) == key && $0.rests != true && !ActiveActors.isArchived($0) }) {
+                    overlay.model.clearNotice(id: notice.id)
+                }
+            }
             AvatarStyleStore.shared.know(actors)
             syncOverlayActors()
         }
@@ -1292,6 +1313,7 @@ final class AppState: ObservableObject {
         var isKept = await postPeerIdentity(key, pick)
         // The service can take longer than the app waits, and keep it all the same.
         if !isKept { isKept = Self.voice(await voiceNow(of: key), matches: voice) }
+        if isKept { overlay.model.clearNotice(id: Self.substitutionPrefix + key) }
         NoticeFeed.shared.voiceWasSaved(isKept)
         return isKept
     }
@@ -2563,10 +2585,13 @@ final class AppState: ObservableObject {
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
+        s.events.voiceSubstitution = { [weak self] change in
+            MainActor.assumeIsolated { self?.voiceSubstitution(change) }
+        }
         s.events.error = { [weak self] e in
             guard let self else { return }
             if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
-            if e.code != "other_voice" { self.triggerSoundCue(.agentError) }  // the line was said, only with another voice
+            self.triggerSoundCue(.agentError)
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)

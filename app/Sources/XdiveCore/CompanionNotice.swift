@@ -40,7 +40,6 @@ public struct CompanionNotice: Equatable, Sendable {
     public static func error(code: String, message: String) -> CompanionNotice {
         let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
         if code == "voice" { return CompanionNotice(short: "You can't hear me right now", full: msg) }
-        if code == "other_voice" { return CompanionNotice(short: "You hear another voice for now", full: msg) }
         if msg.count <= limit, !msg.isEmpty { return CompanionNotice(short: msg, full: withNextStep(msg, code: code)) }
         let lower = msg.lowercased()
         let short: String

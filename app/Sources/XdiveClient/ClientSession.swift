@@ -112,6 +112,7 @@ public struct SessionEvents {
     public var watchLink: (WatchLink) -> Void = { _ in }
     public var clock: (ClockReport) -> Void = { _ in }
     public var say: (String) -> Void = { _ in }
+    public var voiceSubstitution: (VoiceSubstitution) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     /// An AI was held back by the mode the person picked (with the actor that tried, when known).
@@ -1470,13 +1471,15 @@ public final class ClientSession {
         case EventType.voiceGateRejected, "voice.gate.rejected":
             let rejected = (try? env.payload(VoiceGateRejectedEvent.self)) ?? VoiceGateRejectedEvent()
             events.voiceGateRejected(rejected)
+        case EventType.voiceSubstitution:
+            if let change = try? env.payload(VoiceSubstitution.self), !change.key.isEmpty { events.voiceSubstitution(change) }
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
                 let short = CompanionNotice.error(code: e.code, message: e.message).short
-                // Nobody can speak, or with another voice, but what is being done goes on.
-                if ["voice", "other_voice"].contains(e.code) { overlay?.model.say(short) } else { overlay?.model.showError(short) }
+                // Nobody can speak, but what is being done goes on.
+                if e.code == "voice" { overlay?.model.say(short) } else { overlay?.model.showError(short) }
                 events.error(e)
             }
         default:

@@ -2223,7 +2223,7 @@ mod tests {
         std::fs::write(engines.dir.join("custom-voice-engines.json"), json!({ "tts_engines": [{ "id": "one", "label": "ONE", "default_base_url": url, "default_voice": "x-af_ada" }] }).to_string()).unwrap();
         let state = state_in(&engines.dir);
         let client = "mcp_rust_1a_900999";
-        connect(&state, client, json!({ "name": "Emma", "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": "s1" } }));
+        connect(&state, client, json!({ "name": "Comet", "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": "s1" } }));
         let choose = |voice: &str| state.rename_peer_identity(client, json!({ "voice": voice }).as_object().unwrap()).unwrap();
         let speaks = || {
             let said = state.say_aloud("Hello.", None, Some(client), false);
@@ -2234,18 +2234,43 @@ mod tests {
         assert_eq!(speaks(), "x-af_ada");
         let (app, shown) = std::sync::mpsc::channel();
         state.computer_rpc().attach_session("app", app);
-        let read = || shown.try_iter().filter_map(|it: String| serde_json::from_str::<Value>(&it).ok()).filter(|it| it["type"] == "error").map(|it| [text(&it["data"], "code").to_string(), text(&it["data"], "message").to_string()]).collect::<Vec<_>>();
+        let read = || shown.try_iter().filter_map(|it: String| serde_json::from_str::<Value>(&it).ok())
+            .filter(|it| it["type"] == "error" || it["type"] == "voice.substitution")
+            .map(|it| (it["type"].clone(), it["data"].clone())).collect::<Vec<_>>();
+        let key = state.who(client).unwrap().canonical_key;
+        let missing = (json!("voice.substitution"), json!({ "key": key, "name": "Comet", "active": true }));
+        let back = (json!("voice.substitution"), json!({ "key": key, "active": false }));
         speaks();
-        let news = read();
-        assert!(news.len() == 1 && news[0][0] == "other_voice" && news[0][1].starts_with("ONE doesn't have the voice you picked for Emma right now, so you hear another one."), "{news:?}");
         speaks();
+        assert_eq!(read(), [missing.clone()]);
         choose("x-bm_hal");
+        assert_eq!(read(), [back.clone()], "another choice ends it before the next line");
         speaks();
-        assert!(read().is_empty(), "once, and the next one is there");
+        assert!(read().is_empty());
         // Its list is there, and the voice isn't on it.
-        held(&state.chats().voices).insert("one".into(), (Some(Instant::now()), Arc::new(vec![json!({ "id": "x-am_ed" })])));
-        assert_eq!([speaks(), speaks()], ["x-am_ed"; 2]);
-        assert_eq!(read().len(), 1);
+        let offer = |id: &str| {
+            held(&state.chats().voices).insert("one".into(), (Some(Instant::now()), Arc::new(vec![json!({ "id": id })])));
+        };
+        for _ in 0..2 {
+            offer("x-am_ed");
+            assert_eq!([speaks(), speaks()], ["x-am_ed"; 2]);
+            assert_eq!(read(), [missing.clone()]);
+            offer("x-bm_hal");
+            assert_eq!([speaks(), speaks()], ["x-bm_hal"; 2]);
+            assert_eq!(read(), [back.clone()]);
+        }
+
+        offer("x-am_ed");
+        speaks();
+        assert_eq!(read(), [missing.clone()]);
+        state.computer_rpc().detach_session("app");
+        offer("x-bm_hal");
+        speaks();
+        let (app, again) = std::sync::mpsc::channel();
+        state.computer_rpc().attach_session("app", app);
+        offer("x-am_ed");
+        speaks();
+        assert!(again.try_iter().any(|it| serde_json::from_str::<Value>(&it).unwrap()["data"] == missing.1), "it came back while the app was away");
     }
 
     #[test]

@@ -1177,7 +1177,7 @@ struct SettingsVoicePane: View {
 
     var body: some View {
         SettingsPaneScroll(pane: .voice, onCompactTitleChange: onCompactTitleChange) {
-            if let notice = notices.quietNotices.first(where: { $0.id == AppState.voiceChangeNoticeID }) {
+            ForEach(notices.quietNotices.filter { $0.id == AppState.voiceChangeNoticeID || $0.id.hasPrefix(AppState.substitutionPrefix) }, id: \.id) { notice in
                 QuietNoticeRow(notice: notice) { pressed in
                     notices.answerNotice(pressed, to: notice.id, mark: notice.mark)
                 }

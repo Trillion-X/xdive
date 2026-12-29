@@ -346,6 +346,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.stepBack = stepBack
         }
+        state.onPickVoice = { [weak self] key in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.state.voices.isEmpty { await self.state.voiceStack.refresh() }
+                guard !self.state.voices.isEmpty else { return self.showSettings(pane: .voice) }
+                let actor = self.state.actors.first { ($0.canonicalKey ?? $0.id) == key }
+                self.voiceChoices(for: key, current: self.currentVoice(actor?.voice)).popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            }
+        }
         state.onOpenMenu = { [weak self] in
             guard let self, !isPopoverShown, commandPanel?.isVisible != true else { return }
             showCommandBox()
@@ -1561,24 +1570,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let agents = NSMenu()
         agents.autoenablesItems = false
         func add(_ name: String, voice: String?, actor: ActorSeen? = nil) {
-            let current = state.voices.filter { AppState.voice(voice, matches: $0.id) }.max { $0.id.count < $1.id.count }
-            let choices = NSMenu()
-            choices.autoenablesItems = false
-            if let actor {
-                let rename = choices.addItem(withTitle: "Name…", action: #selector(renameSeat(_:)), keyEquivalent: "")
-                rename.target = self
-                rename.representedObject = actor
-                choices.addItem(.separator())
-            }
-            let key = actor.map { $0.canonicalKey ?? $0.id }
-            for voice in state.voices {
-                let choice = choices.addItem(withTitle: voice.label, action: #selector(pickAgentVoice(_:)), keyEquivalent: "")
-                choice.target = self
-                choice.representedObject = (key, voice)
-                choice.state = voice == current ? .on : .off
-            }
+            let current = currentVoice(voice)
             let title = current.map { "\(name): \($0.label)" } ?? name
-            agents.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = choices
+            agents.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = voiceChoices(for: actor.map { $0.canonicalKey ?? $0.id }, current: current, actor: actor)
         }
         add(AppState.ownAgentName, voice: state.ownVoice)
         for actor in ActiveActors.awake(state.liveAgents) {
@@ -1587,6 +1581,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         item.submenu = agents
         return item
+    }
+
+    private func currentVoice(_ voice: String?) -> VoiceChoice? {
+        state.voices.filter { AppState.voice(voice, matches: $0.id) }.max { $0.id.count < $1.id.count }
+    }
+
+    func voiceChoices(for key: String?, current: VoiceChoice?, actor: ActorSeen? = nil) -> NSMenu {
+        let choices = NSMenu()
+        choices.autoenablesItems = false
+        if let actor {
+            let rename = choices.addItem(withTitle: "Name…", action: #selector(renameSeat(_:)), keyEquivalent: "")
+            rename.target = self
+            rename.representedObject = actor
+            choices.addItem(.separator())
+        }
+        for voice in state.voices {
+            let choice = choices.addItem(withTitle: voice.label, action: #selector(pickAgentVoice(_:)), keyEquivalent: "")
+            choice.target = self
+            choice.representedObject = (key, voice)
+            choice.state = voice == current ? .on : .off
+        }
+        return choices
     }
 
     @objc func pickAgentVoice(_ sender: NSMenuItem) {
