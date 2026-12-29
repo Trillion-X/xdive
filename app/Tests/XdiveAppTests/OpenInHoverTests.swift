@@ -82,6 +82,17 @@ struct OpenInHoverTests {
         }
     }
 
+    /// Somebody can pick Light in xdive while macOS is dark, or the other way round.
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func theListIsAsLightOrDarkAsWhatItOpenedFrom(_ name: NSAppearance.Name) async throws {
+        let card = try await Self.card()
+        defer { card.glance.dismissImmediately() }
+        card.panel.appearance = NSAppearance(named: name)
+        try Self.pointer(.mouseEntered, card.button)
+        try await Self.wait { card.list != nil }
+        #expect(try #require(card.list).effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == name)
+    }
+
     @Test func restingOnOpenInOpensItsListAboveTheCard() async throws {
         let card = try await Self.card()
         defer { card.glance.dismissImmediately() }

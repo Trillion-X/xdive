@@ -1265,6 +1265,8 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
         targetPanel.surface = group.surface
         targetPanel.ordersFront = group.ordersPanelFront
         targetPanel.ignoresEvent = group.ignoresEvent
+        // A window of its own follows macOS. This one is as light or dark as the window it opened from.
+        targetPanel.appearance = anchorView?.window?.effectiveAppearance
         let builder = latestContentBuilder
         targetPanel.present(
             anchoredTo: rect,
