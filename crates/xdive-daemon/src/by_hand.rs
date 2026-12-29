@@ -273,7 +273,7 @@ mod tests {
         let live_status = rt.register_custom_voice_engine(add_live.as_object().unwrap(), Some("Emma")).unwrap();
         assert_eq!(live_status["active"]["voice_engine_id"], "live-box");
         let removed_status = rt.register_custom_voice_engine(remove_maker.as_object().unwrap(), Some("Emma")).unwrap();
-        assert!(removed_status["changed_by_other"]["text"].as_str().unwrap_or("").contains("box"));
+        assert!(removed_status["changed_by_other"]["details"].to_string().contains("box"));
         rt.configure_voice_stack(clear_think.as_object().unwrap(), None).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }

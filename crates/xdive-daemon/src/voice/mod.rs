@@ -3754,7 +3754,8 @@ mod voice_stack_tests {
                 Some("Emma"),
             )
             .unwrap();
-        let text2 = s2["changed_by_other"]["text"].as_str().unwrap();
+        let told = &s2["changed_by_other"];
+        let text2 = &told["details"].as_array().filter(|each| !each.is_empty()).map_or_else(|| told["text"].as_str().unwrap().to_string(), |each| each.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "));
         assert!(!text2.contains(['\n', '\r', '\x07', '\u{202e}', '\u{2066}', '\u{200f}']), "dirty label in text: {text2:?}");
         assert!(text2.contains("Box evil "), "expected cleaned label prefix in {text2:?}");
         assert!(text2.contains("… off your list."), "expected 40-char cap with … in {text2:?}");

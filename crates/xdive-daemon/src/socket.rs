@@ -1426,7 +1426,7 @@ mod tests {
         let picked = ask("voice_configure_stack", json!({ "voice_engine_id": "far" }), Some("mcp_7")).unwrap();
         assert_eq!(picked["active"]["voice_engine_id"], "far");
         assert_eq!(picked["changed_by_other"]["by"], "An app on this Mac");
-        assert_eq!(picked["changed_by_other"]["text"], "An app on this Mac picked who hears you live: far on your server at far.example.com.");
+        assert_eq!(picked["changed_by_other"]["text"], "An app on this Mac picked far to talk with you live, on your server at far.example.com.");
 
         // An AI can add and pick a maker too, and the notice still keeps what was picked before the first unanswered change.
         ask("voice_register_engine", json!({ "kind": "maker", "id": "box", "base_url": chat_url }), Some("mcp_7")).unwrap();
@@ -1454,10 +1454,10 @@ mod tests {
         state.register_present("mcp_emma_1", json!({ "name": "Emma" }).as_object().unwrap()).unwrap();
         let emma_pick = ask("voice_configure_stack", json!({ "voice_engine_id": "far" }), Some("mcp_emma_1")).unwrap();
         assert_eq!(emma_pick["changed_by_other"]["by"], "Emma");
-        assert_eq!(emma_pick["changed_by_other"]["text"], "Emma picked who hears you live: far on your server at far.example.com.");
+        assert_eq!(emma_pick["changed_by_other"]["text"], "Emma picked far to talk with you live, on your server at far.example.com.");
         let broadcast: Value = serde_json::from_str(&ws_rx.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
         assert_eq!(broadcast["type"], "voice_stack:updated");
-        assert_eq!(broadcast["voice_stack"]["changed_by_other"]["text"], "Emma picked who hears you live: far on your server at far.example.com.");
+        assert_eq!(broadcast["voice_stack"]["changed_by_other"]["text"], "Emma picked far to talk with you live, on your server at far.example.com.");
         state.unsubscribe_ws(ws_id);
         let mark = emma_pick["changed_by_other"]["mark"].as_str().unwrap().to_string();
         let kept = state.answer_voice_stack_change(false, Some(&mark)).unwrap();
@@ -1508,7 +1508,7 @@ mod tests {
         assert_eq!(val["changed_by_other"]["by"], "An app on this Mac");
         assert_eq!(
             val["changed_by_other"]["text"],
-            "An app on this Mac picked who hears you live: sock-far on your server at 10.0.0.4."
+            "An app on this Mac picked sock-far to talk with you live, on your server at 10.0.0.4."
         );
 
         // A non-mcp_ named client on dispatch_op also counts as another app, never the person.
@@ -1523,7 +1523,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pick2["changed_by_other"]["by"], "An app on this Mac");
-        assert_eq!(pick2["changed_by_other"]["text"], "An app on this Mac picked who hears you live: OpenAI Realtime.");
+        assert_eq!(pick2["changed_by_other"]["text"], "An app on this Mac picked OpenAI Realtime to talk with you live.");
 
         // Answering over the socket is refused for everybody: None, non-mcp_ name, mcp_ name, and real UnixStream.
         for client in [None, Some("local-tool"), Some("mcp_7")] {

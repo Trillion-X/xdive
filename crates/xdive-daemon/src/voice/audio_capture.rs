@@ -1608,6 +1608,29 @@ mod tests {
         }
     }
 
+    /// A voice is known by about a second of it. A few words with the pauses between them are one interruption, not one after the other.
+    #[test]
+    fn a_pause_between_two_words_doesnt_begin_the_interruption_again() {
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")]));
+        echo.set_vqe_backend("voice-processing-io");
+        let mut longest = |knows_a_voice: bool, pause_ms: usize| {
+            let mut cap = listening("live_duplex");
+            cap.set_tts_echo(Arc::clone(&echo));
+            echo.mark_tts_started("A long answer that goes on.", 60_000);
+            cap.knows_a_voice = knows_a_voice;
+            let word: Vec<i16> = (0..4_800).map(|i| ((i as f64 * 0.0864).sin() * 9_000.0) as i16).collect();
+            let said: Vec<i16> = (0..5).flat_map(|_| word.iter().copied().chain(vec![0; pause_ms * 16])).collect();
+            said.chunks(320)
+                .flat_map(|piece| cap.feed_16k_samples(piece))
+                .filter_map(|e| if let VadEvent::BargeIn { pcm_16k, .. } = e { Some(pcm_16k.len() / 16) } else { None })
+                .max()
+                .unwrap_or(0)
+        };
+        assert!(longest(true, 200) >= 1_200, "{} ms of their voice at most", longest(true, 200));
+        assert!(longest(true, 1_500) <= 400, "two calls far apart aren't one");
+        assert!(longest(false, 200) <= 700, "without a known voice single knocks don't add up");
+    }
+
     #[test]
     fn talking_on_over_somebody_who_begins_to_speak_keeps_what_was_said_before() {
         let echo = Arc::new(TtsEchoTracker::from_roots(&[Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")]));

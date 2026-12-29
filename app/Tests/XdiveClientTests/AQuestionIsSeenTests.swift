@@ -230,7 +230,7 @@ import Testing
         longModel.tell(
             "Emma picked who hears you: your server at very-long-machine-name.internal.example.com. Juno picked who speaks: your server at 10.0.0.4.",
             id: "voice",
-            button: "Take it back",
+            button: "Undo",
             close: "Keep"
         ) {}
         let longCard = try #require(measure(longModel, screen: narrow))
@@ -241,7 +241,7 @@ import Testing
     @Test func keepWaitsAfterNoticeAppearsAndOverlayBindsNoticeIdentity() async throws {
         let (model, heard) = model()
         var answers: [Bool] = []
-        model.tell("Emma picked who hears you: on this Mac.", id: "voice", mark: "m1", button: "Take it back", close: "Keep") {
+        model.tell("Emma picked who hears you: on this Mac.", id: "voice", mark: "m1", button: "Undo", close: "Keep") {
             answers.append($0)
             return nil
         }
@@ -263,11 +263,11 @@ import Testing
         #expect(snippet.contains(".id(") && snippet.contains("notice.mark"))
 
         var secondAnswers: [Bool] = []
-        model.tell("Emma picked who hears you: on this Mac.", id: "voice", mark: "m1", button: "Take it back", close: "Keep") {
+        model.tell("Emma picked who hears you: on this Mac.", id: "voice", mark: "m1", button: "Undo", close: "Keep") {
             secondAnswers.append($0)
             return nil
         }
-        model.tell("Juno picked who speaks: on this Mac.", id: "voice", mark: "m2", button: "Take it back", close: "Keep") {
+        model.tell("Juno picked who speaks: on this Mac.", id: "voice", mark: "m2", button: "Undo", close: "Keep") {
             secondAnswers.append($0)
             return nil
         }
