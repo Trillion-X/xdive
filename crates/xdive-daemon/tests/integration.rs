@@ -417,7 +417,7 @@ fn decisions_and_idempotent_always_auto_run_rules_socket_and_http() {
     assert_eq!(file_json["version"], 1);
     assert_eq!(file_json["rules"].as_array().unwrap().len(), 1);
     assert_eq!(file_json["rules"][0]["rule_id"], rule_id);
-    assert_eq!(file_json["rules"][0]["approved_by"], "actor:brian");
+    assert_eq!(file_json["rules"][0]["approved_by"], "actor:local");
 
     // Respond AGAIN -> must be IDEMPOTENT (still 1 rule!)
     let resp2 = send_socket(
