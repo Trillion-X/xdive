@@ -230,9 +230,9 @@ impl Listener {
     }
 
     /// Only local recognizers can compare a sound with the names in the room.
-    pub(super) fn local_ears(&self) -> Option<&dyn SttAdapter> {
+    pub(super) fn local_ears(&self) -> Option<&Arc<dyn SttAdapter>> {
         self.engines.iter().find_map(|engine| match &engine.ears {
-            Ears::OnThisMac(ears) if ears.is_installed() && !self.now.went_wrong().contains_key(&engine.id) => Some(ears.as_ref()),
+            Ears::OnThisMac(ears) if ears.is_installed() && !self.now.went_wrong().contains_key(&engine.id) => Some(ears),
             _ => None,
         })
     }

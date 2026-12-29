@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -44,6 +44,9 @@ fn ways_of<'a>(name: &str, mouths: &mut Vec<Option<&'a str>>, mut hears: impl Fn
 /// 322 of 360 reach the right one instead of 276. Of 360 ordinary words 57 call somebody instead of 55. "True" said for itself is 7 behind and more.
 const AS_LIKELY: f32 = 6.0;
 
+/// How long anybody waits to learn whether "yes" was a name. It takes a tenth of a second, but seconds on a busy Mac or while these ears wake.
+const AT_MOST: Duration = Duration::from_millis(400);
+
 /// By the ears that wrote it, and by name.
 type Heard = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
@@ -51,6 +54,8 @@ type Heard = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 pub struct Names {
     heard: Mutex<Option<Heard>>,
     listens: AtomicBool,
+    /// Somebody still finds out whether the last short word was a name. Nobody else gets in line behind that.
+    asks: Arc<AtomicBool>,
 }
 
 fn file() -> PathBuf {
@@ -111,7 +116,17 @@ impl DaemonState {
         if self.spoken_route(rows, heard, None).is_none_or(|route| route["kind"] == "addressed" || route["kind"] == "broadcast") { return heard.into(); }
         let names: Vec<&str> = rows.iter().filter_map(|row| row["name"].as_str()).collect();
         let sign = heard.chars().last().filter(char::is_ascii_punctuation).map(String::from).unwrap_or_default();
-        self.voice_runtime().listener().local_ears().and_then(|ears| ears.likeliest_name(pcm_16k, &names, AS_LIKELY)).map_or_else(|| heard.into(), |name| name + &sign)
+        let Some(ears) = self.voice_runtime().listener().local_ears().cloned() else { return heard.into() };
+        if self.names.asks.swap(true, Ordering::AcqRel) { return heard.into(); }
+        let (asks, (answers, answer)) = (Arc::clone(&self.names.asks), mpsc::channel());
+        let (names, pcm): (Vec<String>, _) = (names.into_iter().map(String::from).collect(), pcm_16k.to_vec());
+        let finds_out = move || {
+            let name = ears.likeliest_name(&pcm, &names.iter().map(String::as_str).collect::<Vec<_>>(), AS_LIKELY);
+            asks.store(false, Ordering::Release);
+            let _ = answers.send(name);
+        };
+        if std::thread::Builder::new().name("xdive-is-it-a-name".into()).spawn(finds_out).is_err() { self.names.asks.store(false, Ordering::Release); }
+        answer.recv_timeout(AT_MOST).ok().flatten().map_or_else(|| heard.into(), |name| name + &sign)
     }
 
     /// Every name that is new to these ears gets said to them once, while nobody talks.
@@ -210,8 +225,8 @@ mod tests {
         assert!(names.as_heard("Emma").is_empty());
     }
 
-    /// Ears that would find "Drew" in every sound, and remember how often they were asked.
-    struct FindsDrew(Arc<std::sync::atomic::AtomicUsize>);
+    /// Ears that would find "Drew" in every sound, and remember how often they were asked. They may need a while for it.
+    struct FindsDrew(Arc<std::sync::atomic::AtomicUsize>, Duration);
 
     impl SttAdapter for FindsDrew {
         fn engine_id(&self) -> &str { "finds-drew" }
@@ -224,6 +239,7 @@ mod tests {
         fn likeliest_name(&self, _: &[i16], names: &[&str], within: f32) -> Option<String> {
             assert_eq!(within, AS_LIKELY);
             self.0.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(self.1);
             names.iter().find(|name| **name == "Drew").map(|name| name.to_string())
         }
         fn reset_utterance(&self) {}
@@ -238,7 +254,7 @@ mod tests {
             enable_native_engines: false, turn_router_dylib: Some(crate::state::tests_router()), http_port: 0, auto_approve_rules_path: dir.join("rules.json"), ..Default::default()
         });
         let asked = Arc::<std::sync::atomic::AtomicUsize>::default();
-        state.voice_runtime().stt_registry().stand_in("parakeet-ultra", Arc::new(FindsDrew(Arc::clone(&asked))));
+        state.voice_runtime().stt_registry().stand_in("parakeet-ultra", Arc::new(FindsDrew(Arc::clone(&asked), Duration::ZERO)));
         let hears = |words: &str| state.or_a_name(words, &[0; 1600]);
         state.register_present("bot-emma", json!({ "name": "Emma" }).as_object().unwrap()).unwrap();
         assert_eq!(hears(" True? "), "True?", "nobody here is called Drew");
@@ -252,6 +268,13 @@ mod tests {
             assert_eq!(hears(words), words, "it calls somebody already, or it is a whole sentence");
         }
         assert_eq!(asked.load(Ordering::Relaxed), before, "and then the ears aren't asked a second time");
+
+        // A "yes" never waits for ears that are busy or asleep, and nobody gets in line behind it.
+        state.voice_runtime().stt_registry().stand_in("parakeet-ultra", Arc::new(FindsDrew(Arc::clone(&asked), AT_MOST * 3)));
+        let began = std::time::Instant::now();
+        assert_eq!(["True?", "True."].map(hears), ["True?", "True."]);
+        assert!(began.elapsed() < AT_MOST * 2, "{:?}", began.elapsed());
+        assert_eq!(asked.load(Ordering::Relaxed), before + 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
