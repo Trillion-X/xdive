@@ -837,7 +837,7 @@ extension SecureFieldMask.Scan {
         let (m, box) = mask { _ in .none }
         m.scan = { _ in .init(rects: fields) }
         let who = Box()
-        m.news(for: who) { who.scans += 1 }
+        m.news(for: who) { _ in who.scans += 1 }
         let scan = {
             box.t += 1
             _ = m.look(.app(42))

@@ -31,6 +31,45 @@ private final class Counter: @unchecked Sendable {
     #expect(sink.latestPicture() === pb)
 }
 
+/// No newer picture comes, and what friends have shows something that is hidden by now.
+@Test func thePictureThatStandsIsBlackAndGoesOut() throws {
+    let counter = Counter()
+    let sink = RoomPictureSink(clock: { 0 }) { counter.add($2) }
+    let old = SafePicturesTests.picture(), pb = SafePicturesTests.picture()
+    sink.push(old)
+    sink.push(pb)
+    #expect(sink.blacken(old))
+    #expect(sink.latestPicture() === pb && counter.delivered == 2, "another one came already")
+    #expect(sink.blacken(pb))
+    #expect(counter.delivered == 3)
+    #expect(SafePicturesTests.light(try #require(sink.latestPicture())).allSatisfy { $0.allSatisfy { $0 == 16 } })
+    let strange = SafePicturesTests.picture(kCVPixelFormatType_32ARGB)
+    sink.push(strange)
+    #expect(!sink.blacken(strange), "nobody knows how to make this one black")
+}
+
+/// While pictures are held friends keep the one they have.
+@Test func whoeverWaitsHearsWhenTheNextPictureWentOut() {
+    let sink = RoomPictureSink(clock: { 0 }) { _, _, _ in }
+    let heard = Counter()
+    sink.afterHold { heard.add(.new) }
+    #expect(heard.delivered == 1, "nobody has a picture yet")
+    sink.push(picture())
+    sink.afterHold { heard.add(.new) }
+    #expect(heard.delivered == 2)
+    sink.hold()
+    sink.afterHold { heard.add(.new) }
+    sink.push(picture())
+    sink.release()
+    #expect(heard.delivered == 2, "that one was dropped")
+    sink.push(picture())
+    #expect(heard.delivered == 3)
+    sink.hold()
+    sink.afterHold { heard.add(.new) }
+    sink.close()
+    #expect(heard.delivered == 4, "the share is over, so nobody sees anything")
+}
+
 @Test func closingStopsEveryDeliveryAtOnce() {
     let counter = Counter()
     let clock = FakeClock()

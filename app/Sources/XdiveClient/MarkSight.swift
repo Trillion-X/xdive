@@ -18,6 +18,8 @@ struct MarkSpotSource {
     var thing: MarkThing
     /// Only these words of the thing's text are meant.
     var words: String?
+    /// All of the thing is meant, though no more of it was in sight than `rect`.
+    var isWhole = false
 }
 
 enum MarkThing {
@@ -33,7 +35,7 @@ enum MarkThing {
 
 /// What one spot checks out as before the answer: where it is, and how it is looked at again; or why it is refused.
 enum MarkSpotCheck {
-    case ok(CGRect, (@Sendable () -> MarkPlace)?)
+    case ok(MarkSpot)
     case refused(String)
 }
 
@@ -120,11 +122,48 @@ final class MarkSight: @unchecked Sendable {
 struct MarkThingLook {
     let node: AXNode
     let share: CGRect
+    /// All of the thing is meant, not only the share that was in sight. How large it was then.
+    let isWhole: Bool, size: CGSize
     let sight: MarkSight
 
     func place() -> MarkPlace {
-        guard let snapshot = ElementReader.snapshot(node), let frame = MarkSight.frame(snapshot.frame) else { return .gone }
+        guard let snapshot = ElementReader.snapshot(node), let frame = MarkSight.frame(snapshot.frame) else {
+            // No answer in time doesn't mean that it's gone.
+            return now() == .silent && SecureFieldMask.shared.isRunning(node.pid) ? .silent : .gone
+        }
         let rect = MarkSight.rect(share, in: frame)
         return sight.covered(CGPoint(x: rect.midX, y: rect.midY), owner: snapshot.pid) ? .hidden : .at(rect)
+    }
+
+    /// Where all that may be meant is, for whoever hides it in every picture.
+    func now() -> SecureFieldMask.Field.Now {
+        let now = SecureFieldMask.now(node.element)
+        guard case .here(let place, _) = now else { return now }
+        let rect = part(of: place)
+        return [rect.minX, rect.minY, rect.width, rect.height].allSatisfy(\.isFinite) ? .here(rect, isSecure: false) : .silent
+    }
+
+    /// The share, as long as the thing is as large as it was: in one of another size it may be anywhere.
+    func part(of place: CGRect) -> CGRect {
+        let isSame = max(abs(place.width - size.width), abs(place.height - size.height)) <= ElementCheck.tolerance
+        return isWhole || !isSame ? place : MarkSight.rect(share, in: place)
+    }
+}
+
+extension SecureFieldMask.Field {
+    /// What a mark covers: one block over all of its spots, as the person sees it, with `room` on every side. It goes where they go. What
+    /// lies on no thing stands still.
+    init(covering spots: [MarkSpot], room: CGFloat) {
+        @Sendable func block(_ rects: [CGRect]) -> CGRect { rects.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -room, dy: -room) }
+        let app = spots.first { $0.now != nil }?.app
+        self.init(pid: app ?? SecureFieldMask.nobody, id: 0, isSecure: app == nil, rect: block(spots.map(\.rect)))
+        guard app != nil else { return }
+        now = {
+            let all = spots.map { $0.now?() ?? .here($0.rect, isSecure: false) }
+            guard !all.contains(.silent) else { return .silent }
+            let here = all.compactMap { one -> CGRect? in if case .here(let rect, _) = one { rect } else { nil } }
+            return here.isEmpty ? .gone : .here(block(here), isSecure: false)
+        }
+        isSeen = { !spots.allSatisfy { $0.look?() == .hidden } }
     }
 }

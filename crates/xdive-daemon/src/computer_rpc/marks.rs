@@ -52,6 +52,7 @@ struct Kind {
     counts: bool,
     #[serde(default)]
     keeps: bool,
+    then: Option<String>,
 }
 
 /// What more than one thing in `at` means.
@@ -319,6 +320,8 @@ impl ComputerRpcHub {
             return Err(no(told.join("\n")));
         }
         told.push(stay(&drawn));
+        // Said once, however many there are.
+        told.extend(rows().kinds.iter().filter(|kind| drawn.iter().any(|mark| mark.wire["kind"] == kind.id.as_str())).filter_map(|kind| kind.then.clone()));
         if let Some(word) = asked.iter().find_map(|mark| mark.unknown.as_ref()) {
             let kinds: Vec<&str> = rows().kinds.iter().map(|kind| kind.id.as_str()).collect();
             told.push(format!("There is no \"{word}\", so it is another kind. kind takes {}.", kinds.join(", ")));

@@ -5,7 +5,8 @@ import ScreenCaptureKit
 import ShareLiveData
 import XdiveCore
 
-/// The pictures of a screen or a window on their way to friends. The video never stops: where a password is, it is black.
+/// The pictures of a screen or a window on their way to friends. The video never stops: where a password is, or a mark that covers
+/// something, it is black.
 ///
 /// Sometimes the app can't tell where a secret goes that somebody types. Then the windows of the app that has the keyboard are
 /// black for as long as the Mac says that one is typed.
@@ -29,16 +30,15 @@ final class SafePictures: @unchecked Sendable {
     private let queue: DispatchQueue
 
     /// `isLeftOut`: a window that is not in these pictures.
-    init(_ shared: Shared, queue: DispatchQueue, isLeftOut: @escaping (SecureFieldMask.Window) -> Bool = { $0.pid == getpid() },
-         look: @escaping (SecureFieldMask.Scope, _ shown: Double, _ changed: [CGRect]?, (SecureFieldMask.Window) -> Bool) -> SecureFieldMask.Found = {
-             SecureFieldMask.shared.look($0, since: $1, changed: $2, without: $3)
-         },
+    init(_ shared: Shared, queue: DispatchQueue, mask: SecureFieldMask = .shared, isLeftOut: @escaping (SecureFieldMask.Window) -> Bool = { $0.pid == getpid() },
+         look: ((SecureFieldMask.Scope, _ shown: Double, _ changed: [CGRect]?, (SecureFieldMask.Window) -> Bool) -> SecureFieldMask.Found)? = nil,
          windows: @escaping (pid_t) -> [PictureGate.Window] = { ScreenCapturer.windowBounds(pid: $0) },
          frame: @escaping (CGWindowID) -> CGRect? = { RoomVideoSender.windowFrame($0) },
          display: @escaping (CGDirectDisplayID) -> DisplayGeometry? = { Displays.geometry(for: $0) },
          isFromBefore: @escaping (UInt64) -> Bool = { _ in false }, onPicture: @escaping (CVPixelBuffer) -> Void) {
         (self.shared, self.queue, self.frame, self.display, self.isFromBefore, self.onPicture) = (shared, queue, frame, display, isFromBefore, onPicture)
-        gate = PictureGate(queue: queue, ask: { now, shown, changed in
+        let look = look ?? { mask.look($0, since: $1, changed: $2, without: $3) }
+        gate = PictureGate(queue: queue, mask: mask, isForPeople: true, ask: { now, shown, changed in
             func found(_ scope: SecureFieldMask.Scope, _ changed: [CGRect]?) -> SecureFieldMask.Found {
                 var found = look(scope, shown, changed, isLeftOut)
                 if case .hold(let why) = found.verdict { found.verdict = .mask(found.known + Self.unknown(why, now, in: scope, windows)) }
@@ -51,7 +51,7 @@ final class SafePictures: @unchecked Sendable {
             if its.servesOnce, frame(id) != place { its.isTooOld = true }  // or in the middle of the look
             return .init(found: its.counted(from: place.origin))
         }, fields: { if case .mask(let fields) = $0.verdict { fields } else { nil } })
-        gate.pass = { [weak self] picture, cover in self?.hand(picture, cover) }
+        gate.pass = { [weak self] picture, cover in self?.hand(picture, cover) ?? false }
     }
 
     static let everything = CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6)
@@ -83,15 +83,16 @@ final class SafePictures: @unchecked Sendable {
     /// Nobody gets anything after this.
     func close() {
         queue.async { [self] in
-            gate.pass = { _, _ in }
+            gate.pass = { _, _ in false }
             gate.rest()
         }
     }
 
-    private func hand(_ picture: PictureGate.Picture, _ cover: [LiveArea]) {
-        guard !isFromBefore(picture.shownAt) else { return }
-        guard !cover.isEmpty else { return onPicture(picture.pixels) }
-        if let safe = black.copy(of: picture.pixels, black: cover) { onPicture(safe) }
+    /// False: nobody gets it.
+    private func hand(_ picture: PictureGate.Picture, _ cover: [LiveArea]) -> Bool {
+        guard !isFromBefore(picture.shownAt), let safe = cover.isEmpty ? picture.pixels : black.copy(of: picture.pixels, black: cover) else { return false }
+        onPicture(safe)
+        return true
     }
 
     /// The computer's own clock. A time that is none counts as now.

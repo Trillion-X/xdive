@@ -10,7 +10,10 @@ final class RoomSharedScreen {
     let surfaceID: String
     private let tracks: [RoomPictureWay: RTCVideoTrack]
     private let backend: any ActorSurfaceBufferCaptureBackend
-    private let sink: RoomPictureSink
+    let sink: RoomPictureSink
+    private let mask: SecureFieldMask
+    /// The picture friends keep while macOS gives no recording.
+    private var kept: CVPixelBuffer?
     private var token: ActorSurfaceStreamToken?
     /// Asks macOS again for a recording that ended, so many seconds after that.
     private var again: Task<Void, Never>?
@@ -27,8 +30,8 @@ final class RoomSharedScreen {
     private let onEnded: @MainActor (String) -> Void
 
     init(surfaceID: String, keepOut: ScreenKeepOutInputs, factory: RTCPeerConnectionFactory,
-         backend: any ActorSurfaceBufferCaptureBackend, retryGap: Double, onEnded: @escaping @MainActor (String) -> Void) {
-        (self.surfaceID, self.backend, self.retryGap, self.onEnded, keepOutNow) = (surfaceID, backend, retryGap, onEnded, keepOut)
+         backend: any ActorSurfaceBufferCaptureBackend, mask: SecureFieldMask, retryGap: Double, onEnded: @escaping @MainActor (String) -> Void) {
+        (self.surfaceID, self.backend, self.mask, self.retryGap, self.onEnded, keepOutNow) = (surfaceID, backend, mask, retryGap, onEnded, keepOut)
         // The shared encoder knows itself how a screen is sent best. WebRTC's own ones have to be told that it is one.
         let sources = RoomPictureWay.allCases.map { way in (way, factory.videoSource(forScreenCast: way == .own)) }
         tracks = Dictionary(uniqueKeysWithValues: sources.map { way, source in (way, factory.videoTrack(with: source, trackId: "xdive-screen-\(surfaceID)-\(way)")) })
@@ -37,6 +40,13 @@ final class RoomSharedScreen {
             SharedVideoEncoder.mark(picture, screen: surfaceID)
             let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: picture), rotation: ._0, timeStampNs: timeStampNs)
             for (way, source, capturer) in takers where reason != .sharper || way == .shared { source.capturer(capturer, didCapture: frame) }
+        }
+        // The recording hides what has to be hidden. This is about the picture friends have when none comes from there.
+        mask.news(for: self) { [weak self] isHidden in
+            Task { @MainActor in
+                guard let self else { return isHidden() }
+                if self.sink.blacken(self.kept) { self.sink.afterHold(isHidden) }
+            }
         }
     }
 
@@ -87,7 +97,7 @@ final class RoomSharedScreen {
             token?.stop()
             return false
         }
-        self.token = token
+        (self.token, kept) = (token, nil)
         if keepOutNow != startedWith {
             // The choice changed while the capture was starting: the filter it began with is out of date.
             sink.hold()
@@ -97,10 +107,11 @@ final class RoomSharedScreen {
     }
 
     /// macOS ended the recording of a display, for example while it slept. It is asked for again for half a minute, the same way as
-    /// before: friends keep the last picture until then, and never get one that wasn't checked for passwords.
+    /// before: friends keep the last picture until then, and never get one that wasn't checked for passwords. When something else has to be
+    /// hidden meanwhile, it is black.
     private func recordAgain(_ actorID: String, _ scopeID: String, _ scopeTarget: String?) {
         guard !isStopped else { return }
-        token = nil
+        (token, kept) = (nil, sink.latestPicture())
         again = Task { [weak self, retryGap] in
             for _ in 0..<30 {
                 try? await Task.sleep(for: .seconds(retryGap))
@@ -113,6 +124,8 @@ final class RoomSharedScreen {
 
     func stop() {
         isStopped = true
+        mask.news(for: self, nil)
+        kept = nil
         keepOutWatch.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         keepOutWatch = []
         keepOutTimer?.cancel()

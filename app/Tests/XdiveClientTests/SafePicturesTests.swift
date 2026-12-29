@@ -39,7 +39,8 @@ import Testing
         let from = CVPixelBufferGetBaseAddressOfPlane(picture, 0)!, row = CVPixelBufferGetBytesPerRowOfPlane(picture, 0)
         let step = CVPixelBufferIsPlanar(picture) ? 1 : 4
         return (0..<CVPixelBufferGetHeight(picture)).map { y in
-            (0..<CVPixelBufferGetWidth(picture)).map { from.load(fromByteOffset: y * row + $0 * step, as: UInt8.self) }
+            let line = UnsafeRawBufferPointer(start: from + y * row, count: CVPixelBufferGetWidth(picture) * step)
+            return step == 1 ? Array(line) : stride(from: 0, to: line.count, by: step).map { line[$0] }
         }
     }
 

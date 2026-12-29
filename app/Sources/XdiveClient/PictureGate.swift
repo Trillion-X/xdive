@@ -73,6 +73,8 @@ final class PictureGate {
     var rests = 0.6
 
     let queue: DispatchQueue
+    /// Who knows what has to be hidden.
+    private let mask: SecureFieldMask
     var bound: () -> ProcessIdentity? = { nil }
     lazy var moment: () -> Moment = { [weak self] in
         Moment(front: Apps.frontmost?.processIdentifier, isSecret: IsSecureEventInputEnabled(), bound: self?.bound())
@@ -85,8 +87,8 @@ final class PictureGate {
     var fields: (SecureFieldMask.Found) -> [CGRect]?
     /// False: what was shared is gone, so nothing of it is shown any more.
     var mayShow: () -> Bool = { true }
-    /// A picture that may be seen, once `cover` is black in it.
-    var pass: (Picture, _ cover: [LiveArea]) -> Void = { _, _ in }
+    /// A picture that may be seen, once `cover` is black in it. False: nobody gets it.
+    var pass: (Picture, _ cover: [LiveArea]) -> Bool = { _, _ in true }
     /// A picture that nobody will see, so nobody knows what changed in it.
     var lost: () -> Void = {}
     /// Takes a picture of how it looks now and brings it here, and says when that is over. By itself none comes while nothing changes.
@@ -116,16 +118,29 @@ final class PictureGate {
     /// When the screen showed the newest picture that came.
     private var newest: UInt64 = 0
     private var round = 0
-    /// What went through last.
-    private var last: (picture: Picture, cover: [LiveArea], at: Double)?
+    /// What went through last. Nobody got it when `cover` is nil.
+    private var last: (picture: Picture, cover: [LiveArea]?, at: Double)?
     private var watchesRest = false
+    /// So often something else had to be hidden than was known. An answer from before that counts for no picture.
+    private var news = 0
+    /// Who waits until nobody sees a picture any more that was let through before the last news.
+    private var untold: [() -> Void] = []
 
-    init(queue: DispatchQueue, ask: @escaping Ask, fields: @escaping (SecureFieldMask.Found) -> [CGRect]?) {
-        (self.queue, self.ask, self.fields) = (queue, ask, fields)
-        SecureFieldMask.shared.news(for: self) { [weak self] in self?.queue.async { self?.askAgain() } }
+    /// `isForPeople`: whoever covers something waits until none of them sees a picture from before that. Nobody waits for an AI's picture: none
+    /// may come for minutes.
+    init(queue: DispatchQueue, mask: SecureFieldMask = .shared, isForPeople: Bool = false, ask: @escaping Ask,
+         fields: @escaping (SecureFieldMask.Found) -> [CGRect]?) {
+        (self.queue, self.mask, self.ask, self.fields) = (queue, mask, ask, fields)
+        mask.news(for: self) { [weak self] isHidden in
+            guard let self, isForPeople else {
+                self?.queue.async { self?.hideMore() }
+                return isHidden()
+            }
+            self.queue.async { self.hideMore(isHidden) }
+        }
     }
 
-    deinit { SecureFieldMask.shared.news(for: self, nil) }
+    deinit { mask.news(for: self, nil) }
 
     /// Every picture before this one went through.
     var isEmpty: Bool { next == nil && asked == nil && dropped == nil }
@@ -144,6 +159,7 @@ final class PictureGate {
         round += 1
         (next, asked, dropped, last, answer, changed, newest) = (nil, nil, nil, nil, nil, nil, 0)
         (isAsking, asksAgain, watchesRest, waitsForNewer, notBefore) = (false, false, false, false, 0)
+        untold = []  // the last picture may stand where it went, so nobody hears that it is hidden
     }
 
     private func go() {
@@ -165,13 +181,17 @@ final class PictureGate {
     private func find(_ moment: Moment, _ t: Double) {
         guard !isAsking else { return }
         isAsking = true
-        let round = round, ask = ask, places = changed, shown = (asked ?? last?.picture).map { Double($0.shownAt) / 1e9 } ?? t
+        let round = round, news = news, ask = ask, places = changed, shown = (asked ?? last?.picture).map { Double($0.shownAt) / 1e9 } ?? t
         changed = []
         beside.async { [weak self, queue] in
             let value = ask(moment, shown, places)
             queue.async {
                 guard let self, self.round == round else { return }
                 self.isAsking = false
+                guard self.news == news else {  // asked before anybody knew of what has to be hidden now
+                    (self.asksAgain, self.changed) = (false, nil)
+                    return self.find(self.moment(), self.now())
+                }
                 self.answer = (value, moment, t)
                 self.took = self.now() - t
                 if let picture = self.asked {
@@ -240,8 +260,8 @@ final class PictureGate {
     private func show(_ picture: Picture, _ answer: Answer) -> Bool {
         guard mayShow(), let fields = fields(answer.found) else { return false }
         if let cover = Self.covers(fields: fields, windows: answer.windows, on: picture) {
-            last = (picture, cover, now())
-            pass(picture, cover)
+            last = (picture, pass(picture, cover) ? cover : nil, now())
+            tellHidden()
             watchRest()
         } else {
             last = nil
@@ -252,12 +272,34 @@ final class PictureGate {
 
     /// What went through last goes through once more, when something else must be black in it by now.
     private func mend(_ answer: Answer) {
-        guard let l = last, mayShow(), case .mask(let fields) = answer.found.verdict, let cover = Self.covers(fields: fields, windows: answer.windows, on: l.picture),
-              !cover.elementsEqual(l.cover, by: { $0.x == $1.x && $0.y == $1.y && $0.w == $1.w && $0.h == $1.h }) else { return }
-        last = (l.picture, cover, l.at)
-        var again = l.picture
-        again.changed = nil
-        pass(again, cover)
+        guard let l = last, mayShow(), case .mask(let fields) = answer.found.verdict, let cover = Self.covers(fields: fields, windows: answer.windows, on: l.picture) else { return }
+        if l.cover?.elementsEqual(cover, by: { $0.x == $1.x && $0.y == $1.y && $0.w == $1.w && $0.h == $1.h }) != true {
+            var again = l.picture
+            again.changed = nil
+            last = (l.picture, pass(again, cover) ? cover : nil, l.at)
+        }
+        guard !untold.isEmpty else { return }
+        guard answer.found.isTooOld, getNewer != nil else { return tellHidden() }
+        // Nobody can say where it was in this picture. So a newer one is taken, and only that one counts.
+        guard dropped == nil else { return }
+        dropped = l.picture
+        if !waitsForNewer { wait(Self.newerAfter) }
+    }
+
+    /// Something else has to be hidden than was known, so what was found out before counts no more. `isHidden`: whoever looks sees no picture
+    /// any more that was let through before now.
+    func hideMore(_ isHidden: @escaping () -> Void = {}) {
+        (answer, news) = (nil, news + 1)
+        guard last != nil else { return isHidden() }
+        untold.append(isHidden)
+        askAgain()
+    }
+
+    private func tellHidden() {
+        guard last?.cover != nil else { return }  // the one from before is still there
+        let all = untold
+        untold = []
+        for tell in all { tell() }
     }
 
     /// The question about what went through last, once more: the screen rests, or somebody knows more by now.

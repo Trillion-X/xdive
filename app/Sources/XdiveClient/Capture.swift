@@ -555,7 +555,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         if let alone, alone.window.id == window.id { return Alone(window: window, mask: alone.mask, isWhole: alone.isWhole) }
         let (mask, isWhole) = maskAlone(window)
         mask.onLog = { [weak self] in self?.onLog?($0) }
-        mask.news(for: self) { [weak self] in self?.queue.async { self?.live?.gate.askAgain() } }
+        mask.news(for: self) { [weak self] isHidden in
+            self?.queue.async { self?.live?.gate.hideMore() }
+            isHidden()
+        }
         return Alone(window: window, mask: mask, isWhole: isWhole)
     }
     /// Every connected display. Replaceable in tests.

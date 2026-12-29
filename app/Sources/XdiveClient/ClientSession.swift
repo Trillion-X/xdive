@@ -296,6 +296,9 @@ public final class ClientSession {
     /// Silences whoever speaks (Esc).
     public var beQuiet: () -> Void = {}
 
+    /// What is black in the pictures of this screen: passwords, and what marks cover. A seam for tests.
+    var mask = SecureFieldMask.shared
+
     /// For a mark at a point: the window under it and the password fields of
     /// the app to check (frames only). Tests replace it so they never read the real screen.
     public var drawLookup: (_ at: CGPoint, _ pid: pid_t?, _ window: Bool) -> (window: (id: UInt32, origin: CGPoint, pid: pid_t)?, fields: [CGRect]) = { p, pid, window in

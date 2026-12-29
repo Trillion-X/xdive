@@ -562,6 +562,8 @@ public final class RoomVideoSender {
     public static let noPicture = "no picture"
     /// How long after macOS ended a recording it is asked for again.
     var retryGap = 1.0
+    /// What has to be hidden on this screen.
+    var mask = SecureFieldMask.shared
     /// The longer side of the picture, in pixels, at most. Shown at the real size up to this.
     public static let maxEdgePx = 3840
     /// Pictures a second. The screen is captured no faster than this.
@@ -679,7 +681,7 @@ public final class RoomVideoSender {
     var relayWaiterCount: Int { relayWaiters.count }
     private var dataChannels: [RoomDataChannel] = RoomVideoSender.parseDataChannels(nil)
     /// The screens this Mac shares in this room, by surface id. A host starts with one; a guest with none.
-    private var shares: [String: RoomSharedScreen] = [:]
+    private(set) var shares: [String: RoomSharedScreen] = [:]
     private var tickCount = 0
     public init(
         captureBackend: any ActorSurfaceBufferCaptureBackend = ScreenCaptureKitSurfaceBackend.shared,
@@ -777,7 +779,7 @@ public final class RoomVideoSender {
     /// Kept in `shares` from the start, so a stop or a keep-out choice made while the capture starts reaches it.
     private func capture(_ id: String, scopeID: String, scopeTarget: String?, keepOut: ScreenKeepOutInputs,
                          onEnded: @escaping @MainActor (String) -> Void) async -> Bool {
-        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, retryGap: retryGap, onEnded: onEnded)
+        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, mask: mask, retryGap: retryGap, onEnded: onEnded)
         shares[id] = share
         let started = await share.start(actorID: isGuest ? selfID : target?.actorID ?? "", scopeID: scopeID, scopeTarget: scopeTarget)
         if !started, shares[id] === share { shares[id] = nil }

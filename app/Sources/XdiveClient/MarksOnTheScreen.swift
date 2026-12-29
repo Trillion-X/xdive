@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ScreenLookMacChrome
 import XdiveCore
+import os
 
 /// What an AI draws on the screen (`mark.show`, `mark.clear`): each spot is checked, the AI is told what will be seen, then
 /// `LiveMarks` draws it.
@@ -17,9 +18,9 @@ extension ClientSession {
             events.log("cmd \(m.cmd_id): delivered again, not run")
             return
         }
-        // A program without a screen: every mark is ok, and nothing is drawn.
+        // A program without a screen: every mark is ok, and nothing is drawn. So nothing is covered either.
         guard let o = overlay else {
-            answer(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: true) }, cleared: nil))
+            answer(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: $0.kind != .cover, why: $0.kind == .cover ? "seen" : nil) }, cleared: nil))
             return
         }
         if o.screenLayer.isPaused {
@@ -33,14 +34,33 @@ extension ClientSession {
         let sight = MarkSight(), around = tables.newest.compactMap { MarkSight.frame($0.snapshot.frame) }
         axWork.async { [weak self] in
             guard let self else { return }
-            let checked = requests.map { self.checkMark($0, sight: sight) }
-            DispatchQueue.main.async {
+            self.hideCovered(requests.map { self.checkMark($0, sight: sight) }) { checked in
                 MainActor.assumeIsolated { () -> Void in
                     let isSeen = o.things.shows(m.by)
                     self.answer(m.cmd_id, MarkResult(marks: checked.map { isSeen ? $0.0 : MarkOutcome(id: $0.0.id, ok: false, why: "hidden") }, cleared: nil))
                     if isSeen { o.marks.show(checked.compactMap { $0.1 }, around: around, now: BuddyModel.now) }
                 }
             }
+        }
+    }
+
+    /// What a mark covers is black for everybody who watches this screen before its AI hears that it is covered. When somebody could
+    /// still see it, nothing is drawn, and the AI hears that. `then` runs on main.
+    private func hideCovered(_ checked: [(MarkOutcome, NewMark?)], then: @escaping ([(MarkOutcome, NewMark?)]) -> Void) {
+        var checked = checked
+        let look: MarkLook = MacLook.current.rows()
+        let all = DispatchGroup(), seen = OSAllocatedUnfairLock(initialState: Set<Int>())
+        for index in checked.indices {
+            guard let mark = checked[index].1, mark.kind == .cover, !mark.at.isEmpty else { continue }
+            all.enter()
+            checked[index].1?.cover = mask.cover(.init(covering: mark.at, room: CGFloat(look.room.cover))) { isBlack in
+                if !isBlack { seen.withLock { _ = $0.insert(index) } }
+                all.leave()
+            }
+        }
+        all.notify(queue: .main) { [checked] in
+            let still = seen.withLock { $0 }
+            then(checked.enumerated().map { still.contains($0) ? (MarkOutcome(id: $1.0.id, ok: false, why: "seen"), nil) : $1 })
         }
     }
 
@@ -70,7 +90,8 @@ extension ClientSession {
             return MarkSpotSource(rect: rect, thing: .missing, words: spot.words)
         }
         let own = entry.snapshot.pid == getpid() ? OwnThing.all.first { $0.key == entry.snapshot.name } : nil
-        return MarkSpotSource(rect: rect, thing: own.map { .own($0, listed: listed) } ?? .node(entry.ref, listed: listed), words: spot.words)
+        let its = entry.info, isWhole = spot.words == nil && [spot.x, spot.y, spot.w, spot.h] == [its.x, its.y, its.w, its.h].map(Double.init)
+        return MarkSpotSource(rect: rect, thing: own.map { .own($0, listed: listed) } ?? .node(entry.ref, listed: listed), words: spot.words, isWhole: isWhole)
     }
 
     /// One mark, checked off the main thread. A refused spot refuses the mark and says which spot and why.
@@ -80,14 +101,14 @@ extension ClientSession {
         for (index, source) in request.at.enumerated() {
             switch checkMarkSpot(source, sight: sight) {
             case .refused(let why): return (MarkOutcome(id: id, ok: false, why: why, spot: index), nil)
-            case .ok(let rect, let look): spots.append(MarkSpot(rect: rect, look: look))
+            case .ok(let spot): spots.append(spot)
             }
         }
         var to: MarkSpot?
         if let source = request.to {
             switch checkMarkSpot(source, sight: sight) {
             case .refused(let why): return (MarkOutcome(id: id, ok: false, why: why, spot: request.at.count), nil)
-            case .ok(let rect, let look): to = MarkSpot(rect: rect, look: look)
+            case .ok(let spot): to = spot
             }
         }
         let look: MarkLook = MacLook.current.rows()
@@ -107,6 +128,7 @@ extension ClientSession {
         var rect = source.rect
         var owner: pid_t?
         var look: (@Sendable () -> MarkPlace)?
+        var now: (@Sendable () -> SecureFieldMask.Field.Now)?
         var thingless = false
         switch source.thing {
         case .missing:
@@ -135,14 +157,15 @@ extension ClientSession {
             }
             rect = MarkSight.rect(share, in: frame)
             owner = snapshot.pid
-            let thing = MarkThingLook(node: node, share: share, sight: sight)
+            let thing = MarkThingLook(node: node, share: share, isWhole: source.isWhole, size: frame.size, sight: sight)
             look = { thing.place() }
+            if snapshot.pid != getpid() { now = { thing.now() } }  // xDive's own are never asked beside main
         }
         let middle = CGPoint(x: rect.midX, y: rect.midY)
         guard sight.onDisplay(middle) else { return .refused("off_screen") }
         let found = drawLookup(middle, owner, thingless)
         if SecureFields.covers(rect, fields: found.fields) { return .refused("password") }
         if sight.covered(middle, owner: owner ?? found.window?.pid) { return .refused("covered") }
-        return .ok(rect, look)
+        return .ok(MarkSpot(rect: rect, look: look, now: now, app: owner))
     }
 }

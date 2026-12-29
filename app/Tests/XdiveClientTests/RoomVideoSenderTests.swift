@@ -18,6 +18,8 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
     private(set) var windowStarts = 0
     private(set) var stops = 0
     private(set) var ends: [@Sendable (String) -> Void] = []
+    /// Where the pictures of the newest recording go.
+    private(set) var gives: (@Sendable (CVPixelBuffer) -> Void)?
     var windows: [ActorSurfaceWindowCandidate] = []
     /// Without Accessibility nobody can say where a password is. And macOS may give no recording.
     var hidesPasswords = true, givesNone = false
@@ -59,6 +61,7 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
         displayStarts += 1
         displayKeepOut.append(keepOut)
         ends.append(onEnded)
+        gives = onBuffer
         lock.unlock()
         await onDisplayStart?()
         if givesNone { return nil }
@@ -470,6 +473,41 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     #expect(await roomSettles { !sender.isRunning })
     try await Task.sleep(for: .milliseconds(80))
     #expect(reasons.values.last == ScreenCaptureKitSurfaceBackend.stoppedInMacOS && capture.displayStarts == last)
+}
+
+/// The screen sleeps, and friends keep the last picture. An AI covers something that is in it.
+@MainActor
+@Test func whatIsCoveredWhileNoRecordingComesDoesNotStayInTheLastPicture() async throws {
+    let capture = FakeBufferCapture(), sender = RoomVideoSender(captureBackend: capture, room: FakeRoom())
+    (sender.retryGap, sender.mask) = (0.02, SecureFieldMask())
+    #expect(await sender.start(target: target(), onStopped: { _ in }))
+    let sink = try #require(sender.shares.values.first).sink
+    func isBlack() -> Bool { sink.latestPicture().map { SafePicturesTests.light($0).allSatisfy { $0.allSatisfy { $0 == 16 } } } == true }
+    func cover() async -> (SecureFieldMask.Cover?, Bool) {
+        var its: SecureFieldMask.Cover?
+        let place = SecureFieldMask.Field(covering: [MarkSpot(rect: CGRect(x: 10, y: 10, width: 20, height: 20))], room: 2)
+        let isHidden = await withCheckedContinuation { done in its = sender.mask.cover(place, within: 20) { done.resume(returning: $0) } }
+        return (its, isHidden)
+    }
+    capture.gives?(SafePicturesTests.picture())
+    let first = await cover()
+    #expect(first.1 && !isBlack(), "the recording sees to it as long as there is one")
+    capture.givesNone = true
+    let before = capture.displayStarts
+    capture.ends[capture.ends.count - 1]("Virtual display disconnected")
+    #expect(await roomSettles { capture.displayStarts > before })
+    #expect(!isBlack(), "friends keep the last picture")
+    let second = await cover()
+    #expect(second.1 && isBlack())
+    // The recording comes back, and so does the picture.
+    capture.givesNone = false
+    let then = capture.displayStarts
+    #expect(await roomSettles { capture.displayStarts > then })
+    capture.gives?(SafePicturesTests.picture())
+    #expect(!isBlack())
+    let third = await cover()
+    #expect(third.1 && !isBlack())
+    sender.stop()
 }
 
 @MainActor

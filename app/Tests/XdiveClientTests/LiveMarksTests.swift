@@ -194,6 +194,51 @@ final class MarkCount: @unchecked Sendable {
         #expect(day.marks.shown.first?.id == "m2")
     }
 
+    /// An AI covers a whole list, a dozen lines at a time, and then draws on.
+    @Test func whatCoversSomethingNeverMakesWay() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        let covers = (1...15).map { NewMark(id: "c\($0)", by: "chat-Ada", kind: .cover, at: [MarkDay.spot(100, 100)], says: "Hidden") }
+        day.marks.show(covers + (1...13).map { MarkDay.circle("m\($0)", at: MarkDay.spot(100, 100)) }, now: day.now)
+        day.pass(0.5)
+        #expect(day.marks.shown.filter { $0.kind == .cover }.count == 15)
+        #expect(day.marks.shown.first { $0.kind == .circle }?.id == "m2")
+    }
+
+    /// A busy app doesn't answer in time.
+    @Test func aMarkStaysWhereItIsWhileItsAppSaysNothing() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        let box = MarkPlaceBox(.at(CGRect(x: 100, y: 100, width: 120, height: 40))), further = CGRect(x: 150, y: 130, width: 120, height: 40)
+        let spot = MarkSpot(rect: CGRect(x: 100, y: 100, width: 120, height: 40), look: { box.place })
+        day.marks.show([NewMark(id: "c", by: "chat-Ada", kind: .cover, at: [spot], says: "Hidden")], now: day.now)
+        box.place = .at(further)
+        day.pass(0.5)
+        box.place = .silent
+        day.pass(3)
+        #expect(day.marks.shown.first?.thing == further && day.marks.shown.first?.opacity == 1)
+        box.place = .gone
+        day.pass(0.5)
+        #expect(day.marks.shown.isEmpty)
+    }
+
+    /// In the pictures friends get it is black as long as the mark can be seen.
+    @Test func whatItCoversIsLetGoWithTheMark() {
+        let day = MarkDay(), mask = SecureFieldMask()
+        day.marks.lead = nil
+        weak var held: SecureFieldMask.Cover?
+        do {
+            let cover = mask.cover(.init(covering: [MarkDay.spot(100, 100)], room: 2)) { _ in }
+            held = cover
+            day.marks.show([NewMark(id: "c", by: "chat-Ada", kind: .cover, at: [MarkDay.spot(100, 100)], says: "Hidden", cover: cover)], now: day.now)
+        }
+        day.pass(0.5)
+        day.marks.clear(by: "chat-Ada", ids: [])
+        #expect(held != nil, "it only begins to fade")
+        day.pass(1)
+        #expect(day.marks.shown.isEmpty && held == nil)
+    }
+
     @Test func clearTakesOnlyThisAIsMarks() {
         let day = MarkDay()
         day.marks.lead = nil

@@ -22,8 +22,9 @@ final class LivePictures {
         (self.screen, self.gate) = (screen, gate)
         gate.lost = { [weak self] in self?.lose() }
         gate.pass = { [weak self] picture, cover in
-            guard let self else { return }
+            guard let self else { return false }
             self.put(picture, cover: cover, everywhere: self.gate.now() - self.comparedAll >= 1)
+            return true
         }
     }
 

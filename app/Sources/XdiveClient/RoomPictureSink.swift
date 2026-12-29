@@ -1,5 +1,6 @@
 import CoreVideo
 import Foundation
+import ShareLiveData
 
 /// Hands each picture to WebRTC from the capture queue. Lock-protected, so the main actor is never waited for:
 /// a busy interface cannot stall the picture or hold capture buffers. close() ends delivery at once, from any thread.
@@ -29,6 +30,8 @@ final class RoomPictureSink: @unchecked Sendable {
     private var handed = 0
     /// A keep-out choice is being applied: no picture is kept or sent until the new filter is in.
     private var held = false
+    /// Who waits for the next picture.
+    private var waiting: [() -> Void] = []
     /// When the last new one came, or somebody who has none yet, and what makes the last one sharper after that.
     private var changedAt = 0.0
     private var sharpening: DispatchSourceTimer?
@@ -49,6 +52,35 @@ final class RoomPictureSink: @unchecked Sendable {
         longest = max(CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer))
         send(.new)
         sharpen()
+        tellWaiting()
+    }
+
+    /// Holding the lock.
+    private func tellWaiting() {
+        for tell in waiting { tell() }
+        waiting = []
+    }
+
+    // MARK: Hidden
+
+    /// No other picture comes for now, and this one may show what has to be hidden by now. So it is black. False: that couldn't be done.
+    func blacken(_ picture: CVPixelBuffer?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let latest, latest === picture else { return true }
+        let all = LiveArea(x: 0, y: 0, w: Int32(CVPixelBufferGetWidth(latest)), h: Int32(CVPixelBufferGetHeight(latest)))
+        guard let black = Blackener().copy(of: latest, black: [all]) else { return false }
+        self.latest = black
+        send(.new)
+        sharpen()
+        return true
+    }
+
+    /// Comes at once, unless pictures are held: then friends keep the one they have until the next one.
+    func afterHold(_ then: @escaping () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        if latest == nil, pushed > 0, deliver != nil { waiting.append(then) } else { then() }
     }
 
     /// Holding the lock. Its time is that of its sending, so pictures are never older than the one before.
@@ -144,5 +176,6 @@ final class RoomPictureSink: @unchecked Sendable {
         latest = nil
         sharpening?.cancel()
         sharpening = nil
+        tellWaiting()
     }
 }

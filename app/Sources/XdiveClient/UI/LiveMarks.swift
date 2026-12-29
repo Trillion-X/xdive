@@ -10,12 +10,17 @@ public enum MarkPlace: Equatable, Sendable {
     case at(CGRect)
     case hidden
     case gone
+    /// Its app didn't say in time. The mark stays where it is.
+    case silent
 }
 
 /// A spot in the points all screens share, and how to look again where it is. Without `look` it stands still.
 public struct MarkSpot: Sendable {
     public var rect: CGRect
     public var look: (@Sendable () -> MarkPlace)?
+    /// Where its thing's app says that it is, and the app.
+    var now: (@Sendable () -> SecureFieldMask.Field.Now)?
+    var app: pid_t?
 }
 
 /// A mark an AI asked for, with its spots found. `at` may be empty: a note, or an arrow that only points to `to`.
@@ -33,6 +38,8 @@ public struct NewMark {
     /// How long the mark stays once it is drawn. Nil: it stays.
     public var seconds: Double?
     public var says: String
+    /// What it covers is black for everybody who watches this screen, as long as the mark is there.
+    var cover: SecureFieldMask.Cover?
 }
 
 /// What a look found for one mark: a place for each of its spots, in order. Nil: that spot stands still.
@@ -88,6 +95,7 @@ public final class LiveMark: ObservableObject, Identifiable {
     fileprivate var seconds = 0.0
     fileprivate var finishedAt: Double?
     fileprivate var leavingSince: Double?
+    fileprivate var cover: SecureFieldMask.Cover?
 
     fileprivate init(id: String, by: String, name: String, kind: MarkKind, path: String?, view: CGSize?, text: String?, number: Int?, says: String,
                      colour: Int, shape: MarkShape, thing: CGRect, toRect: CGRect?, spots: [MarkSpot], atCount: Int, stay: Double?) {
@@ -171,13 +179,13 @@ public final class LiveMarks: ObservableObject {
 
     // MARK: What it is told
 
-    /// Puts marks on the screen, in the order they came. An AI with `perAI` marks loses its oldest for the new one.
+    /// Puts marks on the screen, in the order they came. An AI with `perAI` marks loses its oldest for the new one, but never what covers something.
     /// `around`: what else is there, as far as anybody knows. Their words hide as little of it as they can.
     public func show(_ marks: [NewMark], around: [CGRect] = [], now: Double) {
         lastNow = now
         for mark in marks {
-            let mine = shown.filter { $0.by == mark.by && $0.leavingSince == nil }
-            if mine.count >= look.live.perAI, let oldest = mine.first { leave(oldest, now: now) }
+            let mine = shown.filter { $0.by == mark.by && $0.leavingSince == nil && $0.kind != .cover }
+            if mark.kind != .cover, mine.count >= look.live.perAI, let oldest = mine.first { leave(oldest, now: now) }
             shown.append(makeMark(mark, around: around))
         }
         layOutWords()
@@ -227,6 +235,7 @@ public final class LiveMarks: ObservableObject {
                             toRect: toRect, spots: mark.at + (mark.to.map { [$0] } ?? []), atCount: mark.at.count, stay: mark.seconds)
         made.wordsSize = mark.text.map { MarkWords.size($0, card: card) } ?? .zero
         made.around = around.map { $0.offsetBy(dx: -thing.minX, dy: -thing.minY) }
+        made.cover = mark.cover
         return made
     }
 
@@ -326,7 +335,11 @@ public final class LiveMarks: ObservableObject {
                 if mark.opacity != next { mark.opacity = next }
             }
         }
-        shown.removeAll { mark in mark.leavingSince.map { now - $0 >= look.leaveSeconds } ?? false }
+        shown.removeAll { mark in
+            guard let since = mark.leavingSince, now - since >= look.leaveSeconds else { return false }
+            mark.cover = nil
+            return true
+        }
     }
 
     private func leave(_ mark: LiveMark, now: Double) {
@@ -353,6 +366,7 @@ public final class LiveMarks: ObservableObject {
         for answer in answers {
             guard let mark = shown.first(where: { $0.id == answer.id && $0.leavingSince == nil }) else { continue }
             let places = zip(mark.spots, answer.places).map { spot, place in place ?? .at(spot.rect) }
+            guard !places.contains(.silent) else { continue }
             let atPlaces = Array(places.prefix(mark.atCount))
             let to: MarkPlace? = places.count > mark.atCount ? places[mark.atCount] : nil
             let visible = atPlaces.compactMap { place -> CGRect? in

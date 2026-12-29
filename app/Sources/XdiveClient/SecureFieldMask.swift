@@ -149,13 +149,15 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     private let lock = NSCondition()
     private var kept: [pid_t: Known] = [:]
+    /// What marks cover on the person's screen.
+    private var covers: [UUID: Field] = [:]
     private var scanning = Set<pid_t>()
     /// When the apps behind the one in front are looked for again, and the windows that were there the last time.
     private var othersNext = -Double.infinity
     private var windowsThen = Set<CGWindowID>(), appsThen = Set<pid_t>()
     /// Where the screen changed since then. Nil: anywhere.
     private var changes: [CGRect]?
-    private var listeners: [ObjectIdentifier: () -> Void] = [:]
+    private var listeners: [ObjectIdentifier: Hear] = [:]
     private var pageChecks: [Int: (at: Double, result: PageCheck)] = [:]
     private var pageChecking = Set<Int>()
     private var trust: (at: Double, ok: Bool)?
@@ -302,7 +304,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         if isLogged {
             onLog?("password scan of pid \(pid) stopped at its limit: password fields past it are not hidden")
         }
-        for tell in hear { tell() }
+        for tell in hear { tell {} }
         if goesOn { scanNow(pid, isAll: true) }
     }
 
@@ -383,8 +385,47 @@ public final class SecureFieldMask: @unchecked Sendable {
         return (parts, isWaitedFor)
     }
 
-    /// `who` hears when a scan found something else to cover than was known, until it says nil.
-    func news(for who: AnyObject, _ hear: (() -> Void)?) { lock.withLock { listeners[ObjectIdentifier(who)] = hear } }
+    /// Called when something else has to be hidden than was known. `isHidden`: whoever looks sees nothing any more that was let through before.
+    typealias Hear = (_ isHidden: @escaping @Sendable () -> Void) -> Void
+    /// `who` hears when a scan found something, and when a mark covers something or doesn't any more, until it says nil.
+    func news(for who: AnyObject, _ hear: Hear?) { lock.withLock { listeners[ObjectIdentifier(who)] = hear } }
+
+    // MARK: - What a mark covers
+
+    /// Something stays black in every picture as long as somebody holds this.
+    final class Cover: Sendable {
+        private let id: UUID, mask: SecureFieldMask
+        fileprivate init(_ id: UUID, _ mask: SecureFieldMask) { (self.id, self.mask) = (id, mask) }
+        deinit { mask.uncover(id) }
+    }
+
+    /// The app of a place that belongs to none. It stands still.
+    static let nobody: pid_t = 0
+
+    /// Black from now on, wherever it goes, until nobody holds what comes back. `isBlack` comes once: true when nobody who looks sees it
+    /// any more, false when that takes longer than `limit`.
+    func cover(_ field: Field, within limit: Double = 2, _ isBlack: @escaping @Sendable (Bool) -> Void) -> Cover {
+        let id = UUID()
+        var field = field
+        field.cover = id
+        if field.now != nil { field.isFound(at: now()) }  // what stands still was there before, too
+        let hear = lock.withLock { () -> [Hear] in
+            covers[id] = field
+            return Array(listeners.values)
+        }
+        let all = hear.count, one = DispatchSemaphore(value: 0), end = DispatchTime.now() + limit
+        for tell in hear { tell { one.signal() } }
+        DispatchQueue.global(qos: .userInitiated).async { isBlack((0..<all).allSatisfy { _ in one.wait(timeout: end) == .success }) }
+        return Cover(id, self)
+    }
+
+    private func uncover(_ id: UUID) {
+        let hear = lock.withLock { () -> [Hear] in
+            covers[id] = nil
+            return Array(listeners.values)
+        }
+        for tell in hear { tell {} }
+    }
 
     // MARK: - The fields that are known
 
@@ -415,6 +456,8 @@ public final class SecureFieldMask: @unchecked Sendable {
         var isNamedSo = false
         /// The last scan came across it. If not, its page may be behind another tab.
         var isFound = true
+        /// The mark that covers it. No scan looks for it, and none lets go of it.
+        var cover: UUID?
         /// Whether something of it could be seen at the last look, and when that was so the last time.
         var isInSight = false, seen = -Double.infinity
         /// When it went away. Its place is covered until a later scan has found what stands there now.
@@ -521,6 +564,13 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// Changes what is known of a field, whoever else changed it meanwhile. One that isn't known any more is changed only here.
     private func change(_ field: inout Field, _ how: (inout Field) -> Void) {
         lock.withLock {
+            if let cover = field.cover {
+                let its = covers[cover]
+                if let its { field = its }
+                how(&field)
+                if its != nil { covers[cover] = field }
+                return
+            }
             let at = kept[field.pid]?.fields.firstIndex { [id = field.id] in $0.id == id }
             if let at, let its = kept[field.pid]?.fields[at] { field = its }
             how(&field)
@@ -533,7 +583,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         let t = now(), answer = field.left == nil && t >= field.quietUntil ? field.now?() : nil
         change(&field) { $0.heard(answer, in: window, at: t) }
         lock.withLock {
-            guard answer == .gone, var its = kept[field.pid] else { return }
+            guard answer == .gone, field.cover == nil, var its = kept[field.pid] else { return }
             // What stands there now has to be known before anybody sees it.
             (its.isScanned, its.next, its.scans) = (false, -.infinity, 0)
             kept[field.pid] = its
@@ -546,11 +596,11 @@ public final class SecureFieldMask: @unchecked Sendable {
     private func follow() -> Bool {
         let t = now()
         let fields = lock.withLock { () -> [Field] in
-            let its = t - lookedLast < 1 ? kept.values.flatMap(\.fields).filter { $0.isFollowed(t) } : []
+            let its = t - lookedLast < 1 ? (kept.values.flatMap(\.fields) + covers.values).filter { $0.isFollowed(t) } : []
             isFollowing = !its.isEmpty
             return its
         }
-        for var field in fields where ask(&field, in: field.home.flatMap { window($0.id) }) == .gone { scanIfDue([field.pid]) }
+        for var field in fields where ask(&field, in: field.home.flatMap { window($0.id) }) == .gone && field.cover == nil { scanIfDue([field.pid]) }
         return !fields.isEmpty
     }
 
@@ -562,6 +612,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         lookedLast = t
         var fields = pid.flatMap { kept[$0]?.fields } ?? []
         if case .screen = scope { fields += kept.flatMap { $0.key == pid ? [] : $0.value.fields } }
+        fields += covers.values.filter { if case .app = scope { [pid, Self.nobody].contains($0.pid) } else { true } }
         lock.unlock()
         var out = Places(), isFollowed = false
         guard !fields.isEmpty else { return out }
@@ -570,7 +621,10 @@ public final class SecureFieldMask: @unchecked Sendable {
         for var field in fields {
             if field.ended == nil {
                 let answer = ask(&field, in: all.first { $0.id == field.home?.id })
-                let (isInSight, home) = Self.sight(of: field, windows) { if case .here = answer { field.isSeen() } else { true } }
+                let asIts = { if case .here = answer { field.isSeen() } else { true } }
+                var (isInSight, home) = Self.sight(of: field, windows, asIts)
+                // Wherever the person sees a cover it is black, whatever window that is. Only what is left out of the picture can't be seen in it.
+                if !isInSight, field.cover != nil, !all.contains(where: { isLeftOut($0) && field.isIn($0) }) { isInSight = asIts() }
                 change(&field) {
                     if isInSight || $0.isInSight { $0.seen = t }
                     $0.isInSight = isInSight
@@ -578,7 +632,7 @@ public final class SecureFieldMask: @unchecked Sendable {
                     if its?.id != $0.home?.id { $0.home = its }
                     if answer == .silent, $0.pid != pid { $0.quietUntil = t + 2 }  // a program that hangs holds up nobody else's pictures
                 }
-                if field.left != nil { out.left.insert(field.pid) }
+                if field.left != nil, field.cover == nil { out.left.insert(field.pid) }
                 if isInSight {
                     if !field.isSecure || field.isMoving(t) || field.left != nil { out.servesOnce = true }
                 } else if !field.isSecure, field.left == nil {
@@ -601,6 +655,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// Whether something of a field can be seen among these windows, front to back, and which one it is in. `asIts`: its own app
     /// says so. That is asked when it may be behind another tab, or another window of the same app. Without windows only that counts.
     private static func sight(of field: Field, _ windows: [Window]?, _ asIts: () -> Bool) -> (Bool, Window?) {
+        if field.cover != nil, field.pid == nobody { return (true, nil) }
         guard let windows else { return (field.isFound || asIts(), field.home) }
         let its = windows.indices.filter { field.isIn(windows[$0]) }
         guard let front = its.first else { return (false, nil) }
@@ -1502,7 +1557,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
     }
 
-    private static func now(_ el: AXUIElement) -> Field.Now {
+    static func now(_ el: AXUIElement) -> Field.Now {
         var read: CFArray?
         let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
         let err = AXUIElementCopyMultipleAttributeValues(el, names, [], &read)

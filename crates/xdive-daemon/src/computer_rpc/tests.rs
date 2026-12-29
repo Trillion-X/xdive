@@ -1106,6 +1106,11 @@ fn a_thing_is_marked_by_its_name_and_the_answer_says_what_it_is() {
         (json!({ "text": "Your name", "at": "Notes", "kind": "note" }), goes("Wrote \"Your name\" beside \"Notes\", a field."), "label 100 300 200 30 #3 text \"Your name\""),
         (json!({ "draw": "M 0 0 L 10 10", "at": "Notes" }), goes("Drew it over \"Notes\", a field."), "draw 100 300 200 30 #3 draw \"M 0 0 L 10 10\""),
         (json!({ "at": "Next", "keep": true }), "Circled \"Next\", a button.\nIt stays until you clear it: clear \"m\".".to_string(), "circle 100 200 80 30 #2 keep"),
+        (
+            json!({ "at": "Next", "kind": "cover" }),
+            "Covered \"Next\", a button.\nIt stays until you clear it: clear \"m\".\nPeople who watch in xDive see black there. If the person shares only one window in another program, the cover is not in that picture.".to_string(),
+            "cover 100 200 80 30 #2 keep",
+        ),
     ] {
         let reached: Vec<String> = Some(reached.to_string()).filter(|reached| !reached.is_empty()).into_iter().collect();
         assert_eq!(app.mark(ask.clone()), (told, reached), "{ask}");
@@ -1327,6 +1332,9 @@ fn when_nothing_is_drawn_it_says_why() {
     assert_eq!(why(json!({ "at": "Next" })), "no: Nothing was drawn, because the person turned drawing off. Tell them in words.");
     app.is().draws_not = [json!({ "ok": false, "why": "gone", "spot": 1 })].into();
     assert_eq!(why(json!({ "at": "Next", "to": "Trash" })), format!("no: {} went away in that moment. Look again, and name what you see now.", "\"Trash\", a Dock icon"));
+    app.is().draws_not = [json!({ "ok": false, "why": "seen" })].into();
+    let still = why(json!({ "kind": "cover", "at": "Next" }));
+    assert!(still.starts_with("no: \"Next\", a button is not covered") && still.contains("could still see it. Tell the person now"), "{still}");
     let (told, drawn) = app.mark(json!({ "at": "Next", "kind": "star" }));
     assert!(told.contains("There is no \"star\", so it is another kind. kind takes circle, box, ") && drawn == ["circle 100 200 80 30 #2"], "{told}");
     app.state.computer_rpc().detach_session("pretended");
