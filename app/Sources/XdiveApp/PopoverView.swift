@@ -574,26 +574,13 @@ struct PopoverView: View {
         )
     }
 
-    private var connectedActorNames: Set<String> {
-        state.connectedActorNames
-    }
-
-    private var liveAgents: ActiveActors.Strip {
-        let ids = Set(state.shownActors.map(\.id))
-        return ActiveActors.strip(from: state.displayedActors.filter { ids.contains($0.id) }, connectedNames: connectedActorNames)
-    }
-
-    private var hasConnectedLiveAgents: Bool {
-        !liveAgents.visible.isEmpty || !state.connectedActorNames.isEmpty
-    }
-
     /// No AI is here and none can come. Before the yes to being seen there is no session, and AIs can come all the same.
     /// The box is what shows that they dictate, so it stays until that is over, and until what stands in it is sent.
     var showsBox: Bool { state.current == nil || state.voiceCaptureMode == .turnDictate || state.waitsForWords || !inlineChatDraft.isEmpty }
-    var isCutOff: Bool { !state.letsAIsIn && (state.servesOnly || !hasConnectedLiveAgents) }
+    var isCutOff: Bool { !state.letsAIsIn && (state.servesOnly || !state.showsAIs) }
 
     var connectionAlone: Bool {
-        guard isCutOff, !hasConnectedLiveAgents, !hasActivity, state.pendingDecisions.isEmpty,
+        guard isCutOff, !state.showsAIs, !hasActivity, state.pendingDecisions.isEmpty,
               state.peerDispatchError == nil, state.talkMovedNote == nil, state.shortcutNote == nil, state.updateNote == nil else { return false }
         switch state.status {
         case .connecting, .unreachable: return true
@@ -615,7 +602,7 @@ struct PopoverView: View {
 
     private var targetedActors: [ActorSeen] {
         guard !targetedActorIDs.isEmpty else { return [] }
-        let byID = Dictionary(uniqueKeysWithValues: liveAgents.visible.map { ($0.id, $0) })
+        let byID = Dictionary(uniqueKeysWithValues: state.liveAgents.map { ($0.id, $0) })
         return targetedActorIDs.compactMap { byID[$0] }
     }
 
@@ -877,7 +864,7 @@ struct PopoverView: View {
             if !state.moments.makerOpen {
                 VStack(spacing: 0) {
                     Group {
-                        if !liveAgents.visible.isEmpty && showsBox {
+                        if state.showsAIs && showsBox {
                             peerComposerSection
                         } else if showsBox, !isCutOff || state.voiceCaptureMode == .turnDictate {
                             askField
@@ -1043,7 +1030,7 @@ struct PopoverView: View {
                 syncTargetedActorsToBrain(ids)
             }
             if newMode == .liveDuplex, oldMode != .liveDuplex {
-                let hear = Set(liveAgents.visible.filter { ActorCapabilities.supportsLiveStream($0) }.map(\.id))
+                let hear = Set(state.liveAgents.filter { ActorCapabilities.supportsLiveStream($0) }.map(\.id))
                 let live = targetedActorIDs.filter(hear.contains)
                 // Whoever was chosen stays chosen when none of them hears Live: an empty list would be everybody.
                 guard !live.isEmpty, live != targetedActorIDs else { return }
@@ -1051,7 +1038,7 @@ struct PopoverView: View {
                 choose(live)
             } else if oldMode == .liveDuplex, newMode != .liveDuplex, let before = beforeLive {
                 beforeLive = nil
-                let back = TeammatesSelection.prune(before.chosen, keeping: Set(liveAgents.visible.map(\.id)))
+                let back = TeammatesSelection.prune(before.chosen, keeping: Set(state.liveAgents.map(\.id)))
                 // Somebody chosen during Live stays chosen.
                 if targetedActorIDs == before.live, !back.isEmpty { choose(back) }
             }
@@ -1423,7 +1410,7 @@ struct PopoverView: View {
                             sfxVolume: $soundEngine.volume,
                             speaker: speakingActor.map { ActiveActors.shortName(for: $0.name) },
                             onSkipCurrentReply: { state.stopSpeakingNow() },
-                            peers: liveAgents.visible,
+                            peers: state.liveAgents,
                             mutedActorIDs: state.mutedActorIDs,
                             onTogglePeerMute: { peerID in
                                 if let peer = state.actors.first(where: { $0.id == peerID }) {
@@ -1547,7 +1534,7 @@ struct PopoverView: View {
     @ViewBuilder
     private var roomHeaderTitle: some View {
         // As many as one sees: helpers stand with the AI that started them.
-        let visibleCount = aiList.howManyHere(liveAgents.visible)
+        let visibleCount = aiList.howManyHere(state.liveAgents)
         let room = state.showsAllRooms ? "All rooms" : state.activeRoomDisplayName
         let titleText = visibleCount == 0 ? room : "\(room) · \(visibleCount) here"
         ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
@@ -1566,7 +1553,7 @@ struct PopoverView: View {
     @ViewBuilder
     var roomSwitcherCard: some View {
         let roomsList = state.rooms.isEmpty
-            ? [RoomSummary(id: "main", name: "Main", peerCount: ActiveActors.awake(liveAgents.visible).count, shared: state.surfaceShare.isLive)]
+            ? [RoomSummary(id: "main", name: "Main", peerCount: ActiveActors.awake(state.liveAgents).count, shared: state.surfaceShare.isLive)]
             : state.rooms
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -1781,7 +1768,7 @@ struct PopoverView: View {
     }
 
     var kindFilterList: some View {
-        let choices = RoomKindFilter.Choices(liveAgents.visible)
+        let choices = RoomKindFilter.Choices(state.liveAgents)
         return MenuCard {
             MenuCardLines {
                 kindFilterRow("Everybody", kind: nil)
@@ -1818,7 +1805,7 @@ struct PopoverView: View {
     /// Pinned Row 2 toolbar: `[Room · N here ⌄] [+] [Filter ⌄]` — Spacer — `[Live] [💬 N] [All]`
     @ViewBuilder
     private var roomToolbarRow: some View {
-        let visible = liveAgents.visible, choices = RoomKindFilter.Choices(visible)
+        let visible = state.liveAgents, choices = RoomKindFilter.Choices(visible)
         HStack(spacing: ScreenLookControlMetrics.gap) {
             roomHeaderTitle
 
@@ -1914,7 +1901,7 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var equalPeerRoomMiddleContent: some View {
-        let filtered = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
+        let filtered = RoomKindFilter.filter(state.liveAgents, selectedKind: selectedKindFilter)
         let visible = RoomKindFilter.orderedForVoiceMode(filtered, mode: state.voiceCaptureMode)
         let waiting = Set(visible.filter { $0.question != nil || $0.activity?.needsYou == true }.map(\.id))
         let place: AIList.Place = state.showsAllRooms ? .allRooms : .room(state.activeRoomID)
@@ -1934,7 +1921,7 @@ struct PopoverView: View {
 
             if showsConversation {
                 ScreenOpener.open("screen:xdive/room-messages") { roomMessagesFeedSection }
-            } else if liveAgents.visible.isEmpty {
+            } else if !state.showsAIs {
                 if !showAddPeerLauncher { nobodyHere }
             } else if visible.isEmpty {
                 EmptyPlace("Nobody here works like that", symbol: "line.3.horizontal.decrease", press: "Show everybody", isSmall: true) { selectedKindFilter = nil }
@@ -1954,7 +1941,6 @@ struct PopoverView: View {
                         clearTargets()
                         withAnimation(Theme.Motion.snappy) { state.goToRoom(room.id) }
                     },
-                    connectedNames: connectedActorNames,
                     attentionActorID: attentionActorID,
                     focusedActorID: $focusedActorID,
                     targetedActorIDs: $targetedActorIDs,
@@ -2000,7 +1986,7 @@ struct PopoverView: View {
                     } : nil,
                     // Read when it is asked for: a tile that wasn't built again still has the menu it was built with.
                     onViewAllSurfaces: AIDesktops.areOn ? {
-                        let shown = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
+                        let shown = RoomKindFilter.filter(state.liveAgents, selectedKind: selectedKindFilter)
                         openSurfaceViewer(RoomKindFilter.orderedForVoiceMode(shown, mode: state.voiceCaptureMode))
                     } : nil,
                     onDropNote: { actor in
@@ -2034,7 +2020,7 @@ struct PopoverView: View {
     /// The AI in the list who asks this. Without one, the question has a card of its own.
     private func asker(of decision: PeerDecisionItem) -> ActorSeen? {
         guard let ai = decision.asker(in: state.actors) else { return nil }
-        return RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter).first { $0.id == ai.id }
+        return RoomKindFilter.filter(state.liveAgents, selectedKind: selectedKindFilter).first { $0.id == ai.id }
     }
 
     /// What each AI asks, by its id: the first question first.
@@ -2044,8 +2030,8 @@ struct PopoverView: View {
 
     var canAddListener: Bool {
         state.voiceCaptureMode == .liveDuplex && !showAddPeerLauncher && !state.isMicMuted && !state.listeningOff
-            && !state.getsReadyToHear && aiList.nobodyHears == nil && !liveAgents.visible.isEmpty
-            && !liveAgents.visible.contains { ActorCapabilities.supportsLiveStream($0) }
+            && !state.getsReadyToHear && aiList.nobodyHears == nil && state.showsAIs
+            && !state.liveAgents.contains { ActorCapabilities.supportsLiveStream($0) }
     }
 
     /// The service switches to turnTalk for AIs that take turns. Only duplex needs a streaming listener.
@@ -2057,7 +2043,7 @@ struct PopoverView: View {
         if mode != .liveDuplex, let soon = state.hearsSoon { return soon }
         if state.getsReadyToHear { return "One moment, getting ready to hear you…" }
         if let absent = aiList.nobodyHears { return absent }
-        let recipients = targetedActorIDs.isEmpty ? liveAgents.visible : targetedActors
+        let recipients = targetedActorIDs.isEmpty ? state.liveAgents : targetedActors
         // With nobody here xdive itself hears them and answers.
         if mode == .liveDuplex, !recipients.isEmpty, !recipients.contains(where: { ActorCapabilities.supportsLiveStream($0) }) {
             return targetedActorIDs.isEmpty ? "Nobody here can hear you live." : "None of the AIs you chose can hear you live."
@@ -2134,7 +2120,7 @@ struct PopoverView: View {
     func sendInlineChatMessage(spoken: String? = nil) {
         let text = (spoken ?? inlineChatDraft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        let visible = liveAgents.visible
+        let visible = state.liveAgents
         // Read now, not when the screen was last drawn: a message never goes to more than the field says.
         let chosen = aiList.ids(among: RoomKindFilter.filter(visible, selectedKind: selectedKindFilter))
         if chosen == nil, TeammatesSelection.resolveMentionedActorIDs(in: text, actors: visible).isEmpty {
@@ -2195,7 +2181,7 @@ struct PopoverView: View {
 
     /// All live equal peers formatted as `@mention` candidates (zero forced boss entry).
     var mentionCandidates: [InlineMentionOption] {
-        let visible = liveAgents.visible
+        let visible = state.liveAgents
         let avatarMap = Self.distinctAvatarKeys(for: visible)
         var options: [InlineMentionOption] = []
         var seenNames = Set<String>()
@@ -2597,7 +2583,7 @@ struct PopoverView: View {
     // MARK: - Living Signal Ribbon (velvety Siri-silk wave with generous vertical breathing room)
 
     private var speakingActor: ActorSeen? {
-        liveAgents.visible.first(where: { $0.speaking })
+        state.liveAgents.first(where: { $0.speaking })
     }
 
     var askField: some View {
@@ -2693,20 +2679,16 @@ struct PopoverView: View {
     static func distinctAvatarKeys(for actors: [ActorSeen]) -> [String: String] { AvatarStyleStore.shared.faces(of: actors) }
 
     private var activeTaskActor: ActorSeen? {
-        liveAgents.visible.first(where: { $0.speaking || !($0.working_on?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) })
+        state.liveAgents.first(where: { $0.speaking || !($0.working_on?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) })
     }
 
     private var activeTaskActorName: String {
-        if let actor = activeTaskActor {
-            return ActiveActors.shortName(for: actor.name)
-        }
-        if let seat = state.agentNames.first, !seat.isEmpty { return ActiveActors.shortName(for: seat) }
-        return "xdive"
+        activeTaskActor.map { ActiveActors.shortName(for: $0.name) } ?? AppState.ownAgentName
     }
 
     private var activeTaskAvatarKey: String {
         if let actor = activeTaskActor {
-            let map = Self.distinctAvatarKeys(for: liveAgents.visible)
+            let map = Self.distinctAvatarKeys(for: state.liveAgents)
             return map[actor.id] ?? Self.avatarIdentityKey(for: actor)
         }
         return activeTaskActorName

@@ -689,8 +689,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     ]
 
     func rows() -> [AIRoomsRow] {
-        let visible = ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames).visible
-        return AIList.keyed(visible).map { key, actor in
+        AIList.keyed(state.liveAgents).map { key, actor in
             var ai = AIInList(key: key, actor: actor, face: actor.id)
             ai.isPicked = state.aiList.isLit(key)
             return AIRoomsRow(thing: .ai(ai), side: .whole, measure: AIRoomsMeasure(width: 328))

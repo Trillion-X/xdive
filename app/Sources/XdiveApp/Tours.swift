@@ -155,8 +155,7 @@ struct ToursSection: View {
     private var cursors: [LiveCursor] { state.overlay.cursors.shown.filter(\.here) }
     /// The AIs that are in the room. One that waits for you has no cursor to be seen, and hears you all the same.
     private var inTheRoom: [ActorSeen] {
-        let connected = state.connectedActorNames
-        return ActiveActors.strip(from: state.actors, connectedNames: connected).visible.filter { ActiveActors.isOnCall($0, connectedNames: connected) }
+        ActiveActors.strip(from: state.actors).visible.filter { ActiveActors.isOnCall($0) }
     }
 
     var facts: [String: TourFact] {

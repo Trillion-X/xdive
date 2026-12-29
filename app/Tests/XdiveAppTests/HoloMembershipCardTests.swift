@@ -120,7 +120,6 @@ private func averageLuminance(of bitmap: NSBitmapImageRep) -> Double {
         state.keyIsSaved = { _ in true }
         state.tasks = []
         state.actors = []
-        state.agentNames = []
         state.live = false
         state.listening = false
         state.answer = nil

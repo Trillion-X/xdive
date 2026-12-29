@@ -952,8 +952,12 @@ final class AppState: ObservableObject {
     @Published var rooms: [RoomSummary] = []
     /// The menu shows the AIs of all rooms, not only of the one it is in.
     @Published var showsAllRooms = false
-    /// Somebody is here, so the menu has the list of AIs in it.
-    var showsAIs: Bool { !ActiveActors.strip(from: shownActors, connectedNames: connectedActorNames).visible.isEmpty }
+    /// The window and the Voices menu use the same room and order.
+    var liveAgents: [ActorSeen] {
+        let ids = Set(shownActors.map(\.id))
+        return ActiveActors.strip(from: displayedActors.filter { ids.contains($0.id) }).visible
+    }
+    var showsAIs: Bool { !liveAgents.isEmpty }
     /// Who hears the next message, as it was chosen in the list of AIs.
     @Published private(set) var whoHears: WhoHears = .everybody
     /// The person's order, pins and groups of AIs.
@@ -1198,7 +1202,7 @@ final class AppState: ObservableObject {
     /// Who gets what you ask about something you circled: whom you name first, else who looks at it with you, else whom you last wrote
     /// to, else xdive itself when nobody is here. Somebody you never wrote to is only proposed (`isSure` is false).
     private func whoIsAsked(_ words: String) -> (actor: ActorSeen, isSure: Bool) {
-        let here = ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible
+        let here = ActiveActors.strip(from: actors).visible
         let last = MainActor.assumeIsolated { overlay.lookHere.who?.id } ?? defaults.string(forKey: Self.lastWrittenTo)
         let named = here.first { actor in
             let rest = words.range(of: ActiveActors.shortName(for: actor.name), options: [.anchored, .caseInsensitive]).map { words[$0.upperBound...] }
@@ -1211,14 +1215,6 @@ final class AppState: ObservableObject {
 
     /// The voices the brain's voice server speaks in (session.created `voices`); empty when the brain speaks nothing.
     @Published var voices: [VoiceChoice] = []
-    /// The agents the brain reports (agents.updated), by the name each goes by.
-    @Published var agentNames: [String] = [] {
-        didSet { syncOverlayActors() }
-    }
-    /// The seat each connected agent sits in, by the name the menu lists it under (seats.set edits it).
-    @Published var seatsByAgent: [String: SeatSeen] = [:] {
-        didSet { syncOverlayActors() }
-    }
     /// Every actor row the brain reports (actors.updated), in the order sent: the Teammates list.
     @Published var actors: [ActorSeen] = [] {
         didSet {
@@ -1231,10 +1227,6 @@ final class AppState: ObservableObject {
     var controlSocketSend: (_ socketPath: String, _ payload: [String: Any], _ timeoutSeconds: Double) async throws -> [String: Any] = BrainControlSocketClient.send
 
     private let reachesDaemon: Bool
-
-    var connectedActorNames: Set<String> {
-        Set(agentNames).union(seatsByAgent.keys)
-    }
 
     var controlSocketPort: Int {
         if let port = brain.listeningPort { return port }
@@ -1272,22 +1264,13 @@ final class AppState: ObservableObject {
         }
         if next != displayedActors { displayedActors = next }
         MainActor.assumeIsolated {
-            overlay.cursors.know(displayedActors, connected: connectedActorNames)
+            overlay.cursors.know(displayedActors, connected: [])
             overlay.updateReceiver()
         }
     }
     /// xdive's own planner speaks under this name (the brain's PLANNER_NAME), so it has a voice of its own too.
     static let ownAgentName = "xdive"
-    /// Every agent the menu offers a voice for: xdive itself, the ones there now, and any with a saved voice.
-    var agentsWithVoices: [String] {
-        var out = [Self.ownAgentName]
-        for name in agentNames + (companion.agentVoices ?? [:]).keys.sorted() where !out.contains(name) { out.append(name) }
-        return out
-    }
-    /// The voice an agent speaks in: its pick, else the server's default.
-    func voice(of agent: String) -> String? {
-        companion.agentVoices?[agent] ?? voices.first { $0.default }?.id
-    }
+    var ownVoice: String? { companion.agentVoices?[Self.ownAgentName] ?? voices.first { $0.default }?.id }
     func setVoice(_ voice: String, of agent: String) {
         var picks = companion.agentVoices ?? [:]
         picks[agent] = voice
@@ -1308,9 +1291,15 @@ final class AppState: ObservableObject {
         pick["engine"] = engine
         var isKept = await postPeerIdentity(key, pick)
         // The service can take longer than the app waits, and keep it all the same.
-        if !isKept { isKept = await voiceNow(of: key)?.hasSuffix(voice) == true }
+        if !isKept { isKept = Self.voice(await voiceNow(of: key), matches: voice) }
         NoticeFeed.shared.voiceWasSaved(isKept)
         return isKept
+    }
+    /// The service may put a record or engine prefix before the voice id.
+    static func voice(_ stored: String?, matches id: String) -> Bool {
+        guard let stored = stored?.lowercased(), !id.isEmpty else { return false }
+        let id = id.lowercased()
+        return stored == id || stored.hasSuffix(":" + id) || stored.hasSuffix("-" + id)
     }
     /// The voice an AI speaks with now, as the service says it.
     @MainActor
@@ -2543,15 +2532,6 @@ final class AppState: ObservableObject {
             // A cough or an "um": the thought came to nothing, and so did its words.
             if next == .listening, self.voiceCaptureMode == .turnTalk { self.liveVoicePartialText = "" }
         }
-        // The agents connected now, by the name each answers to (else what its client calls itself): the Voices menu.
-        s.events.agents = { [weak self, weak s] agents in
-            guard let self, let s, self.session === s else { return }
-            let nextNames = agents.map { $0.name ?? $0.kind ?? $0.id }
-            if self.agentNames != nextNames { self.agentNames = nextNames }
-            var seats: [String: SeatSeen] = [:]
-            for agent in agents { if let seat = agent.seat { seats[agent.name ?? agent.kind ?? agent.id] = seat } }
-            if self.seatsByAgent != seats { self.seatsByAgent = seats }
-        }
         s.events.actors = { [weak self, weak s] actors in
             guard let self, let s, self.session === s else { return }
             self.applyHydratedActors(actors)
@@ -3039,7 +3019,7 @@ final class AppState: ObservableObject {
     }
 
     /// Those whom the service names, the way the list of AIs knows them.
-    @MainActor private var hereByKey: [(key: String, actor: ActorSeen)] { AIList.keyed(ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible) }
+    @MainActor private var hereByKey: [(key: String, actor: ActorSeen)] { AIList.keyed(ActiveActors.strip(from: actors).visible) }
 
     @MainActor private func keysInList(_ ids: [String]) -> [(id: String, key: String)] {
         let here = hereByKey
@@ -3082,7 +3062,7 @@ final class AppState: ObservableObject {
     }
 
     private func observeActorWorkTransitions(_ nextActors: [ActorSeen]) {
-        let shownActors = ActiveActors.strip(from: nextActors, connectedNames: connectedActorNames).visible
+        let shownActors = ActiveActors.strip(from: nextActors).visible
         let muted = mutedActorIDs
         Task { @MainActor in NoticeFeed.shared.actorsSeen(shownActors, muted: muted, roster: nextActors) }
         var nextWork: [String: String] = [:]
@@ -5624,7 +5604,7 @@ final class AppState: ObservableObject {
     }
 
     /// Renames a peer seat (1 to 40 characters), routing through daemon `POST /api/peers/{canonicalKey}/identity`
-    /// (fallback `seats.set`) and updating local `actors` immediately so the popover row reflects the new name.
+    /// and updating local `actors` immediately so the popover row reflects the new name.
     @discardableResult
     func renameActor(_ actor: ActorSeen, to rawName: String) -> Bool {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)

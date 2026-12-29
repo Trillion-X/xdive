@@ -426,6 +426,56 @@ struct EqualPeerPopoverTests {
         #expect(path.removingPercentEncoding == "/api/peers/\(key)/identity", "\(path)")
     }
 
+    @Test func voicesMenuFollowsTheRoomWithoutASession() async throws {
+        let (state, store, suite) = try makeIsolatedState()
+        defer { store.removePersistentDomain(forName: suite) }
+        var sent: [URLRequest] = []
+        state.peerTransport = { req in
+            sent.append(req)
+            return (Data(), self.makeHTTPResponse(url: req.url!))
+        }
+        #expect(state.session == nil)
+        state.companion.agentVoices = ["Away": "v1"]
+        state.voices = [.init(id: "v1", label: "Low", default: true, engine: "one"), .init(id: "v2", label: "High", engine: "one")]
+        state.activeRoomID = "work"
+        state.actors = [
+            .init(id: "a", name: "Writer", voice: "v1", working_on: nil, speaking: false, roomID: "work"),
+            .init(id: "human:guest", name: "Guest", voice: nil, working_on: nil, speaking: false, roomID: "work"),
+            .init(id: "b", name: "Reader · notes", voice: "record:voice:v2", working_on: nil, speaking: true, roomID: "work", canonicalKey: "chat:2"),
+            .init(id: "c", name: "Away", voice: nil, working_on: nil, speaking: false, roomID: "work", rests: true),
+            .init(id: "d", name: "Elsewhere", voice: nil, working_on: nil, speaking: false),
+        ]
+        _ = NSApplication.shared
+        let delegate = AppDelegate(state: state)
+        let rows = try #require(delegate.agentVoicesMenu().submenu?.items)
+        try #require(rows.map(\.title) == ["xdive: Low", "Reader: High", "Writer: Low"])
+        for (index, row) in rows.enumerated() {
+            let menu = try #require(row.submenu)
+            if index > 0 {
+                #expect(menu.items.first?.title == "Name…")
+                #expect(menu.items.dropFirst().first?.isSeparatorItem == true)
+            }
+            #expect(menu.items.dropFirst(index == 0 ? 0 : 2).map(\.title) == ["Low", "High"])
+            #expect(menu.items.filter { $0.state == .on }.map(\.title) == [index == 1 ? "High" : "Low"])
+        }
+        rows[0].submenu?.performActionForItem(at: 1)
+        #expect(state.ownVoice == "v2" && sent.isEmpty)
+        state.voices[0].engine = "other"
+        for (index, key) in [(1, "chat:2"), (2, "a")] {
+            rows[index].submenu?.performActionForItem(at: index + 1)
+            for _ in 0..<100 where sent.count < index { try await Task.sleep(for: .milliseconds(10)) }
+            let request = try #require(sent.last)
+            #expect(request.url?.path == "/api/peers/\(key)/identity")
+            let data = try #require(request.httpBody)
+            let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: String])
+            #expect(body == ["voice": "v\(index)", "engine": "one"])
+        }
+        state.actors[0].voice = "record:voice:missingv1"
+        let unknown = try #require(delegate.agentVoicesMenu().submenu?.items.last)
+        #expect(unknown.title == "Writer")
+        #expect(unknown.submenu?.items.allSatisfy { $0.state == .off } == true)
+    }
+
     /// The voice goes along with the engine whose list the person saw. The service can keep it and answer too late.
     @Test func aVoiceIsOnlyLostWhenTheServiceSaysSo() async throws {
         let (state, store, suite) = try makeIsolatedState()

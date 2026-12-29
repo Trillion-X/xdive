@@ -104,8 +104,6 @@ public struct SessionEvents {
     public var label: (LabelUpdated) -> Void = { _ in }
     /// The brain ended an utterance on silence and is transcribing it.
     public var audioEnded: () -> Void = {}
-    /// The agents connected to the brain over MCP (sent on connect and whenever the list changes).
-    public var agents: ([AgentSeen]) -> Void = { _ in }
     /// The actor rows as they are now (sent on connect and whenever one changes).
     public var actors: ([ActorSeen]) -> Void = { _ in }
     /// Canonical screen-layer placed items (persistent on-screen text, badges, cards).
@@ -903,7 +901,7 @@ public final class ClientSession {
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
 
-    /// Name an agent from `events.agents` ("": back to its own name); saying the name reaches it.
+    /// Name an agent ("": back to its own name); saying the name reaches it.
     public func nameAgent(id: String, name: String) {
         send(EventType.agentName, AgentName(id: id, name: name.prefixScalars(64)))  // the brain refuses longer
     }
@@ -1344,7 +1342,7 @@ public final class ClientSession {
         case EventType.inputAudioEnded:
             events.audioEnded()
         case EventType.agentsUpdated:
-            if let a = try? env.payload(AgentsUpdated.self) { events.agents(a.agents) }
+            break  // actors.updated already carries the roster.
         case EventType.actorsUpdated:
             if let a = try? env.payload(ActorsUpdated.self) { events.actors(a.actors) }
         case EventType.triggerOperation, EventType.surfacePlacement:

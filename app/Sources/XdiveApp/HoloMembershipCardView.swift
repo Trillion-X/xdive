@@ -187,7 +187,6 @@ enum CollectibleBadgeEngine {
         }
 
         let liveActors = state.actors.filter { !$0.id.hasPrefix("actor:claude:hist-") }.count
-        let concurrentAgents = max(liveActors, state.agentNames.count)
 
         let voiceEnrolled = (profile?.voiceSignature.completed ?? false) || (profile?.voiceSamplesCount ?? 0) > 0
 
@@ -199,7 +198,7 @@ enum CollectibleBadgeEngine {
         return MembershipMilestoneSignals(
             hasSpokenCommand: hasSpoken,
             hasCompletedBackgroundAction: hasBackgroundDone,
-            liveAgentCount: concurrentAgents,
+            liveAgentCount: liveActors,
             hasVoiceSignature: voiceEnrolled,
             hasHostedLiveSurface: hostedSurface
         )

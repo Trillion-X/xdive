@@ -42,7 +42,9 @@ struct AIInList: Identifiable, Equatable {
         self.actor = actor
     }
 
-    var name: String {
+    var name: String { Self.name(for: actor) }
+
+    static func name(for actor: ActorSeen) -> String {
         let rows = ActiveActors.tileRows(for: actor)
         return rows.label ?? rows.title ?? ActiveActors.shortName(for: actor.name)
     }

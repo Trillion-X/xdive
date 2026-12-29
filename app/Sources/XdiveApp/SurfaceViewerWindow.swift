@@ -379,7 +379,7 @@ final class SurfaceViewerController: ObservableObject {
 
     func activeStrip() -> ActiveActors.Strip {
         guard let state = appState else { return ActiveActors.Strip(visible: [], overflowCount: 0) }
-        return ActiveActors.strip(from: state.displayedActors, connectedNames: state.connectedActorNames)
+        return ActiveActors.strip(from: state.displayedActors)
     }
 
     // MARK: Who is on the wall, and where they are
@@ -1209,7 +1209,6 @@ struct SurfaceViewerView: View {
             tile: tile,
             place: DesktopWall.name(spot, from: .everyone).place,
             avatarKey: avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
-            connectedNames: state.connectedActorNames,
             attachment: controller.attachments[actor.id],
             availableWindows: controller.availableWindows,
             canGiveDesktop: controller.canOpenDesktops && tile.desktop == nil && tile.shared == nil,
@@ -1393,7 +1392,6 @@ struct ActorSurfaceTileView: View {
     /// "on Mac 2"
     let place: String?
     let avatarKey: String
-    let connectedNames: Set<String>
     let attachment: ActorSurfaceAttachment?
     let availableWindows: [ActorSurfaceWindowCandidate]
     let canGiveDesktop: Bool
@@ -1437,7 +1435,6 @@ struct ActorSurfaceTileView: View {
     private var projection: ActorHoverGlanceProjection {
         ActorHoverGlanceProjection.make(
             for: actor,
-            connectedNames: connectedNames,
             windowTitle: tile.title,
             hasLiveThumbnail: tile.frameImage != nil || tile.shared != nil,
             hasVirtualDisplay: tile.desktop != nil

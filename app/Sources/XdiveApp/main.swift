@@ -137,7 +137,8 @@ final class CommandBoxPanel: NSPanel {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let state = AppState.shared
+    let state: AppState
+    init(state: AppState) { self.state = state }
     var statusItem: NSStatusItem?
     /// Borderless transparent menu-bar popover panel (replaces AppKit `NSPopover`).
     var popoverPanel: PopoverPanel?
@@ -1009,8 +1010,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "toggle_dock":
             togglePopoverDock()
         case "show_everyone", "view_surfaces", "open_surface_viewer":
-            let strip = ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
-            openSurfaceViewer(actors: strip.visible)
+            openSurfaceViewer(actors: ActiveActors.strip(from: state.actors).visible)
         case "popover.focus", "coordinator.focus":
             openCommandBox()
         default:
@@ -1555,56 +1555,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
-    /// "Voices": each agent (xdive itself and every agent connected or remembered), each with every voice the
-    /// brain's voice server speaks in, the agent's own checked. The voices are the server's rows, never a list here.
+    /// xdive keeps its own voice. Each AI here has its own choice on the service, even without a session.
     func agentVoicesMenu() -> NSMenuItem {
         let item = NSMenuItem(title: "Voices", action: nil, keyEquivalent: "")
         let agents = NSMenu()
         agents.autoenablesItems = false
-        for agent in state.agentsWithVoices {
-            let seat = state.seatsByAgent[agent]
-            let current = seat?.voice ?? state.voice(of: agent)
-            let shown = seat?.name ?? agent
-            let label = state.voices.first { $0.id == current }?.label
-            let agentItem = NSMenuItem(title: label.map { "\(shown): \($0)" } ?? shown, action: nil, keyEquivalent: "")
+        func add(_ name: String, voice: String?, actor: ActorSeen? = nil) {
+            let current = state.voices.filter { AppState.voice(voice, matches: $0.id) }.max { $0.id.count < $1.id.count }
             let choices = NSMenu()
             choices.autoenablesItems = false
-            if let seat {
-                let rename = NSMenuItem(title: "Name…", action: #selector(renameSeat(_:)), keyEquivalent: "")
+            if let actor {
+                let rename = choices.addItem(withTitle: "Name…", action: #selector(renameSeat(_:)), keyEquivalent: "")
                 rename.target = self
-                rename.representedObject = seat
-                choices.addItem(rename)
+                rename.representedObject = actor
                 choices.addItem(.separator())
             }
+            let key = actor.map { $0.canonicalKey ?? $0.id }
             for voice in state.voices {
-                let choice = NSMenuItem(title: voice.label, action: seat == nil ? #selector(pickAgentVoice(_:)) : #selector(pickSeatVoice(_:)), keyEquivalent: "")
+                let choice = choices.addItem(withTitle: voice.label, action: #selector(pickAgentVoice(_:)), keyEquivalent: "")
                 choice.target = self
-                choice.representedObject = seat.map { ($0.key, voice) as Any } ?? [agent, voice.id]
-                choice.state = voice.id == current ? .on : .off
-                choices.addItem(choice)
+                choice.representedObject = (key, voice)
+                choice.state = voice == current ? .on : .off
             }
-            agentItem.submenu = choices
-            agents.addItem(agentItem)
+            let title = current.map { "\(name): \($0.label)" } ?? name
+            agents.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = choices
+        }
+        add(AppState.ownAgentName, voice: state.ownVoice)
+        for actor in ActiveActors.awake(state.liveAgents) {
+            guard !actor.id.hasPrefix("human:"), actor.provider != "human", actor.harnessKind != "human" else { continue }
+            add(AIInList.name(for: actor), voice: actor.voice, actor: actor)
         }
         item.submenu = agents
         return item
     }
 
     @objc func pickAgentVoice(_ sender: NSMenuItem) {
-        guard let pick = sender.representedObject as? [String], pick.count == 2 else { return }
-        state.setVoice(pick[1], of: pick[0])
-    }
-
-    /// A seat's voice, as one of the engine whose voices the menu showed.
-    @objc func pickSeatVoice(_ sender: NSMenuItem) {
-        guard let (key, voice) = sender.representedObject as? (String, VoiceChoice) else { return }
+        guard let (key, voice) = sender.representedObject as? (String?, VoiceChoice) else { return }
+        guard let key else { return state.setVoice(voice.id, of: AppState.ownAgentName) }
         Task { @MainActor in await state.setVoice(voice.id, from: voice.engine, ofAI: key) }
     }
 
-    /// Rename a seat: the name is what the AI says and what the cursor shows (1 to 40 characters).
     @objc func renameSeat(_ sender: NSMenuItem) {
-        guard let seat = sender.representedObject as? SeatSeen else { return }
-        Task { @MainActor in if let name = await AppState.newName(for: seat.name) { state.session?.setSeat(seat.key, name: name) } }
+        if let actor = sender.representedObject as? ActorSeen { state.promptRenameActor(actor) }
     }
 
     @objc func pickTalkMode(_ sender: NSMenuItem) {
@@ -1854,7 +1846,7 @@ if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])
 } else {
-    let delegate = AppDelegate()
+    let delegate = AppDelegate(state: .shared)
     app.delegate = delegate
     // Show both the 3D Dock icon and the menu-bar icon simultaneously.
     app.setActivationPolicy(.regular)
