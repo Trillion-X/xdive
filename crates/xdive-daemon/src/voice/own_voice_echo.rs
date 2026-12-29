@@ -72,6 +72,12 @@ fn default_barge_in_recheck_interval_ms() -> u64 {
 fn default_barge_in_min_owner_score() -> f64 {
     0.32
 }
+fn default_barge_in_is_theirs_at() -> f64 {
+    0.36
+}
+fn default_barge_in_anybody_ms() -> u64 {
+    400
+}
 fn default_own_voice_louder_by_db() -> f64 {
     10.0
 }
@@ -110,6 +116,12 @@ pub struct EchoThresholds {
     pub barge_in_recheck_interval_ms: u64,
     #[serde(default = "default_barge_in_min_owner_score")]
     pub barge_in_min_owner_score: f64,
+    /// A second of somebody talking over xdive is a short sample, so the owner's voice counts from this close on. No stranger came closer than 0.352.
+    #[serde(default = "default_barge_in_is_theirs_at")]
+    pub barge_in_is_theirs_at: f64,
+    /// Whoever talks clearly louder than xdive's own voice for this long silences it, whether their voice is known or not.
+    #[serde(default = "default_barge_in_anybody_ms")]
+    pub barge_in_anybody_ms: u64,
     /// Without a saved voice, how much louder than what is left of xdive's own voice a person has to be.
     #[serde(default = "default_own_voice_louder_by_db")]
     pub own_voice_louder_by_db: f64,
@@ -524,6 +536,11 @@ impl TtsEchoTracker {
             .lock()
             .map(|g| g.lines_playing == 0 && g.recent_spoken.iter().all(|u| began > u.ended_ms + SURELY_SILENT_AFTER_MS))
             .unwrap_or(false)
+    }
+
+    /// Whether what comes back out of the loudspeaker can sound like the owner.
+    pub fn spoke_in_owners_voice(&self) -> bool {
+        self.spoke_in_owners_voice_at(now_epoch_ms())
     }
 
     fn spoke_in_owners_voice_at(&self, now_ms: i64) -> bool {

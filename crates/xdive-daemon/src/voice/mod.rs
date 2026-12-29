@@ -2457,6 +2457,13 @@ impl VoiceRuntime {
         self.speaker_gate().knows_a_voice()
     }
 
+    /// Is it the owner who talks over xdive? None when no voice is saved.
+    pub(super) fn is_the_owner_talking_over(&self, state: &DaemonState, pcm_16k: &[i16]) -> Option<SpeakerGateDecision> {
+        #[cfg(test)]
+        if let Some(result) = self.gate_for_test.lock().unwrap().clone() { return Some(result); }
+        self.speaker_gate().verify_barge_in_owner_16k(state, pcm_16k)
+    }
+
     pub fn gate_speaker_16k(&self, state: &DaemonState, pcm_16k: &[i16]) -> SpeakerGateDecision {
         self.speaker_gate().gate_utterance_16k(state, pcm_16k)
     }

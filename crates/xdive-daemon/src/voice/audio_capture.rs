@@ -296,6 +296,8 @@ pub enum VadEvent {
         pcm_16k: Vec<i16>,
         full_duplex_aec: bool,
         ducking_ratio: Option<f64>,
+        /// For how long in this burst it was clearly louder than xdive's own voice.
+        louder_ms: u64,
     },
     End {
         pcm_16k: Vec<i16>,
@@ -391,6 +393,7 @@ pub struct AudioCapturePipeline {
     silent_samples: usize,
     barge_in_samples: usize,
     barge_in_dip_samples: usize,
+    barge_in_louder_samples: usize,
     barge_in_last_check_samples: usize,
     barge_in_confirm_ms: u64,
     barge_in_start_sample: Option<u64>,
@@ -450,6 +453,7 @@ impl AudioCapturePipeline {
             silent_samples: 0,
             barge_in_samples: 0,
             barge_in_dip_samples: 0,
+            barge_in_louder_samples: 0,
             barge_in_last_check_samples: 0,
             barge_in_confirm_ms: 180,
             barge_in_start_sample: None,
@@ -666,6 +670,7 @@ impl AudioCapturePipeline {
             self.thought_pcm.clear();
         }
         self.barge_in_samples = 0;
+        self.barge_in_louder_samples = 0;
         self.barge_in_dip_samples = 0;
         self.barge_in_last_check_samples = 0;
         self.barge_in_fired = false;
@@ -841,6 +846,7 @@ impl AudioCapturePipeline {
             if barge_in_voiced {
                 self.barge_in_dip_samples = 0;
                 self.barge_in_samples += n;
+                if clearly_louder { self.barge_in_louder_samples += n; }
                 let chunk_start = write_pos.saturating_sub(n as u64);
                 // Loudness only notices a word once it is loud. Its soft beginning belongs to it.
                 let before = if self.knows_a_voice { 0 } else { PRE_ROLL_300MS_SAMPLES as u64 };
@@ -869,6 +875,7 @@ impl AudioCapturePipeline {
                         pcm_16k,
                         full_duplex_aec,
                         ducking_ratio,
+                        louder_ms: self.barge_in_louder_samples as u64 * 1000 / SILERO_RATE as u64,
                     });
                 }
             } else if self.barge_in_samples > 0 && !self.barge_in_fired {
@@ -882,18 +889,21 @@ impl AudioCapturePipeline {
                     }
                 } else {
                     self.barge_in_samples = 0;
+                    self.barge_in_louder_samples = 0;
                     self.barge_in_dip_samples = 0;
                     self.barge_in_last_check_samples = 0;
                     self.barge_in_start_sample = None;
                 }
             } else {
                 self.barge_in_samples = 0;
+                self.barge_in_louder_samples = 0;
                 self.barge_in_dip_samples = 0;
                 self.barge_in_last_check_samples = 0;
                 self.barge_in_start_sample = None;
             }
         } else {
             self.barge_in_samples = 0;
+            self.barge_in_louder_samples = 0;
             self.barge_in_dip_samples = 0;
             self.barge_in_last_check_samples = 0;
             self.barge_in_fired = false;

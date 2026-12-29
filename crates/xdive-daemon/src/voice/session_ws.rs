@@ -1889,6 +1889,7 @@ fn handle_binary_frame(
                 full_duplex_aec,
                 rms_db,
                 ducking_ratio,
+                louder_ms,
                 ..
             } => {
                 // Verify genuine owner barge-in BEFORE stopping Kokoro playback:
@@ -1896,8 +1897,9 @@ fn handle_binary_frame(
                 // - Without a saved voice the microphone has already waited for somebody clearly louder than xdive's own voice.
                 // - Under `software-ducking-only` (no hardware AEC), never auto-barge-in without
                 //   confirmed owner verification (explicit Escape/Stop/triple_clap/shhh still work).
-                let gate = state.voice_runtime().speaker_gate();
-                let gate_dec = gate.verify_barge_in_owner_16k(state, &pcm_16k);
+                // - Anybody else who is clearly louder than it for a while silences it, too: a guest, or the owner with a cold. What they say
+                //   is checked like everything else, and nothing the owner asked for is stopped.
+                let gate_dec = state.voice_runtime().is_the_owner_talking_over(state, &pcm_16k);
                 let verified_owner = match gate_dec {
                     Some(ref dec) => {
                         let ok = dec.admitted && dec.is_me;
@@ -1914,6 +1916,21 @@ fn handle_binary_frame(
                         full_duplex_aec
                     }
                 };
+                let is_somebody = full_duplex_aec && louder_ms >= state.tts_echo().policy().thresholds.barge_in_anybody_ms;
+                if !verified_owner && is_somebody {
+                    eprintln!("[voice] barge_in_check louder_ms={louder_ms} silenced_by=somebody");
+                    cancel_active_interjection(&sess.active_interjection_cancel, "voice_barge_in");
+                    turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
+                    crate::voice::fast_reply::cancel_active_voice_turns();
+                    tts_playing.store(false, Ordering::Release);
+                    audio_cap.accept_barge_in();
+                    state.voice_runtime().be_quiet();
+                    for (who, more) in [("agent", json!({ "active": false, "interrupted": true })), ("user", json!({ "active": true }))] {
+                        let mut told = more;
+                        told["who"] = json!(who);
+                        send_envelope(tx, "live.activity", Some(&sess.session_id), started, told);
+                    }
+                }
                 if verified_owner {
                     cancel_active_interjection(&sess.active_interjection_cancel, "voice_barge_in");
                     let prev_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
@@ -6794,6 +6811,37 @@ mod tests {
         talk.hears(1_000, LOUD);
         talk.hears(500, 0.0); // they think
         assert!(waits(&talk));
+    }
+
+    #[test]
+    fn whoever_clearly_talks_over_an_ai_silences_it() {
+        let mut talk = Talk::new("Wait a moment.");
+        let emma = talk.comes("Emma", "turn");
+        talk.chooses(&[&emma]);
+        talk.state.tts_echo().set_vqe_backend("voice-processing-io");
+        talk.cap.set_tts_echo(Arc::clone(talk.state.tts_echo()));
+        // It begins to speak before Live is open.
+        talk.state.tts_echo().mark_tts_started("Something long that somebody asked to be read out.", 60_000);
+        talk.wants("live");
+        let gate = |talk: &Talk, dec| *talk.state.voice_runtime().gate_for_test.lock().unwrap() = Some(dec);
+        let is_silenced = |talk: &Talk| talk.sent("live.activity").iter().any(|said| said["who"] == "agent" && said["interrupted"] == true);
+        // A guest, or the owner with a cold: the voice check says no.
+        gate(&talk, SpeakerGateDecision::reject("other", "test", Some(0.24), 0.0, "fake"));
+        talk.hears(240, LOUD);
+        assert!(!is_silenced(&talk), "a cough");
+        talk.hears(1_000, 0.0);
+        talk.hears(2_000, 100.0);
+        assert!(!is_silenced(&talk), "what is left of its own voice");
+        talk.hears(700, LOUD);
+        assert!(is_silenced(&talk), "it went on while somebody talked");
+        assert!(talk.sess.hands_free.is_some(), "and Live is still open");
+        // The owner needs no more than the first moment.
+        talk.hears(3_000, 0.0);
+        talk.state.tts_echo().mark_tts_started("The next one.", 60_000);
+        gate(&talk, SpeakerGateDecision { decision: "me".into(), score: Some(0.6), ..SpeakerGateDecision::allow_open("test", 0.0, "fake") });
+        talk.sent("live.activity");
+        talk.hears(260, LOUD);
+        assert!(is_silenced(&talk));
     }
 
     #[test]

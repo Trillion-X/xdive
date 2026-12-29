@@ -414,11 +414,8 @@ impl SpeakerGateEngine {
         match self.embed_16k(state, pcm_16k) {
             Ok(vec) => {
                 let dec = self.attribute_vector(state, &vec, "owner_only", None);
-                Some(evaluate_barge_in_owner_decision(
-                    dec,
-                    min_owner_score,
-                    &owner_ids,
-                ))
+                let dec = evaluate_barge_in_owner_decision(dec, min_owner_score, &owner_ids);
+                Some(self.close_enough_to_stop_it(dec, &vec, state.tts_echo()))
             }
             Err(err) => Some(SpeakerGateDecision::reject(
                 "rejected_barge_in_embed_err",
@@ -553,6 +550,13 @@ impl SpeakerGateEngine {
                 "gate_unavailable",
             ),
         }
+    }
+
+    /// The library calls everything below 0.45 "other", which is right for whole sentences. The first moments of one come out lower, also the owner's.
+    /// While xdive talks in the owner's own voice, its echo is that close too, so then only the strict answer counts.
+    fn close_enough_to_stop_it(&self, dec: SpeakerGateDecision, voice: &[f64], echo: &crate::voice::own_voice_echo::TtsEchoTracker) -> SpeakerGateDecision {
+        if echo.spoke_in_owners_voice() { return dec; }
+        self.on_this_microphone(dec, voice, Some(echo.policy().thresholds.barge_in_is_theirs_at))
     }
 
     // A new microphone can lower the score. Keep the original decision for the speaker mark.
@@ -1129,6 +1133,37 @@ mod tests {
         assert_eq!(Speaker::label(&json!(Speaker::from_gate(Some(&short), Some("Owner")))), "not checked");
         assert_eq!(json!(Speaker::from_gate(None, Some("Pilot"))), json!({"name":null, "sure":false, "checked":false}));
         assert_eq!(theirs_at("live_duplex"), None, "what listens all the time stays as strict as it was");
+    }
+
+    /// The scores were measured on December 28, while the owner talked over an AI: each was refused, and the whole sentence scored 0.72.
+    #[test]
+    fn the_first_moments_of_the_owners_voice_are_enough_to_stop_it() {
+        use crate::voice::own_voice_echo::TtsEchoTracker;
+        let saved = |person: &str, me: bool, sample: [f64; 3]| EnrolledVoicePrint {
+            person: person.into(), name: person.into(), me, samples: vec![sample.to_vec()], enrolled_samples_count: None,
+        };
+        let engine = SpeakerGateEngine {
+            wespeaker_session: None,
+            wespeaker_path: None,
+            prints_path: PathBuf::from("/nonexistent"),
+            prints_cache: Mutex::new(vec![saved("owner", true, [1.0, 0.0, 0.0]), saved("guest", false, [0.0, 1.0, 0.0])]),
+            epoch_owner_cache: Mutex::new(None),
+        };
+        let echo = TtsEchoTracker::from_roots(&[Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")]);
+        let stops = |mine: f64, guests: f64| {
+            let heard = SpeakerGateDecision::reject("other", "nobody_close", Some(mine.max(guests)), 0.0, "test");
+            let strict = evaluate_barge_in_owner_decision(heard, 0.32, &["owner".to_string()]);
+            assert!(!strict.admitted, "the library's own answer");
+            let voice = [mine, guests, (1.0 - mine * mine - guests * guests).sqrt()];
+            engine.close_enough_to_stop_it(strict, &voice, &echo).admitted
+        };
+        for score in [0.4056, 0.4062, 0.4222, 0.4496] {
+            assert!(stops(score, 0.1), "{score}");
+        }
+        assert!(!stops(0.35, 0.1), "a stranger, or what is left of the AI's own voice");
+        assert!(!stops(0.41, 0.8) && !stops(0.41, 0.39), "a guest who is known");
+        echo.mark_tts_started_in_voice("record:voice:own-1", "I talk like you.", 5_000);
+        assert!(!stops(0.41, 0.1), "the AI's voice is the owner's, so its echo is that close, too");
     }
 
     #[test]
