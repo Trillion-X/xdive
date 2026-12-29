@@ -326,14 +326,23 @@ import Testing
         cursors.press()
         #expect(answered.isEmpty && model.notice != nil, "settle window protects presses on the cursor card too")
 
-        // An AI moves its own cursor: a button that has only just come under the pointer doesn't count.
+        // While the pointer is on its card the cursor holds still, whatever its AI does.
         stage.now += 1.0
         let stood = drew.place.tip
-        cursors.pen("drew", at: CGPoint(x: stood.x + 40, y: stood.y), now: stage.now)
-        stage.step(1.0 / 60)
-        stage.step(1.0 / 60)
+        let beside = CGPoint(x: stood.x + 40, y: stood.y)
+        cursors.pen("drew", at: beside, now: stage.now)
+        for _ in 0..<3 { stage.step(1.0 / 60) }
+        #expect(drew.place.tip == stood, "a cursor under the pointer holds still")
+
+        // An AI moves its own cursor under the pointer: a button that has only just come there doesn't count.
+        stage.pointer = CGPoint(x: 40, y: 860)
+        for _ in 0..<30 { stage.step(1.0 / 60) }
+        cursors.pen("drew", at: beside, now: stage.now)
+        for _ in 0..<3 { stage.step(1.0 / 60) }
         #expect(stage.now - drew.movedAt < 0.1)
         stage.pointer = try #require(drew.noticeFrame(.button)).origin.applying(.init(translationX: 6, y: 6))
+        stage.step(1.0 / 60)
+        #expect(cursors.takesClicks?.contains(stage.pointer) == true)
         cursors.press()
         #expect(answered.isEmpty && model.notice?.busy == false)
         for _ in 0..<240 { stage.step(1.0 / 60) }
