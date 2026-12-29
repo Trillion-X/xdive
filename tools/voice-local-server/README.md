@@ -13,6 +13,7 @@ in-process mic-engine playback — never hard-requiring blocking `/usr/bin/afpla
 - `POST /v1/audio/speech` with `{"input", "voice"?, "response_format"?: "wav"|"pcm", "stream"?: bool}` answers `audio/wav` or streamed `audio/pcm` (OpenAI request shape; `X-Voice` names the voice used).
 - `POST /v1/audio/speech/stream` with `{"input", "voice"?, "response_format"?: "pcm"|"wav"}` streams non-blocking audio chunks directly to the caller.
 - `POST /v1/audio/say` with `{"input", "voice"?}` plays the line on this Mac after every line asked before it, then answers `{"voice", "seconds", "sentences", "first_sound_after_seconds", "stopped", "backend", "output_latency_ms"}`.
+- `POST /v1/audio/ready` with the same line makes its sound and answers at once. The next `say` of that line begins without a wait. It keeps the newest eight, each for one saying.
 - `POST /v1/audio/hold` pauses active playback at the current frame/sentence without dropping queued lines (PR #40 V4.1) and answers `{"held": true, "generation", "backend"}`.
 - `POST /v1/audio/resume` resumes held playback from where it paused (PR #40 V4.1) and answers `{"held": false, "generation", "backend"}`.
 - `POST /v1/audio/stop` stops the line playing, clears hold, bumps epoch `generation`, and drops the lines waiting.

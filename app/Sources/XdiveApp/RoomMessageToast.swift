@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import SwiftUI
 import TrillionScreens
 import XdiveClient
@@ -311,7 +312,7 @@ struct RoomMessageToastView: View {
                         )
                     }
 
-                    Text(msg.text)
+                    Text(InlineMarkdown.attributed(from: msg.text))
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(P.ink2)
                         .lineLimit(12)

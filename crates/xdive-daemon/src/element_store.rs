@@ -193,6 +193,9 @@ pub struct AxSnapshotTable {
     /// Where a press without a place would land.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<(i32, i32)>,
+    /// Where the person's own pointer is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persons_pointer: Option<(i32, i32)>,
     /// What has the keyboard, and the button Return presses in its window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_keyboard: Option<AxElementRecord>,
@@ -524,6 +527,7 @@ impl ElementTableStore {
             windows: data["windows"].as_array().map(|all| all.iter().filter_map(|rect| numbers(rect)?.try_into().ok()).collect()).unwrap_or_default(),
             closed: data["closed"].as_array().map(|all| all.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect()).unwrap_or_default(),
             pointer: numbers(&data["pointer"]).and_then(|at| Some((*at.first()?, *at.get(1)?))),
+            persons_pointer: numbers(&data["persons_pointer"]).and_then(|at| Some((*at.first()?, *at.get(1)?))),
             has_keyboard: keyboard("on"),
             return_presses: keyboard("return"),
             keys_window: data["keyboard"]["window"].as_str().filter(|title| !title.is_empty()).map(String::from),

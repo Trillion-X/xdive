@@ -3,10 +3,6 @@
 use crate::config::VoiceClientConfig;
 use crate::error::VoiceClientError;
 use crate::speak_client::VoiceServerClient;
-use crate::speech_speed::{
-    apply_speed_action, command_body, compute_native_and_stretch, format_reply, parse,
-    NativeSpeedRange, SpeechSpeedData, SpeedCommand,
-};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
@@ -43,94 +39,6 @@ fn read_input(ptr: *const c_char) -> Result<String, VoiceClientError> {
         .map_err(|e| VoiceClientError::InvalidConfig {
             reason: format!("invalid utf-8: {e}"),
         })
-}
-
-#[derive(Deserialize)]
-struct ParseReq {
-    text: String,
-    #[serde(default)]
-    seat_names: Vec<String>,
-    data: SpeechSpeedData,
-}
-
-#[no_mangle]
-pub extern "C" fn voice_speed_parse_json(input_json: *const c_char) -> *mut c_char {
-    let res = (|| -> Result<Value, VoiceClientError> {
-        let raw = read_input(input_json)?;
-        let req: ParseReq = serde_json::from_str(&raw)?;
-        let cmd = parse(&req.text, &req.seat_names, &req.data);
-        let body = cmd.as_ref().map(command_body);
-        Ok(json!({ "ok": true, "command": cmd, "body": body }))
-    })();
-    to_c_string(&match res {
-        Ok(v) => v,
-        Err(e) => err_json(&e),
-    })
-}
-
-#[derive(Deserialize)]
-struct ReplyReq {
-    command: SpeedCommand,
-    data: SpeechSpeedData,
-    speed: Option<f64>,
-}
-
-#[no_mangle]
-pub extern "C" fn voice_speed_reply_json(input_json: *const c_char) -> *mut c_char {
-    let res = (|| -> Result<Value, VoiceClientError> {
-        let raw = read_input(input_json)?;
-        let req: ReplyReq = serde_json::from_str(&raw)?;
-        let text = format_reply(&req.command, &req.data, req.speed);
-        Ok(json!({ "ok": true, "reply": text }))
-    })();
-    to_c_string(&match res {
-        Ok(v) => v,
-        Err(e) => err_json(&e),
-    })
-}
-
-#[derive(Deserialize)]
-struct ComputeSpeedReq {
-    current_speed: f64,
-    action: String,
-    value: Option<f64>,
-    #[serde(default = "default_step")]
-    step: f64,
-    min_bound: Option<f64>,
-    max_bound: Option<f64>,
-    native: Option<NativeSpeedRange>,
-}
-
-fn default_step() -> f64 {
-    1.25
-}
-
-#[no_mangle]
-pub extern "C" fn voice_speed_compute_json(input_json: *const c_char) -> *mut c_char {
-    let res = (|| -> Result<Value, VoiceClientError> {
-        let raw = read_input(input_json)?;
-        let req: ComputeSpeedReq = serde_json::from_str(&raw)?;
-        let next = apply_speed_action(
-            req.current_speed,
-            &req.action,
-            req.value,
-            req.step,
-            req.min_bound,
-            req.max_bound,
-        )?;
-        let native_cfg = req.native.unwrap_or_default();
-        let (native_speed, stretch) = compute_native_and_stretch(next, &native_cfg)?;
-        Ok(json!({
-            "ok": true,
-            "speed": next,
-            "native_speed": native_speed,
-            "stretch_factor": stretch,
-        }))
-    })();
-    to_c_string(&match res {
-        Ok(v) => v,
-        Err(e) => err_json(&e),
-    })
 }
 
 #[derive(Deserialize)]

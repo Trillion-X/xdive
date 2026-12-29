@@ -113,8 +113,6 @@ extension Moments {
                     if let share { moments?.app.busy.set("own-room", share.isLive) }
                 },
                 reads(NoticeFeed.shared.center).receive(on: DispatchQueue.main).sink { [weak moments] in moments?.happened("notice.read") },
-                state.$lastHeardUtterance.dropFirst().compactMap { $0 }.receive(on: DispatchQueue.main)
-                    .sink { [weak moments] in moments?.heard($0) },
             ]
         }
         return Moments(app: app)

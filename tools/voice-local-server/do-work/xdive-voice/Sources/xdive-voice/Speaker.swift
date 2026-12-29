@@ -10,6 +10,10 @@ actor Speaker {
     private var stops = 0
     private var making = 0
     private var rest: Task<Void, Never>?
+    /// The sounds of lines that come next, the newest few, each for one saying.
+    private var ready: [(line: String, parts: Task<[[Float]], Error>)] = []
+    /// The line said now is still being made, and comes first.
+    private var isBusy = false
     /// The loaded voice takes 400 MB, so it is let go when nobody has asked for a while. Loading it again takes a second.
     private let restAfter = Double(ProcessInfo.processInfo.environment["XDIVE_VOICE_REST_SECONDS"] ?? "") ?? 300
 
@@ -48,16 +52,56 @@ actor Speaker {
         return try await line.value
     }
 
+    /// Makes a line that will be said soon, so nothing is silent before it.
+    func makeReady(_ text: String, voice: String, speed: Float) {
+        let line = "\(voice) \(speed) \(text)"
+        guard !ready.contains(where: { $0.line == line }) else { return }
+        let before = ready.last?.parts
+        ready.append((line, Task {
+            _ = try? await before?.value
+            while isBusy { try await Task.sleep(for: .milliseconds(10)) }
+            try Task.checkCancellation()
+            return try await awake {
+                var parts: [[Float]] = []
+                for try await part in kokoro.synthesizeStreaming(text: text, voice: voice, speed: speed) {
+                    try Task.checkCancellation()
+                    parts.append(part.samples)
+                }
+                return parts
+            }
+        }))
+        if ready.count > 8 { ready.removeFirst().parts.cancel() }
+    }
+
     private func play(_ text: String, voice: String, speed: Float, volume: Float, whileListening: Bool, asked: Int) async throws -> Bool {
         guard asked == stops else { return false }
         player.begin(volume: volume, whileListening: whileListening)
-        // Each part plays while the next one is made.
-        for try await part in kokoro.synthesizeStreaming(text: text, voice: voice, speed: speed) {
-            guard asked == stops else { return false }
-            try player.add(part.samples)
+        let made = try? await takeReady(voice, "\(voice) \(speed) \(text)")?.value
+        guard asked == stops else { return false }
+        if let made {
+            for part in made { try player.add(part) }
+        } else {
+            isBusy = true
+            defer { isBusy = false }
+            // Each part plays while the next one is made.
+            for try await part in kokoro.synthesizeStreaming(text: text, voice: voice, speed: speed) {
+                guard asked == stops else { return false }
+                try player.add(part.samples)
+            }
         }
         await player.finish()
         return asked == stops
+    }
+
+    /// The sound of this line, if somebody has asked for it before. What the same voice was to say ahead of it isn't said anymore, and nobody waits
+    /// until that is made.
+    private func takeReady(_ voice: String, _ line: String) -> Task<[[Float]], Error>? {
+        guard let at = ready.firstIndex(where: { $0.line == line }) else { return nil }
+        let parts = ready[at].parts
+        let old = ready[..<at].filter { $0.line.hasPrefix("\(voice) ") }
+        old.forEach { $0.parts.cancel() }
+        ready.removeAll { one in one.line == line || old.contains { $0.line == one.line } }
+        return parts
     }
 
     func stop(fade: Double) {

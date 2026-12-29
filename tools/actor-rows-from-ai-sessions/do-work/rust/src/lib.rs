@@ -5,6 +5,7 @@
 //! and daemon/helper process filtering matching `local_actors.py`.
 
 pub mod doing;
+pub mod record;
 mod store;
 
 use memchr::memmem;

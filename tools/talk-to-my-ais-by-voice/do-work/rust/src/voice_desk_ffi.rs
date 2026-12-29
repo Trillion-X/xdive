@@ -4,11 +4,7 @@
 use crate::barge_in_gate::{pcm16_rms, BargeInGate};
 use crate::hardware_button_router::{ButtonEvent, HardwareButtonRouter};
 use crate::known_click::{known_element, known_ref_press, ClickElementTable};
-use crate::live_desk::{EvaluateOptions, LiveDesk};
 use crate::memory_store::{format_screen_summary, MemoryStore};
-use crate::realtime_visual::{
-    condense_just_enough, line_directs_attention, RealtimeVisualPolicy,
-};
 use crate::stack_instructions::{StackInstructionsLoader, DEFAULT_MAX_FILE_BYTES};
 use crate::talk_mode::TalkModeStateMachine;
 use base64::Engine as _;
@@ -51,17 +47,6 @@ fn global_talk_mode() -> Result<&'static Mutex<TalkModeStateMachine>, String> {
     static SM: OnceLock<Result<Mutex<TalkModeStateMachine>, String>> = OnceLock::new();
     SM.get_or_init(|| {
         TalkModeStateMachine::new(None, None)
-            .map(Mutex::new)
-            .map_err(|e| e.to_string())
-    })
-    .as_ref()
-    .map_err(Clone::clone)
-}
-
-fn global_live_desk() -> Result<&'static Mutex<LiveDesk>, String> {
-    static DESK: OnceLock<Result<Mutex<LiveDesk>, String>> = OnceLock::new();
-    DESK.get_or_init(|| {
-        LiveDesk::new(None)
             .map(Mutex::new)
             .map_err(|e| e.to_string())
     })
@@ -211,71 +196,6 @@ pub fn handle_voice_desk_utility_op_json(raw: &str) -> Value {
     };
     let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
     match op {
-        "realtime_visual_condense" => {
-            let pol = match RealtimeVisualPolicy::load_default() {
-                Ok(p) => p,
-                Err(e) => return json!({"ok": false, "code": e.code_string(), "error": e.to_string()}),
-            };
-            let line = req.get("line").and_then(|v| v.as_str()).unwrap_or("");
-            json!({
-                "ok": true,
-                "cue": condense_just_enough(line, &pol),
-                "directs_attention": line_directs_attention(line, &pol),
-            })
-        }
-        "live_desk_evaluate" => {
-            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let mut opts = EvaluateOptions::voice_live();
-            if let Some(m) = req.get("modality").and_then(|v| v.as_str()) {
-                opts.modality = m.to_string();
-            }
-            if let Some(s) = req.get("source").and_then(|v| v.as_str()) {
-                opts.source = s.to_string();
-            }
-            if let Some(a) = req.get("actor").and_then(|v| v.as_str()) {
-                opts.actor = a.to_string();
-            }
-            opts.addressed_actor = req
-                .get("addressed_actor")
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            opts.known_actors = req
-                .get("known_actors")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            opts.obs_live = req.get("obs_live").and_then(|v| v.as_bool()).unwrap_or(false);
-            opts.camera_gaze = req
-                .get("camera_gaze")
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            opts.worker_busy = req
-                .get("worker_busy")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            opts.supports_steer = req
-                .get("supports_steer")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if let Some(fobj) = req.get("features").and_then(|v| v.as_object()) {
-                opts.features = fobj.clone();
-            }
-            let mutex = match global_live_desk() {
-                Ok(m) => m,
-                Err(e) => return json!({"ok": false, "code": "INVALID_CONFIG", "error": e}),
-            };
-            let mut desk = mutex.lock().unwrap_or_else(|e| e.into_inner());
-            let dec = desk.evaluate(text, &opts);
-            json!({"ok": true, "decision": dec})
-        }
-        "live_desk_status" => {
-            let mutex = match global_live_desk() {
-                Ok(m) => m,
-                Err(e) => return json!({"ok": false, "code": "INVALID_CONFIG", "error": e}),
-            };
-            let mut desk = mutex.lock().unwrap_or_else(|e| e.into_inner());
-            json!({"ok": true, "status": desk.status()})
-        }
         "memory_recall" => {
             let data_dir = req.get("data_dir").and_then(|v| v.as_str()).unwrap_or("");
             if data_dir.is_empty() {
@@ -478,12 +398,7 @@ mod tests {
     use super::*;
     use crate::barge_in_gate::BargeInState;
     use crate::known_click::ClickElement;
-    use crate::live_desk::{cosine_similarity, LiveDesk};
     use crate::memory_store::{build_fts_queries, ColdSeedsReader, MemoryHit};
-    use crate::realtime_visual::{RealtimeVisualPresenter, RecordingCursorSink};
-    use crate::sub1ms_classifiers::{
-        build_splash_escalation_request, extract_turn_features, parse_splash_escalation_response,
-    };
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -653,80 +568,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn realtime_visual_condense_dedup_and_sub1ms_dispatch() {
-        let dir = temp_dir("visual");
-        let sink = RecordingCursorSink::default();
-        let mut pres = RealtimeVisualPresenter::new(sink, None, Some(dir.clone())).unwrap();
-
-        let r1 = pres.present_spoken_line(
-            "codex",
-            "You know, um, basically click the green deploy button over here right now",
-            Some((420.0, 180.0)),
-            None,
-        );
-        assert_eq!(r1.op, "point");
-        assert!(r1.directs_attention);
-        assert!(!r1.deduped);
-        assert!(r1.cue.chars().count() <= 56);
-        assert!(!r1.cue.to_lowercase().contains("basically"));
-
-        // Exact duplicate suppressed
-        let r2 = pres.present_spoken_line(
-            "codex",
-            "You know, um, basically click the green deploy button over here right now",
-            Some((420.0, 180.0)),
-            None,
-        );
-        assert!(r2.deduped);
-        assert_eq!(r2.op, "noop");
-        assert_eq!(pres.cursor_sink.events.lock().unwrap().len(), 1);
-        assert!(dir.join("timing").join("realtime-visual.jsonl").is_file());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn live_desk_hot_ring_nuance_gate_livestream_and_proactive_triggers() {
-        let mut desk = LiveDesk::new(None).unwrap();
-        assert!((cosine_similarity(&[1.0, 0.0], &[1.0, 0.0]).unwrap() - 1.0).abs() < 1e-6);
-
-        // 1. Unaddressed ambient stays quiet
-        let mut opts = EvaluateOptions::voice_live();
-        opts.known_actors = vec!["Codex".to_string(), "Claude".to_string()];
-        let d_quiet = desk.evaluate("just thinking about lunch later", &opts);
-        assert_eq!(d_quiet.effect, "stay_quiet");
-        assert!(!d_quiet.should_wake);
-
-        // 2. Addressed by name wakes & opens monotonic conversation window
-        let d_wake = desk.evaluate("Hey Codex check the unit tests", &opts);
-        assert_eq!(d_wake.effect, "act_now");
-        assert!(d_wake.should_wake);
-        assert_eq!(d_wake.addressed_actor.as_deref(), Some("Codex"));
-        assert!(d_wake.hot_context.is_some());
-
-        // 3. Follow-up inside conversation window wakes without repeating name
-        let d_follow = desk.evaluate("also check release build", &opts);
-        assert_eq!(d_follow.effect, "act_now");
-        assert!(d_follow.should_wake);
-
-        // 4. Livestream + camera lens monologue stays quiet even inside conversation window
-        let mut live_opts = opts.clone();
-        live_opts.obs_live = true;
-        live_opts.camera_gaze = Some("lens".to_string());
-        let d_mono = desk.evaluate("chat welcome back to the stream!", &live_opts);
-        assert_eq!(d_mono.effect, "stay_quiet");
-        assert!(!d_mono.should_wake);
-
-        // 5. Cancel phrase closes conversation window
-        let d_cancel = desk.evaluate("stop that", &opts);
-        assert_eq!(d_cancel.effect, "cancel_worker");
-        assert!(!d_cancel.conversation_active);
-
-        // 6. Dispatch via open effect registry
-        let dispatched = desk.dispatch(&d_wake, &json!({})).unwrap();
-        assert_eq!(dispatched["dispatched"], true);
-    }
-
     struct StubColdReader;
     impl ColdSeedsReader for StubColdReader {
         fn query_seeds(&self, query: &str, _limit: usize) -> Result<Vec<MemoryHit>, crate::error::VoiceDeskError> {
@@ -853,19 +694,10 @@ mod tests {
     }
 
     #[test]
-    fn turn_features_and_stack_instructions() {
-        let turn_feats = extract_turn_features("Hey xdive stop everything right now!");
-        assert_eq!(turn_feats[0], 1.0); // wake_start
-        assert!(turn_feats[7] >= 1.0); // stop_imperative
-
-        let req = build_splash_escalation_request("open safari", "test-model", None);
-        assert_eq!(req["model"], "test-model");
-        assert_eq!(
-            parse_splash_escalation_response(&json!({
-                "choices": [{"message": {"content": "real_work"}}]
-            })),
-            Some("real work")
-        );
+    fn stack_instructions_and_config_validation() {
+        use crate::barge_in_gate::BargeInConfig;
+        use crate::hardware_button_router::HardwareButtonsConfig;
+        use crate::memory_store::parse_timestamp_epoch;
 
         // StackInstructionsLoader progressive disclosure + mtime cache
         let dir = temp_dir("stack-inst");
@@ -896,51 +728,12 @@ mod tests {
 
         let s1 = loader.read_skill("voice-polish");
         assert_eq!(s1["ok"], true);
-        assert_eq!(s1["cached"], true); // already cached by index()!
+        assert_eq!(s1["cached"], true);
         let r1 = loader.read_instructions("AGENTS.md");
         assert_eq!(r1["ok"], true);
         assert_eq!(loader.read_instructions("/etc/passwd")["ok"], false);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    #[test]
-    fn hostile_utf8_tail_slicing_and_ffi_known_click_fail_closed() {
-        use crate::live_desk::HotRingBuffer;
-
-        // 1. Hostile multi-byte UTF-8 (`…`, emoji, CJK) tail truncation must NEVER panic!
-        let mut ring = HotRingBuffer::new(32, 60_000, 500, 64_000);
-        ring.append(
-            "person",
-            "voice",
-            "🚀 Checking multi-byte ellipsis……and emoji 🔥🎉✨ across every single boundary…end",
-            None,
-            &[],
-            None,
-        );
-        for max_chars in [1usize, 3, 7, 10, 15, 25, 40] {
-            let ctx = ring.recent_context(None, None, 10, max_chars, None);
-            let s = ctx["summary"].as_str().unwrap();
-            assert!(s.chars().count() <= max_chars);
-        }
-
-        // Also exercise through C ABI voice_desk_op_json with multi-byte text
-        let req = CString::new(
-            json!({
-                "op": "live_desk_evaluate",
-                "text": "Hey codex check this ellipsis……🔥🎉✨",
-                "known_actors": ["codex"]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let ptr = unsafe { voice_desk_op_json(req.as_ptr()) };
-        assert!(!ptr.is_null());
-        let resp = unsafe { CStr::from_ptr(ptr).to_str().unwrap().to_string() };
-        unsafe { crate::turn_router_free_string(ptr) };
-        let parsed: Value = serde_json::from_str(&resp).unwrap();
-        assert_eq!(parsed["ok"], true);
-
-        // 2. FFI known_click MUST fail closed with pressed=false, reason="ax_backend_unattached"
+        // FFI known_click MUST fail closed with pressed=false, reason="ax_backend_unattached"
         let click_req = json!({
             "op": "known_click",
             "text": "click Deploy",
@@ -955,207 +748,10 @@ mod tests {
         assert_eq!(click_out["ok"], true);
         assert_eq!(click_out["result"]["pressed"], false);
         assert_eq!(click_out["result"]["reason"], "ax_backend_unattached");
-    }
 
-    #[test]
-    fn live_desk_fail_closed_unregistered_scorer_timeout_http_classifier_warm_sink_and_worker_event() {
-        use crate::live_desk::{extract_label_probs, NuanceScorer, ScorerInput, ScorerResult};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        // 1. Unregistered enabled DATA scorer MUST fail closed (never silently skipped!)
-        let mut desk_unreg = LiveDesk::new(Some(json!({
-            "nuance_scorers": {
-                "chain": [
-                    {"id": "missing_ml", "kind": "unregistered_custom_kind", "enabled": true, "order": 10}
-                ]
-            }
-        })))
-        .unwrap();
-        let warm_hits = Arc::new(AtomicUsize::new(0));
-        let warm_hits_c = Arc::clone(&warm_hits);
-        desk_unreg.set_warm_sink(Some(Arc::new(move |_ev, _dec| {
-            warm_hits_c.fetch_add(1, Ordering::SeqCst);
-        })));
-        let mut opts = EvaluateOptions::voice_live();
-        opts.known_actors = vec!["codex".to_string()];
-        let dec = desk_unreg.evaluate("Hey codex run the tests", &opts);
-        assert!(!dec.should_wake);
-        assert_eq!(dec.effect, "stay_quiet");
-        assert_eq!(dec.reason, "scorer_error");
-        assert_eq!(warm_hits.load(Ordering::SeqCst), 1);
-
-        // 2. Scorer timeout MUST fail closed with fail_closed:timeout
-        struct SlowScorer;
-        impl NuanceScorer for SlowScorer {
-            fn score(&self, _inp: &ScorerInput) -> Result<ScorerResult, crate::error::VoiceDeskError> {
-                std::thread::sleep(std::time::Duration::from_millis(60));
-                Ok(ScorerResult {
-                    verdict: Some("wake".to_string()),
-                    confidence: Some(0.99),
-                    ..Default::default()
-                })
-            }
-        }
-        let mut desk_to = LiveDesk::new(Some(json!({
-            "nuance_scorers": {
-                "chain": [
-                    {"id": "slow_one", "kind": "slow_one", "enabled": true, "order": 10, "timeout_ms": 15.0}
-                ]
-            }
-        })))
-        .unwrap();
-        desk_to.register_nuance_scorer("slow_one", Arc::new(SlowScorer), json!({"timeout_ms": 15.0}), 10);
-        let dec_to = desk_to.evaluate("Hey codex wake up", &opts);
-        assert!(!dec_to.should_wake);
-        assert_eq!(dec_to.reason, "scorer_timeout");
-        assert_eq!(dec_to.metadata["provenance"], "fail_closed:timeout");
-
-        // 3. HttpOrLocalClassifierScorer via local features["classifier_response"] + extract_label_probs
-        let probs = extract_label_probs(&json!({"probs": [0.92, 0.05, 0.03]}));
-        assert!((probs["device_directed"] - 0.92).abs() < 1e-6);
-
-        let mut desk_cls = LiveDesk::new(Some(json!({
-            "nuance_scorers": {
-                "chain": [
-                    {
-                        "id": "cls",
-                        "kind": "http_or_local_classifier",
-                        "enabled": true,
-                        "order": 10,
-                        "wake_threshold": 0.75,
-                        "monologue_threshold": 0.70,
-                        "timeout_ms": 500.0
-                    }
-                ]
-            }
-        })))
-        .unwrap();
-        let mut cls_opts = EvaluateOptions::voice_live();
-        cls_opts.features.insert(
-            "classifier_response".to_string(),
-            json!({"probs": {"device_directed": 0.91, "monologue": 0.05}}),
-        );
-        let dec_cls = desk_cls.evaluate("check the build", &cls_opts);
-        assert!(dec_cls.should_wake);
-
-        // 4. modality == "worker_event" delegates to evaluate_proactive_trigger & respects DATA camera_gaze_lens_values
-        let mut desk_pro = LiveDesk::new(Some(json!({
-            "proactive_triggers": {
-                "enabled": true,
-                "camera_gaze_lens_values": ["custom_lens_tag"],
-                "worker_events": {
-                    "build_failed": {"enabled": true, "effect": "act_now", "interrupt_monologue": false}
-                }
-            }
-        })))
-        .unwrap();
-        let mut w_opts = EvaluateOptions::voice_live();
-        w_opts.modality = "worker_event".to_string();
-        w_opts.camera_gaze = Some("custom_lens_tag".to_string());
-        w_opts
-            .features
-            .insert("worker_event".to_string(), Value::String("build_failed".to_string()));
-        let dec_def = desk_pro.evaluate("Build failed on CI", &w_opts);
-        assert!(!dec_def.should_wake);
-        assert!(dec_def.reason.contains("deferred_livestream"));
-    }
-
-    #[test]
-    fn sub1ms_checked_safetensors_turn_linear_splash_http_and_high_med_fixes() {
-        use crate::barge_in_gate::BargeInConfig;
-        use crate::hardware_button_router::HardwareButtonsConfig;
-        use crate::memory_store::parse_timestamp_epoch;
-        use crate::sub1ms_classifiers::{escalate_turn_splash, TurnLinearModel, ZeroDepPotion32M};
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        // 1. Hostile safetensors header length u64::MAX must return Err, NEVER overflow-panic!
-        let dir = temp_dir("hostile-st");
-        std::fs::write(dir.join("tokenizer.json"), r#"{"model":{"vocab":{"hello":1}}}"#).unwrap();
-        let mut bad_st = Vec::new();
-        bad_st.extend_from_slice(&u64::MAX.to_le_bytes());
-        bad_st.extend_from_slice(b"{}");
-        std::fs::write(dir.join("model.safetensors"), &bad_st).unwrap();
-        assert!(ZeroDepPotion32M::load(&dir).is_err());
-
-        // 2. Concrete TurnLinearModel softmax + margin
-        let turn_model = TurnLinearModel {
-            labels: vec!["answer now".to_string(), "real work".to_string(), "stay_quiet".to_string()],
-            weights: vec![vec![2.0; 16], vec![0.1; 16], vec![-1.0; 16]],
-            bias: vec![0.5, 0.0, 0.0],
-            feature_mean: Vec::new(),
-            feature_scale: Vec::new(),
-            model_ref: "test-turn-linear".to_string(),
-            min_margin: 0.1,
-        };
-        let cls = turn_model.classify_turn("Hey xdive what time is it?", None);
-        assert_eq!(cls.label, "answer now");
-        assert!(cls.confident);
-        assert!(cls.confidence > 0.5);
-
-        // 3. Concrete HTTP escalate_turn_splash against ephemeral loopback TCP server
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 2048];
-            let _ = stream.read(&mut buf);
-            let body = r#"{"choices":[{"message":{"content":"answer_now"}}]}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
-            let _ = stream.shutdown(std::net::Shutdown::Write);
-        });
-        let verdict = escalate_turn_splash(
-            "what time is it",
-            &format!("http://127.0.0.1:{}/v1/chat/completions", addr.port()),
-            "splash-mini",
-            2.0,
-            None,
-        )
-        .unwrap();
-        server.join().unwrap();
-        assert_eq!(verdict, Some("answer now"));
-
-        // 4. Naive ISO-8601 timestamp parsed as UTC + MemoryStore::close() & cold_enabled() + audio meta
         let ts = parse_timestamp_epoch(Some(&Value::String("2026-12-20T12:00:00".to_string())), Some(0.0));
         assert!(ts > 1_700_000_000.0);
-        let mut ms = MemoryStore::new(&dir, None, None, None, true, None);
-        assert!(ms.cold_enabled(None));
-        assert!(!ms.cold_enabled(Some(false)));
-        let ev = ms
-            .observe_turn_with_audio("person", Some("jibran"), "check audio ref", "spoken", None, None, Some("clip-1.wav"))
-            .unwrap();
-        assert_eq!(ev.meta["audio"], "clip-1.wav");
-        ms.close();
 
-        // 5. RealtimeVisualPresenter sample_ts_ns + on_pixel_committed callback
-        let committed = Arc::new(AtomicBool::new(false));
-        let committed_c = Arc::clone(&committed);
-        let mut vis = RealtimeVisualPresenter::new(RecordingCursorSink::default(), None, None)
-            .unwrap()
-            .with_on_pixel_committed(Arc::new(move |_r| {
-                committed_c.store(true, Ordering::SeqCst);
-            }));
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let receipt = vis.present_spoken_line_with_sample_ts(
-            "codex",
-            "Look at the deploy button",
-            Some((100.0, 200.0)),
-            None,
-            Some(now_ns.saturating_sub(200_000)),
-        );
-        assert!(committed.load(Ordering::SeqCst));
-        assert!(receipt.sample_to_pixel_ms >= 0.1);
-
-        // 6. BargeInConfig & HardwareButtonsConfig reject NaN / Inf in validate()
         let mut bcfg = BargeInConfig::load_default().unwrap();
         bcfg.speech_threshold = f64::NAN;
         assert!(bcfg.validate().is_err());

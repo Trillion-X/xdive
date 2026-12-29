@@ -40,9 +40,20 @@ pub(crate) struct Room {
     missed_voice: HashSet<String>,
     /// When the person last called one of us by name, whether that one could answer or not.
     called: Option<Instant>,
+    /// User/room-configured group call-names (empty by default — zero hardcoded English words).
+    group_call_names: Vec<String>,
 }
 
 impl Room {
+    #[cfg(test)]
+    pub(crate) fn set_group_call_names(&mut self, names: Vec<String>) {
+        self.group_call_names = names
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+
     pub(crate) fn kept_out(&mut self, keys: Vec<String>) {
         self.missed_voice.extend(keys);
     }
@@ -111,10 +122,34 @@ impl DaemonState {
 
     /// Whose name is in it, among everybody who is here, also when the ears write it a little wrong.
     pub(super) fn spoken_route(&self, rows: &[Value], words: &str, policy: Option<&str>) -> Option<Value> {
-        let actors: Vec<_> = rows.iter().map(|row| {
+        let mut actors: Vec<_> = rows.iter().map(|row| {
             let name = row["name"].as_str().unwrap_or("");
             json!({ "id": row["id"], "name": name, "aliases": row["aliases"].as_array().map_or(&[][..], Vec::as_slice), "heard_as": self.names.as_heard(name) })
         }).collect();
+        let mut group_names = self.room().group_call_names.clone();
+        if group_names.is_empty() {
+            let cfg = crate::voice::fast_reply::read_coordinator_config_at(
+                self.voice_runtime().coordinator_config_path(),
+            );
+            if let Some(arr) = cfg.get("group_call_names").and_then(Value::as_array) {
+                group_names = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+            }
+        }
+        if let Some((first, rest)) = group_names.split_first() {
+            actors.push(json!({
+                "id": "__room_group__",
+                "kind": "group",
+                "name": first,
+                "aliases": rest,
+                "heard_as": self.names.as_heard(first),
+            }));
+        }
         self.route_turn(&json!({ "text": words, "actors": actors, "addressed_only": true, "spoken": true, "fast_tier_policy": policy })).ok()
     }
 
@@ -151,7 +186,14 @@ impl DaemonState {
             return Takers { who: here.clone(), room: here, ..Default::default() };
         }
         let all = called_all || (is("broadcast") && here.len() > 1);
-        let mut who = self.newest_first(if here.is_empty() || called_all { last_at_work_first(rows, &here) } else { here.clone() });
+        let mut who = if here.is_empty() || called_all {
+            let mut who = last_at_work_first(rows, &here);
+            who.retain(|one| called_all || !self.is_own_voice_partner(one));
+            who
+        } else {
+            here.clone()
+        };
+        who = self.newest_first(who);
         // Everybody is everybody. Else it is one.
         if !all && !here.is_empty() {
             who.truncate(1);
@@ -200,6 +242,7 @@ impl DaemonState {
         who.retain(|one| one != crate::hub_ops::NOBODY);
         if std::mem::replace(&mut self.room().listening, who.clone()) != who {
             self.broadcast_ws(&json!({ "type": "room:listens", "actor_ids": who }));
+            if let [one] = &who[..] { self.turned_to(one); }
         }
     }
 
@@ -294,12 +337,12 @@ mod tests {
     fn a_name_wins_and_otherwise_the_last_one_takes_it() {
         with_five(|state, ids| {
             let profile = TurnReleaseProfile::default();
-            let takes = |chosen: &[String]| route_what_was_said_to(state, None, &profile, "Any news?", chosen).target_actors;
+            let takes = |chosen: &[String]| route_what_was_said_to(state, &profile, "Any news?", chosen).target_actors;
             assert_eq!(takes(ids), ids[..1]);
             state.hand_over(&Said { speaker: None, called_by_name: false, room: &ids[4..], text: "Hi", modality: "text", from: None, event_id: None, for_all: false, wakes: false, answered: false }, &ids[4..]);
             assert_eq!(takes(ids), ids[4..]);
             assert_eq!(takes(&[]), ids[4..]);
-            let with = |words: &str| route_what_was_said_to(state, None, &profile, words, &[]).target_actors;
+            let with = |words: &str| route_what_was_said_to(state, &profile, words, &[]).target_actors;
             assert_eq!(with("What did Emma say about it?"), ids[4..], "she is only talked about, and never all who are here");
             assert_eq!(with("Kero can you open the window?"), ids[4..], "without a break behind the name it may as well be about him");
             assert_eq!(takes(&["nobody".into()]), ["nobody"]);
@@ -318,6 +361,10 @@ mod tests {
             for words in ["What did Emma say about it?", "Did Emma ask Kero?", "Emma is working on the logo.", "Emma is coming too?", "Wait, Emma already left?", "Emma can you see it?", "Everybody knows that."] {
                 assert_eq!(with(words), ["nobody"], "whoever is only talked about gets nothing: {words}");
             }
+            // Fresh room has zero hardcoded English group words: "Everybody, stop." does not hijack until configured.
+            assert_eq!(with("Everybody, stop."), ["nobody"]);
+            state.room().set_group_call_names(vec!["Everybody".into()]);
+            assert_eq!(with("Everybody knows that."), ["nobody"], "non-vocative mention still reaches nobody");
             assert_eq!(with("Everybody, stop.").len(), ids.len());
             let one = listed["actors"].as_array().unwrap()[..1].to_vec();
             assert_eq!(state.takers(&one, &[], None).who, [one[0]["id"].as_str().unwrap()], "the only AI there is");
@@ -345,7 +392,7 @@ mod tests {
 
     /// What the person says, from the router to whoever hears it.
     fn says(state: &DaemonState, words: &str, began: Instant) -> Vec<String> {
-        let decision = route_what_was_said_to(state, None, &TurnReleaseProfile::default(), words, &state.chosen_at(began));
+        let decision = route_what_was_said_to(state, &TurnReleaseProfile::default(), words, &state.chosen_at(began));
         state.goes_over_to(&decision.target_actors, decision.called_by_name, began);
         let said = Said { speaker: None, called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
         state.hand_over(&said, &decision.target_actors);
@@ -397,9 +444,11 @@ mod tests {
     #[test]
     fn everybody_is_called_and_a_group_of_nobody_still_hears_a_name() {
         with_five(|state, ids| {
+            state.room().set_group_call_names(vec!["Squad".into(), "Todos".into()]);
             picks(state, &ids[..1]);
-            assert_eq!(says(state, "Everybody knows that.", Instant::now()), ids[..1]);
-            assert_eq!(says(state, "Can all of you hear me?", Instant::now()).len(), ids.len(), "everybody is everybody");
+            assert_eq!(says(state, "Squad knows that.", Instant::now()), ids[..1]);
+            assert_eq!(says(state, "Squad, can you hear me?", Instant::now()).len(), ids.len(), "configured group call-name reaches everybody");
+            assert_eq!(says(state, "Todos, paren.", Instant::now()).len(), ids.len(), "non-English group call-name works identically");
             assert_eq!(state.targeted_actor_ids_snapshot(), ids[..1], "a word to everybody changes nobody's choice");
             picks(state, &["nobody".into()]);
             assert!(!crate::hub_ops::is_somebody(&says(state, "Any news?", Instant::now())));
@@ -621,6 +670,7 @@ mod tests {
             assert_eq!(state.takers(&rows, &ids[..2], Some(&other)).who, ids[..2]);
 
             picks(state, &ids[..2]);
+            state.room().set_group_call_names(vec!["Everybody".into()]);
             assert_eq!(says(state, "Everybody, stop.", Instant::now()).len(), ids.len());
         });
     }
@@ -650,6 +700,7 @@ mod tests {
             assert_eq!(state.takers(&rows, &nobody, Some(&other)).who, nobody);
 
             picks(state, &nobody);
+            state.room().set_group_call_names(vec!["Everybody".into()]);
             assert_eq!(says(state, "Everybody, stop.", Instant::now()).len(), ids.len());
             assert_eq!(says(state, "Everybody knows that.", Instant::now()), nobody);
             assert_eq!(says(state, "Any news?", Instant::now()), nobody);

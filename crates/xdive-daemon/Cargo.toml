@@ -15,6 +15,10 @@ crate-type = ["rlib"]
 name = "xdive-daemon"
 path = "src/main.rs"
 
+[[bin]]
+name = "xdive-local-session"
+path = "src/bin/xdive-local-session.rs"
+
 [dependencies]
 bootstrap-workspace = { path = "../../tools/bootstrap-a-workspace-in-one-step/do-work/rust" }
 play-moments = { path = "../../tools/play-moments/do-work/rust", default-features = false }

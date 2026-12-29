@@ -3229,6 +3229,62 @@
         "strategy": "mcp_resource_or_pointer_line",
         "supports_zero_context": true
       }
+    },
+    {
+      "id": "local-session-harness",
+      "name": "Local Session Harness",
+      "harness_kind": "turn",
+      "category": "orchestrator",
+      "binaries": [
+        "xdive-local-session"
+      ],
+      "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": [],
+      "modalities": [
+        "voice",
+        "text"
+      ],
+      "operated_targets": [
+        "room"
+      ],
+      "capabilities": [
+        "mailbox",
+        "mcp_attach",
+        "turn_prompt"
+      ],
+      "protocols": [
+        "mcp",
+        "unix-socket"
+      ],
+      "status_args": [],
+      "connect_hint": "Pluggable stateful local session harness (Gemma / Ollama / MLX + xDive MCP tools).",
+      "api_key_env": "XDIVE_LOCAL_LLM_API_KEY",
+      "session_env_keys": [
+        "XDIVE_LOCAL_SESSION_ID"
+      ],
+      "send_cmd": [
+        "xdive-local-session",
+        "--session",
+        "{XDIVE_LOCAL_SESSION_ID}"
+      ],
+      "spawn_cmd": [
+        "xdive-local-session",
+        "--title",
+        "{title}",
+        "--project",
+        "{project}"
+      ],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "context_slots": [],
+      "context_delivery": {
+        "strategy": "mcp_resource_or_pointer_line",
+        "supports_zero_context": true
+      }
     }
   ]
 }

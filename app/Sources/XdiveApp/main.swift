@@ -325,6 +325,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.beginFirstMinute() }
         }
         MainActor.assumeIsolated {
+            // Behind the notch, or in a menu bar that is away, nobody sees it.
+            OwnControls.icon = { [weak self] in self.flatMap { $0.commandBoxPresentation == .popover ? $0.statusItemButtonScreenFrame() : nil } }
             state.startTour = { [weak self] in self?.startTour($0) }
             state.tours.world = { [weak self, state] in
                 TourInApp(state: state, icon: { self?.statusItemButtonScreenFrame() }, click: { self?.statusItem?.button?.performClick(nil) }, popover: { self?.shownPopover }, room: { self?.stepBack }) { self?.openCommandBox() }
@@ -356,6 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.voiceChoices(for: key, current: self.currentVoice(actor?.voice)).popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
             }
         }
+        state.openSettings = { [weak self] in self?.showSettings(pane: $0) }
         state.onOpenMenu = { [weak self] in
             guard let self, !isPopoverShown, commandPanel?.isVisible != true else { return }
             showCommandBox()
@@ -410,7 +413,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.state.startCoordinatorDecisionPolling()
         }
         registerShortcuts()
-        MainActor.assumeIsolated { state.profileTriggers.onChange = { [weak self] in self?.registerShortcuts() } }
+        MainActor.assumeIsolated {
+            state.profileTriggers.onChange = { [weak self] in
+                guard let self else { return }
+                self.registerShortcuts()
+                self.state.session?.updateResumePhrases(self.state.profileTriggers.resumePhrases)
+            }
+        }
         // Hands-free opens the microphone again when the default microphone changes (AirPods in or out), and when the Mac wakes.
         DefaultMicrophoneWatch.start { [weak self] in self?.state.microphoneMayWorkAgain() }
         MainActor.assumeIsolated { state.closesTheMicrophoneWhileLocked() }
@@ -1238,7 +1247,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screens = NSScreen.screens
         let pointer = CommandBox.visibleFrame(at: NSEvent.mouseLocation, screens: screens.map { ($0.frame, $0.visibleFrame) })
         guard let screen = screen ?? screens.first(where: { $0.visibleFrame == pointer }) ?? NSScreen.main else { return }
-        let command = commandView(on: screen, showArrow: false).background(P.surface)
+        // What is in the popover is in here, so whoever points at one of those things finds it here too.
+        let command = commandView(on: screen, showArrow: false).background(P.surface).modifier(ScreenMark("screen:xdive/menu-bar-popover"))
         let host = AppWindows.host("screen:xdive/floating-command-panel") { command }
         host.sizingOptions = [.preferredContentSize]
         host.view.setFrameSize(host.preferredContentSize)  // placed from its real size, as the popover

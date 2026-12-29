@@ -18,7 +18,7 @@
   "parts": [
     {
       "symbol": "ControlsHoverPopoverView",
-      "part_of": "screen:xdive/menu-bar-popover"
+      "part_of": "screen:xdive/controls-popover"
     },
     {
       "symbol": "ShowSkyHoleView",
@@ -937,7 +937,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Click the party popper in the menu's header"
+      "opened_by": "Click Pick a game or a song in Controls"
     },
     {
       "address": "screen:xdive/moment-wheel",
@@ -1080,7 +1080,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Settings in the status menu, app menu, Dock menu, the command panel gear, or the Open Settings link in notices"
+      "opened_by": "Settings… in Controls, Settings in the status menu, app menu or Dock menu, or the Open Settings button in notices"
     },
     {
       "address": "screen:xdive/first-minute",
@@ -1145,7 +1145,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Hover or click the hand button"
+      "opened_by": "Click Screen access in Controls"
     },
     {
       "address": "screen:xdive/drops-inbox-popover",
@@ -1158,7 +1158,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Hover or click the tray button in the header"
+      "opened_by": "Click Inbox in Controls"
     },
     {
       "address": "screen:xdive/quick-drop-popover",
@@ -1187,6 +1187,19 @@
       "opened_by": "Hover or click the bell button in the header"
     },
     {
+      "address": "screen:xdive/controls-popover",
+      "title": "Controls",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "controlsHoverPopoverView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Hover or click Controls and settings, the sliders at the right end of the menu's header"
+    },
+    {
       "address": "screen:xdive/sound-mixer-popover",
       "title": "Sound mixer",
       "level": 1,
@@ -1197,7 +1210,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Hover or click the speaker button"
+      "opened_by": "Click Voice and sound volume in Controls"
     },
     {
       "address": "screen:xdive/room-switcher",
@@ -1210,7 +1223,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Click the room button"
+      "opened_by": "Hover or click the room's name in the menu's header"
     },
     {
       "address": "screen:xdive/room-messages",
@@ -1236,7 +1249,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Click the filter button"
+      "opened_by": "Click Filter in the card of the room's name"
     },
     {
       "address": "screen:xdive/add-peer",

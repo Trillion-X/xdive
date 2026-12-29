@@ -490,7 +490,7 @@ pub(crate) fn dispatch_tool_call(ctx: &McpSessionContext, tool_name: &str, args:
 fn say(ctx: &McpSessionContext, mut ask: Map<String, Value>) -> Result<Value, String> {
     let wait = ask.remove("wait_s").filter(|wait| !wait.is_null());
     let mut said = ctx.call_control("say", &ask)?;
-    let Some(wait) = wait.filter(|_| said["kicked"] != true) else { return Ok(said) };
+    let Some(wait) = wait.filter(|_| said["kicked"] != true && said["answered"] != true) else { return Ok(said) };
     let heard = ctx.call_control("listen", &Map::from_iter([("timeout_s".to_string(), wait)]))?;
     let answer = heard["text"].as_str().map_or_else(|| "Nobody has answered yet. What they say later reaches you as a message.".to_string(), |text| format!("They say: {text}\nAnswer them the same way, so that they hear it here."));
     said["words"] = json!([said["words"].as_str().unwrap_or(""), answer.as_str()].join("\n").trim());
@@ -552,7 +552,7 @@ pub(crate) struct DaemonToolsManifest {
     pub tools: Vec<DaemonToolEntry>,
 }
 
-const MAY_I: &str = "xdive_may_i";
+pub(crate) const MAY_I: &str = "xdive_may_i";
 const DESKTOP: &str = "xdive_virtual_display";
 
 pub(crate) fn manifest() -> &'static DaemonToolsManifest {

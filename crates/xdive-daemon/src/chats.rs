@@ -416,6 +416,12 @@ impl Chats {
         self.seat(client).map(|seat| seat.who.canonical_key)
     }
 
+    /// The names its program and its app gave this chat itself, as they stand in their own records.
+    pub(crate) fn own_names(&self, client: &str) -> Option<Vec<String>> {
+        let bare = |name: String| name.split_once(':').filter(|(kind, _)| !matches!(*kind, "seat" | "client")).map(|(_, name)| name.to_string());
+        self.seat(client).map(|seat| seat.own.into_iter().filter_map(bare).collect())
+    }
+
     pub fn name_of(&self, client: &str) -> Option<String> {
         self.seat(client).map(|seat| seat.who.call_name)
     }
@@ -433,7 +439,7 @@ impl Chats {
 
     /// A permission prompt belongs to a live turn, never to a chat between turns.
     pub(crate) fn running_name(&self, client: &str) -> Option<String> {
-        self.seat(client).filter(|seat| seat.we_run_it && seat.left.is_none()).map(|seat| seat.who.call_name)
+        self.seat(client).filter(|seat| (seat.we_run_it || crate::within::is_one(client)) && seat.left.is_none()).map(|seat| seat.who.call_name)
     }
 
     /// Called when a connection says something out loud.
@@ -843,11 +849,12 @@ impl DaemonState {
                 Some(&i) => out[i] = join(out[i].take(), row),
             }
         }
-        // A pending question may still carry the previous connection. Keep it as an alias only,
+        // A pending question may still carry the previous connection, and what talks for a chat in here has one of its own. Keep it as an alias only,
         // never as a live recipient, and never across the reuse of an anonymous seat.
         for (id, seat) in held(&self.chats().seats).iter() {
             let key = &seat.who.canonical_key;
-            if seat.waits || key.starts_with("seat:") || !seat.left.is_some_and(|when| when.elapsed() < FORGOTTEN) {
+            let is_only_a_name = crate::within::is_one(id) || seat.left.is_some_and(|when| when.elapsed() < FORGOTTEN);
+            if seat.waits || key.starts_with("seat:") || !is_only_a_name {
                 continue;
             }
             if let Some(&i) = at.get(key) {
@@ -1038,6 +1045,17 @@ mod tests {
 
     fn t3(thread: &str, session: &str) -> Value {
         json!({ "kind": "claude-code", "where": { "T3CODE_THREAD_ID": thread, "CLAUDE_CODE_SESSION_ID": session } })
+    }
+
+    #[test]
+    fn a_chat_reads_only_its_own_record() {
+        let state = state("own-names");
+        // Codex, started by the Claude in a T3 chat, brings the names of both along.
+        let client = "mcp_rust_1f_900841";
+        held(&TOLD).insert(client.to_string(), (Some("/a".into()), place(json!({}), "codex-mcp-client", &["codex", "claude", T3]).inside));
+        connect(&state, client, json!({ "kind": "codex-mcp-client", "where": { "T3CODE_THREAD_ID": "thread-1", "CLAUDE_CODE_SESSION_ID": "s1", "CODEX_SESSION_ID": "s3" } }));
+        assert_eq!(state.chats().own_names(client), Some(vec!["s3".to_string()]));
+        assert_eq!(state.chats().own_names("nobody"), None);
     }
 
     #[test]

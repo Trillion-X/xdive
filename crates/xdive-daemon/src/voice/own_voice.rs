@@ -124,13 +124,17 @@ fn look_after(child: &mut Option<Child>, program: &Path, port: &str, models: &Pa
 const VOICE_RESTS_AFTER: Duration = Duration::from_secs(60);
 
 impl DaemonState {
-    /// Somebody could talk to an AI from now on. The voice of the one they chose says something that nobody hears, and then it is awake.
+    /// Somebody could talk to an AI from now on. The quick half of the one they chose wakes up, and its voice says something that nobody hears.
     pub fn wakes_its_voice(self: &Arc<Self>) {
         let mut chosen = self.targeted_actor_ids_snapshot();
-        if chosen.len() != 1 || !crate::hub_ops::is_somebody(&chosen) || !self.voice_runtime().speaks_replies() {
+        if chosen.len() != 1 || !crate::hub_ops::is_somebody(&chosen) {
             return;
         }
         let who = chosen.remove(0);
+        self.turned_to(&who);
+        if !self.voice_runtime().speaks_replies() {
+            return;
+        }
         let mut woken = self.voice_woken.lock().unwrap_or_else(|held| held.into_inner());
         if woken.as_ref().is_some_and(|(whose, at)| *whose == who && at.elapsed() < VOICE_RESTS_AFTER) {
             return;

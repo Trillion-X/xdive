@@ -432,6 +432,8 @@ public struct AXResult: Codable, Equatable, Sendable {
     public var table: String?
     /// Where a press without a place would land, in frame pixels; absent when that is not on this display.
     public var pointer: [Int]?
+    /// Where the person's own pointer is, in frame pixels; absent when that is not on this display.
+    public var persons_pointer: [Int]?
     /// Absent when nothing has it, or it isn't on this display.
     public var keyboard: AXKeyboard?
     /// True only when something was left out.

@@ -27,7 +27,19 @@ pub struct Said<'a> {
 
 /// How an AI says that a line wasn't for it.
 pub(crate) fn is_a_dash(words: &str) -> bool {
-    words.trim().chars().all(|c| matches!(c, '-' | '.' | '\u{2013}' | '\u{2014}'))
+    words.trim().chars().all(|c| matches!(c, '-' | '.' | '\u{2013}' | '\u{2014}' | '\u{2026}'))
+}
+
+/// Whoever was told a line this way has a turn of its own now, and answers in it.
+pub(crate) fn begins_a_turn(told: &Value) -> bool {
+    match told["mode"].as_str() {
+        Some("live_ws_stream") => told["delivered"] != false,
+        mode => matches!(mode, Some("wake" | "steer" | "coalesced" | "heard" | "door" | "answers_at_once")),
+    }
+}
+
+pub(crate) fn is_missed(told: &Value) -> bool {
+    matches!(told["mode"].as_str(), Some("setup_required" | "inbox_only" | "skipped_kicked")) || (told["mode"] == "live_ws_stream" && told["delivered"] == false)
 }
 
 /// "Emma?", and not a word more.
@@ -75,6 +87,13 @@ impl DaemonState {
 
     /// Hands a line to these AIs. Back comes who got it, and why somebody didn't. An AI's kind decides when it gets the words, never whether.
     pub fn hand_over(&self, said: &Said, targets: &[String]) -> Value {
+        self.hand_over_with_epoch(said, targets, None)
+    }
+
+    /// Hands a line to these AIs while preserving the caller's explicit `origin_epoch` across
+    /// `enqueue_heard_line` and `dispatch_with_rules` so concurrent turns never bleed epochs.
+    pub fn hand_over_with_epoch(&self, said: &Said, targets: &[String], origin_epoch: Option<u64>) -> Value {
+        let effective_epoch = origin_epoch.unwrap_or_else(|| self.current_turn_epoch());
         // What an AI sends stands under its name, and reaches the others as its words, not as the person's.
         let from = said.from.filter(|_| crate::surfaces_party::is_an_ai(said.from)).map(|ai| self.who(ai).map_or_else(|| "Another AI".to_string(), |who| who.call_name));
         let (words, modality) = match &from {
@@ -99,14 +118,17 @@ impl DaemonState {
         let is_for_nobody = from.is_none() && modality == "voice" && targets.is_empty() && !said.answered;
         if !is_for_nobody { let _ = self.append_or_update_desk_event(&event); }
         let dispatched = if is_for_nobody { Vec::new() } else if from.is_none() {
-            self.tell_each(said, targets)
+            self.tell_each(said, targets, effective_epoch)
         } else if targets.is_empty() { Vec::new() } else {
             let among = said.from.and_then(|ai| self.may_know_what_it_says(ai)).unwrap_or_else(|| self.room_keys(targets));
-            self.tell_among(&words, targets, modality, said.wakes, &among, None)
+            self.tell_among_at(&words, targets, modality, said.wakes, &among, None, effective_epoch)
         };
-        // Only a spoken turn, which has its place among the messages already, answers for an AI with xdive's own voice (`execute_turn`).
-        let gets_no_answer = |told: &Value| told["mode"] == "local_cascade_inproc" && said.event_id.is_none();
-        let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only" || gets_no_answer(told)).collect();
+        let is_missed = |told: &Value| {
+            told["mode"] == "setup_required"
+                || told["mode"] == "inbox_only"
+                || (told["mode"] == "live_ws_stream" && told["delivered"] == false)
+        };
+        let unreachable: Vec<&Value> = dispatched.iter().filter(|told| is_missed(told)).collect();
         let problem = match unreachable.first() {
             Some(told) => Some(self.why_not(told)),
             None => (targets.is_empty() && !said.answered).then(|| self.why_nobody_got_it()),
@@ -138,7 +160,7 @@ impl DaemonState {
         with(json!({ "ok": true, "dispatched": dispatched, "engine": "rust" }))
     }
 
-    fn tell_each(&self, said: &Said, targets: &[String]) -> Vec<Value> {
+    fn tell_each(&self, said: &Said, targets: &[String], origin_epoch: u64) -> Vec<Value> {
         let when = Instant::now();
         let people = if said.room.is_empty() { targets } else { said.room };
         let keys = self.room_keys(people);
@@ -187,8 +209,8 @@ impl DaemonState {
         }
         let mut dispatched = Vec::new();
         for ((target, key), line) in targets.iter().zip(takers).zip(lines) {
-            let told = self.tell_among(&line, std::slice::from_ref(target), said.modality, said.wakes, &keys, said.speaker);
-            if !told.iter().any(|t| matches!(t["mode"].as_str(), Some("setup_required" | "inbox_only" | "skipped_kicked"))) {
+            let told = self.tell_among_at(&line, std::slice::from_ref(target), said.modality, said.wakes, &keys, said.speaker, origin_epoch);
+            if !told.iter().any(is_missed) {
                 self.told_in_room(key, when);
             }
             dispatched.extend(told);
@@ -201,15 +223,23 @@ impl DaemonState {
         crate::chats::who_is(self.list_actors(None)["actors"].as_array()?, who)?["name"].as_str().map(String::from)
     }
 
+    /// These words were on their way to an AI that can't be reached after all. The person reads it where they always do. Back comes why.
+    pub(crate) fn tell_it_was_missed(&self, told: &Value, words: &str) -> String {
+        let why = self.why_not(told);
+        self.broadcast_ws(&json!({
+            "type": "room:message_delivered", "text": words, "modality": "voice", "broadcast": false, "delivered": false,
+            "targets": [told["actor_id"]], "target_count": 1, "dispatched_count": 1, "error": why,
+        }));
+        why
+    }
+
     /// Why an AI can't get a line, in plain words.
-    fn why_not(&self, told: &Value) -> String {
+    pub(crate) fn why_not(&self, told: &Value) -> String {
+        if told["mode"] == "skipped_kicked" { return crate::hub_ops::KICKED_REFUSAL_ERROR.to_string(); }
         let who = self.called(told["actor_id"].as_str().unwrap_or("")).unwrap_or_else(|| "This AI".to_string());
         // It is connected, and its words wait for it, whatever kept xDive from waking it.
         if told["mode"] == "inbox_only" {
             return format!("{who} didn't get this yet: xDive can't wake it. It hears it the next time it listens.");
-        }
-        if told["mode"] == "local_cascade_inproc" {
-            return format!("{who} didn't get this: it answers only what is said to it out loud.");
         }
         match told["reason"].as_str() {
             Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
@@ -270,17 +300,102 @@ mod tests {
         let why = |mode: &str| state.why_not(&json!({ "actor_id": "bot-two", "mode": mode, "reason": "binary_not_found" }));
         assert_eq!(json!(why("inbox_only")), told["error"]);
         assert_eq!(why("setup_required"), "Two didn't get this: its command isn't on this computer.");
-        // One that speaks with xdive's own voice answers a spoken turn, and that answers it right there. Words that are written get no answer.
-        let peer = state.spawn_peer(json!({ "name": "Three", "adapter_id": "cascaded_duplex", "harness_kind": "stream" }).as_object().unwrap()).unwrap();
-        let three = [peer["peer"]["id"].as_str().unwrap().to_string()];
-        let tell = |event_id| {
-            let said = Said { speaker: None, called_by_name: false, room: &[], text: "Hello", modality: "text", from: None, event_id, for_all: false, wakes: true, answered: false };
-            let told = state.hand_over(&said, &three);
-            assert_eq!(told["dispatched"][0]["mode"], "local_cascade_inproc", "{told}");
-            (told["delivered"] == true, told["error"].as_str().unwrap_or("").to_string())
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_live_ws_stream_receipt_counts_as_missed_in_hand_over() {
+        use crate::voice::clause_fsm::TurnCancelToken;
+        use crate::voice::session_ws::realtime::{
+            AudioChunk, CredentialProvider, LiveToolSpec, RealtimeEventReceiver,
+            RealtimeTransport, TransportAdapterDescriptor, TransportCatalog, TransportError,
+            VideoFrame,
         };
-        assert_eq!(tell(None), (false, "Three didn't get this: it answers only what is said to it out loud.".to_string()));
-        assert_eq!(tell(Some("turn-1")), (true, String::new()));
+        use crate::voice::session_ws::LiveTransportSlot;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        struct FailingSendTextTransport(TransportAdapterDescriptor);
+        impl RealtimeTransport for FailingSendTextTransport {
+            fn adapter_id(&self) -> &str { &self.0.id }
+            fn descriptor(&self) -> &TransportAdapterDescriptor { &self.0 }
+            fn connect(
+                &self, _: &str, _: &[LiveToolSpec], _: Arc<dyn CredentialProvider>, _: TurnCancelToken,
+            ) -> Result<RealtimeEventReceiver, TransportError> {
+                Err(TransportError::transient("E_CLOSED", "closed", "reconnect"))
+            }
+            fn wait_for_audio_space(&self, _: Duration) -> bool { false }
+            fn try_send_audio(&self, _: AudioChunk) -> Result<(), TransportError> {
+                Err(TransportError::transient("E_CLOSED", "closed", "reconnect"))
+            }
+            fn offer_frame(&self, _: VideoFrame) -> bool { false }
+            fn send_text(&self, _: &str) -> Result<(), TransportError> {
+                Err(TransportError::transient("E_NOT_CONNECTED", "transport closed", "reconnect"))
+            }
+            fn send_tool_result(&self, _: &str, _: &str, _: &Value, _: bool) -> Result<(), TransportError> {
+                Err(TransportError::transient("E_CLOSED", "closed", "reconnect"))
+            }
+            fn cancel_response(&self, _: &str) -> Result<(), TransportError> { Ok(()) }
+            fn close(&self, _: u16, _: &str) {}
+            fn is_connected(&self) -> bool { false }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-said-ws-fail-{}-{}",
+            std::process::id(),
+            crate::state::now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = DaemonConfig {
+            enable_native_engines: false,
+            http_port: 0,
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            socket_path: dir.join("control.sock"),
+            ..Default::default()
+        };
+        let state = DaemonState::new(cfg);
+        let mut req = Map::new();
+        req.insert("name".into(), json!("StreamPeer"));
+        req.insert("harness_kind".into(), json!("stream"));
+        req.insert("adapter_id".into(), json!("gpt_live"));
+        req.insert("capabilities".into(), json!(["realtime_stream"]));
+        let peer_id = state.spawn_peer(&req).unwrap()["peer"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut desc = TransportCatalog::fallback_default()
+            .adapters
+            .remove("cascaded_duplex")
+            .unwrap();
+        desc.id = "gpt_live".into();
+        let transport: Arc<dyn RealtimeTransport> = Arc::new(FailingSendTextTransport(desc));
+        {
+            let mut streams = state.peer_streams().lock().unwrap();
+            streams
+                .entry(peer_id.clone())
+                .or_insert_with(LiveTransportSlot::new)
+                .start_live_owned(transport, TurnCancelToken::new(), Some("s1".into()));
+        }
+        let said = Said {
+            speaker: None,
+            called_by_name: true,
+            room: std::slice::from_ref(&peer_id),
+            text: "Hello closed stream",
+            modality: "voice",
+            from: None,
+            event_id: None,
+            for_all: false,
+            wakes: true,
+            answered: false,
+        };
+        let told = state.hand_over(&said, std::slice::from_ref(&peer_id));
+        assert_eq!(told["dispatched"][0]["mode"], "live_ws_stream");
+        assert_eq!(told["dispatched"][0]["delivered"], false);
+        assert_eq!(told["delivered"], false, "failed live_ws_stream MUST count as missed: {told:?}");
+        assert!(
+            told["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "failed live_ws_stream MUST surface plain-English error: {told:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

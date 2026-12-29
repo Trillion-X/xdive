@@ -140,17 +140,23 @@ done
 DAEMON_DIR="$ROOT/crates/xdive-daemon"
 DAEMON_TARGET="$DAEMON_DIR/target"
 DAEMON_BIN="$DAEMON_TARGET/release/xdive-daemon"
+LOCAL_SESSION_BIN="$DAEMON_TARGET/release/xdive-local-session"
 
 if [ "$VERIFY_ONLY" = 0 ]; then
-  step "Building xdive-daemon"
+  step "Building xdive-daemon and xdive-local-session"
   RUSTFLAGS="$REMAP_FLAGS" cargo build --release \
     --manifest-path "$DAEMON_DIR/Cargo.toml" \
-    --target-dir "$DAEMON_TARGET"
+    --target-dir "$DAEMON_TARGET" \
+    --bin xdive-daemon \
+    --bin xdive-local-session
   [ -f "$DAEMON_BIN" ] || fail "missing built binary: $DAEMON_BIN"
+  [ -f "$LOCAL_SESSION_BIN" ] || fail "missing built binary: $LOCAL_SESSION_BIN"
   strip -S "$DAEMON_BIN" 2>/dev/null || true
+  strip -S "$LOCAL_SESSION_BIN" 2>/dev/null || true
 fi
 
 verify_macho "$DAEMON_BIN" ""
+verify_macho "$LOCAL_SESSION_BIN" ""
 
 if [ -n "$STAGE_APP" ]; then
   step "Staging native engines into $STAGE_APP/Contents/{Frameworks,MacOS}"
@@ -191,11 +197,13 @@ if [ -n "$STAGE_APP" ]; then
   fi
   cp -f "$DAEMON_BIN" "$STAGE_APP/Contents/MacOS/xdive-daemon"
   chmod +x "$STAGE_APP/Contents/MacOS/xdive-daemon"
+  cp -f "$LOCAL_SESSION_BIN" "$STAGE_APP/Contents/MacOS/xdive-local-session"
+  chmod +x "$STAGE_APP/Contents/MacOS/xdive-local-session"
   step "Licences of the Rust libraries inside"
   set -- "$ROOT/crates/xdive-daemon/Cargo.toml" "$ROOT/tools/play-moments/do-work/rust/Cargo.toml"
   for entry in $ENGINES; do
     set -- "$@" "$ROOT/${entry%%:*}/Cargo.toml"
   done
   python3 -I "$ROOT/scripts/collect-licences.py" "$STAGE_APP/Contents/Resources/licences/rust/LICENSES.txt" "$@"
-  step "Staged the native engine dylibs and xdive-daemon into $STAGE_APP"
+  step "Staged the native engine dylibs, xdive-daemon, and xdive-local-session into $STAGE_APP"
 fi

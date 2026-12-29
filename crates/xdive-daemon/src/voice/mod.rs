@@ -21,6 +21,7 @@ pub mod clause_fsm;
 pub mod fast_reply;
 pub mod hears_with;
 pub mod kaldi_fbank;
+mod live_sentence;
 pub mod model_files;
 pub mod names;
 pub mod own_voice;
@@ -49,7 +50,7 @@ use crate::voice::speaker_gate::{SpeakerGateDecision, SpeakerGateEngine};
 use crate::voice::stt_registry::{EarlybirdSidecarAdapter, SttHypothesis, SttRegistry};
 use crate::voice::turn_pipeline::{
     load_ai_interruption_modes, load_turn_release_profile, resolve_ai_interruption_mode,
-    AiInterruptionModePolicy, PotionTurnClassifier, TurnReleaseProfile,
+    AiInterruptionModePolicy, TurnReleaseProfile,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -141,7 +142,11 @@ pub fn discover_ort_dylib() -> Option<PathBuf> {
 
 pub fn discover_silero_onnx() -> Option<PathBuf> {
     if let Ok(env_p) = std::env::var("XDIVE_SILERO_VAD_ONNX") {
-        let p = PathBuf::from(env_p.trim());
+        let trimmed = env_p.trim();
+        if trimmed.is_empty() || trimmed == "0" || trimmed.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        let p = PathBuf::from(trimmed);
         if p.is_file() {
             return Some(p);
         }
@@ -202,6 +207,8 @@ pub struct HeardUtterance {
     /// Those of them who have not heard it yet.
     waits_for: Vec<String>,
     pub ts_ms: i64,
+    /// Originating user turn epoch when this utterance was queued (0 if untagged).
+    pub origin_epoch: u64,
     /// Which one it was. Two can come in the same moment.
     number: u64,
 }
@@ -754,6 +761,7 @@ fn only_the_chosen_thinker_gets_ready_while_speech_is_on() {
 /// so daemon boot stays < 25 ms while keeping steady-state inference warm in-process.
 pub struct VoiceRuntime {
     pub(crate) this_mac: Arc<crate::litert_coreai::LiteRtHandle>,
+    model_lists: thinks_with::ModelLists,
     discovery_roots: Vec<PathBuf>,
     config_path: PathBuf,
     tts_echo: Arc<TtsEchoTracker>,
@@ -769,16 +777,20 @@ pub struct VoiceRuntime {
     stt_registry: OnceLock<Arc<SttRegistry>>,
     smart_turn: OnceHere<SmartTurnOnnxScorer>,
     earlybird_sidecar: OnceLock<Option<Arc<EarlybirdSidecarAdapter>>>,
-    potion: OnceLock<Option<Arc<PotionTurnClassifier>>>,
     speaker_gate: OnceHere<SpeakerGateEngine>,
     #[cfg(test)]
     pub(super) gate_for_test: Mutex<Option<SpeakerGateDecision>>,
+    /// Whoever is never louder than this is a guest, whatever the made-up check says.
+    #[cfg(test)]
+    pub(super) guests_are_softer_than: std::sync::atomic::AtomicU16,
     active_sessions: Mutex<HashSet<String>>,
     heard: Mutex<HeardLines>,
     spoken_problems: Mutex<HashMap<&'static str, Instant>>,
     pending_change: Mutex<Option<PendingChange>>,
     /// Rings when a line comes, for those who listen.
     heard_bell: Condvar,
+    /// Whoever else has something to say hears here that the person wants quiet.
+    pub(crate) wants_quiet: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl VoiceRuntime {
@@ -825,6 +837,7 @@ impl VoiceRuntime {
             });
         let runtime = Self {
             this_mac: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
+            model_lists: Default::default(),
             discovery_roots,
             config_path,
             tts_echo,
@@ -837,15 +850,17 @@ impl VoiceRuntime {
             stt_registry: OnceLock::new(),
             smart_turn: OnceHere::default(),
             earlybird_sidecar: OnceLock::new(),
-            potion: OnceLock::new(),
             speaker_gate: OnceHere::default(),
             #[cfg(test)]
             gate_for_test: Mutex::default(),
+            #[cfg(test)]
+            guests_are_softer_than: Default::default(),
             active_sessions: Mutex::new(HashSet::new()),
             heard: Mutex::default(),
             spoken_problems: Mutex::default(),
             pending_change: Mutex::new(pending),
             heard_bell: Condvar::new(),
+            wants_quiet: OnceLock::new(),
         };
         if cfg_val["tts_url"].is_string() {
             if let Err(why) = speaks_with::bring_earlier_pick(&runtime.config_path, runtime.built_in_speaking_engines()) {
@@ -914,7 +929,15 @@ impl VoiceRuntime {
         if let Some(engine) = engine {
             settings["tts_engine_id"] = json!(engine);
         }
-        speaks_with::Speaker::of(&self.speaking_engines(), &settings, Arc::clone(&self.tts_echo), Arc::clone(&self.speaking))
+        let speaker = speaks_with::Speaker::of(&self.speaking_engines(), &settings, Arc::clone(&self.tts_echo), Arc::clone(&self.speaking));
+        #[cfg(test)]
+        let speaker = speaker.with_mock_playback();
+        speaker
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_mock_speakers(&self, servers: Vec<String>) {
+        self.speaking.mock_servers.set(servers).unwrap();
     }
 
     /// Everybody who can hear: the engines on this Mac, and the person's own servers.
@@ -947,6 +970,12 @@ impl VoiceRuntime {
 
     /// Nobody goes on: neither an answer that is still on its way nor the line that is said now.
     pub fn be_quiet(&self) {
+        if let Some(tell) = self.wants_quiet.get() { tell(); }
+        self.is_talked_over();
+    }
+
+    /// Somebody talks over it. Their words come in a moment and say what is wanted now.
+    pub(crate) fn is_talked_over(&self) {
         self.cancel_active_voice_turns();
         self.stop_speaking();
     }
@@ -959,11 +988,6 @@ impl VoiceRuntime {
     pub fn turn_profile(&self) -> TurnReleaseProfile {
         let mut prof = load_turn_release_profile(&self.discovery_roots, None);
         prof.ai_interruption_mode = self.active_ai_interruption_mode();
-        prof.stay_quiet_policy.quiet_for_viewers = fs::read_to_string(self.config_path.with_file_name("capabilities-settings.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|saved| saved.get("livestream_camera_quiet_mode").and_then(Value::as_bool))
-            .unwrap_or(true);
         prof
     }
 
@@ -1124,7 +1148,7 @@ impl VoiceRuntime {
                 ("hears".to_string(), json!(hears.id)),
                 ("hears_why".to_string(), json!(hears.why)),
                 ("ai_interruption_mode".to_string(), json!(active_int_mode)),
-                ("thinks_with".to_string(), thinks_with::picked_with(&cfg, &own)),
+                ("thinks_with".to_string(), thinks_with::picked_with(self, &cfg, &own)),
             ]);
             return json!({
                 "ok": true,
@@ -1435,7 +1459,7 @@ impl VoiceRuntime {
         let own_str = |it: Option<&str>| it.map(String::from);
         let (name, place) = match part {
             "thinks" => {
-                let now = thinks_with::picked_with(cfg, own);
+                let now = thinks_with::picked_with(self, cfg, own);
                 (own_str(now["name"].as_str()), own_str(now["company"].as_str()))
             }
             "hears" => (own_str(listener.name()), own_str(listener.company())),
@@ -1545,7 +1569,7 @@ impl VoiceRuntime {
         live: Option<&Value>,
     ) -> Value {
         let mut all = Map::new();
-        let picked = thinks_with::picked_with(cfg, own);
+        let picked = thinks_with::picked_with(self, cfg, own);
         if picked["company"].is_string() {
             all.insert("words".to_string(), picked["company"].clone());
         }
@@ -2079,6 +2103,28 @@ impl VoiceRuntime {
         Ok(self.voice_stack_status())
     }
 
+    /// Validate, persist, and immediately activate a new in-memory `ai_interruption_mode`
+    /// so live voice sessions observe the change right away without restarting.
+    pub fn set_ai_interruption_mode(&self, mode: &str) -> Result<AiInterruptionModePolicy, String> {
+        let wanted = mode.trim();
+        if wanted.is_empty() {
+            return Err("ai_interruption_mode cannot be empty".to_string());
+        }
+        let (_, modes) = load_ai_interruption_modes(&self.discovery_roots);
+        let policy = modes
+            .into_iter()
+            .find(|m| m.id.eq_ignore_ascii_case(wanted))
+            .ok_or_else(|| format!("unknown ai_interruption_mode: {wanted}"))?;
+        let mut patch = Map::new();
+        patch.insert("ai_interruption_mode".to_string(), Value::String(policy.id.clone()));
+        let _ = merge_coordinator_config_at(&self.config_path, &patch)?;
+        if let Ok(mut g) = self.ai_interruption_mode.write() {
+            *g = policy.clone();
+        }
+        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+        Ok(policy)
+    }
+
     /// Answers an unanswered change made by an AI or another app. Only the person's own app may call this,
     /// and the answer counts only when `expected_mark` matches the waiting change.
     pub fn answer_external_change(&self, take_back: bool, expected_mark: Option<&str>) -> Result<Value, AnswerChangeError> {
@@ -2243,8 +2289,19 @@ impl VoiceRuntime {
         self.active_sessions.lock().map(|g| g.len()).unwrap_or(0)
     }
 
+    /// Does the chat with this key listen at this moment?
+    pub(crate) fn listens_now(&self, key: &str) -> bool {
+        let heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        heard.listening.iter().any(|(_, names)| is_one_of(names, key))
+    }
+
     /// Keeps a line until those it is for have heard it. Back come the ones that listen now: they have it.
     pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) -> Vec<String> {
+        self.enqueue_heard_line_at(text, targets, 0)
+    }
+
+    /// Keeps a line tagged with its originating `origin_epoch` until those it is for have heard it.
+    pub fn enqueue_heard_line_at(&self, text: &str, targets: &[String], origin_epoch: u64) -> Vec<String> {
         let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
         if heard.lines.len() >= 64 {
             heard.lines.pop_front();
@@ -2256,6 +2313,7 @@ impl VoiceRuntime {
             target_actors: targets.to_vec(),
             waits_for: targets.to_vec(),
             ts_ms: crate::state::now_epoch_ms(),
+            origin_epoch,
             number,
         });
         let has_it = |who: &&String| {
@@ -2431,15 +2489,6 @@ impl VoiceRuntime {
             .clone()
     }
 
-    pub fn potion_classifier(&self) -> Option<Arc<PotionTurnClassifier>> {
-        self.potion
-            .get_or_init(|| {
-                ensure_ort_initialized().ok()?;
-                PotionTurnClassifier::discover_and_load(&self.discovery_roots).map(Arc::new)
-            })
-            .clone()
-    }
-
     pub fn speaker_gate(&self) -> Arc<SpeakerGateEngine> {
         self.speaker_gate.get(SpeakerGateEngine::has_wespeaker_onnx, || {
             let _ = ensure_ort_initialized();
@@ -2469,22 +2518,50 @@ impl VoiceRuntime {
         })
     }
 
-    /// What was said so far, while the person still talks. Only an engine on this Mac is asked for that.
+    /// What was said so far, while the person still talks. Only an engine on this Mac is asked for that. Without a word in it, it was a sound.
     pub fn transcribe_so_far(&self, pcm_16k: &[i16], span_start: u64) -> Option<SttHypothesis> {
-        self.listener().write_down(pcm_16k, span_start, false).ok()?.filter(|heard| !heard.text.trim().is_empty())
+        self.listener().write_down(pcm_16k, span_start, false).ok()?
     }
 
     pub(super) fn checks_voice(&self, state: &DaemonState) -> bool {
         if state.get_voice_gate()["voice_gate_enabled"] == false { return false; }
+        self.knows_a_voice()
+    }
+
+    pub(super) fn knows_a_voice(&self) -> bool {
         #[cfg(test)]
         if self.gate_for_test.lock().unwrap().is_some() { return true; }
         self.speaker_gate().knows_a_voice()
     }
 
+    /// The made-up check of the tests. It knows the limit it is asked with, as the real one does.
+    #[cfg(test)]
+    fn made_up(&self, pcm_16k: &[i16], close_enough: f64) -> Option<SpeakerGateDecision> {
+        let mut voice = self.gate_for_test.lock().unwrap().clone()?;
+        let guests = self.guests_are_softer_than.load(std::sync::atomic::Ordering::Relaxed);
+        if pcm_16k.iter().all(|s| s.unsigned_abs() < guests) || voice.score.is_some_and(|score| score < close_enough) {
+            (voice.admitted, voice.is_me) = (false, false);
+        }
+        Some(voice)
+    }
+
+    pub(super) fn how_close_to_the_owner(&self, state: &DaemonState, pcm_16k: &[i16]) -> f64 {
+        #[cfg(test)]
+        if let Some(voice) = self.made_up(pcm_16k, 0.0) { return voice.score.filter(|_| voice.is_me).unwrap_or(0.0); }
+        self.speaker_gate().how_close(state, pcm_16k)
+    }
+
+    /// How surely the owner goes on in `new`, after `before`, their last words, and how close `new` is by itself: `SpeakerGateEngine::goes_on`.
+    pub(super) fn the_owner_goes_on(&self, state: &DaemonState, before: &[i16], new: &[i16], usual: f64) -> (f64, f64) {
+        #[cfg(test)]
+        if let Some(voice) = self.made_up(new, 0.0) { let close = voice.score.filter(|_| voice.is_me).unwrap_or(0.0); return (2.0 * close / usual, close); }
+        self.speaker_gate().goes_on(state, before, new, usual)
+    }
+
     /// Is it the owner who talks over xdive? None when no voice is saved.
     pub(super) fn is_the_owner_talking_over(&self, state: &DaemonState, pcm_16k: &[i16]) -> Option<SpeakerGateDecision> {
         #[cfg(test)]
-        if let Some(result) = self.gate_for_test.lock().unwrap().clone() { return Some(result); }
+        if let Some(result) = self.made_up(pcm_16k, state.tts_echo().policy().thresholds.barge_in_is_theirs_at) { return Some(result); }
         self.speaker_gate().verify_barge_in_owner_16k(state, pcm_16k)
     }
 
@@ -2500,7 +2577,7 @@ impl VoiceRuntime {
         theirs_at: Option<f64>,
     ) -> SpeakerGateDecision {
         #[cfg(test)]
-        if let Some(result) = self.gate_for_test.lock().unwrap().clone() { return result; }
+        if let Some(result) = self.made_up(pcm_16k, theirs_at.unwrap_or(speaker_gate::THEIRS_AT)) { return result; }
         self.speaker_gate()
             .gate_utterance_16k_ex(state, pcm_16k, captured_during_tts, theirs_at)
     }
@@ -2533,7 +2610,6 @@ impl VoiceRuntime {
             },
             "wespeaker_onnx_ready": wespeaker_path.is_some(),
             "wespeaker_onnx_path": wespeaker_path.map(|p| p.display().to_string()),
-            "potion_loaded": self.potion.get().and_then(|o| o.as_ref()).is_some(),
             "active_sessions": self.active_session_count(),
             "turn_profile": profile,
             "ai_interruption_mode": self.active_ai_interruption_mode(),
@@ -2571,9 +2647,8 @@ mod voice_stack_tests {
     use crate::endpoint_cfg::stand_in::{elsewhere, nobody, server_at};
     use crate::voice::hears_with::stand_in::Hearer;
 
-    /// One service, two turns. Both endpoints are loopback fixtures. No speaker or microphone is opened.
     #[test]
-    fn a_change_in_settings_reaches_all_three_parts_of_the_next_turn() {
+    fn a_change_in_settings_updates_all_three_parts() {
         let tmp = std::env::temp_dir().join(format!("xdive-next-turn-{}", std::process::id()));
         let rd = tmp.join("tools/talk-to-my-ais-by-voice/read-data");
         fs::create_dir_all(&rd).unwrap();
@@ -2602,7 +2677,7 @@ mod voice_stack_tests {
         let config = tmp.join("voice-config.json");
         let echo = Arc::new(TtsEchoTracker::from_roots(std::slice::from_ref(&tmp)));
         let rt = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, config.clone());
-        let local = crate::litert_coreai::LiteRtHandle::unavailable();
+        rt.use_mock_speakers(vec![one, two]);
         for (name, ears, voice) in [("first", "parakeet-ultra", "one"), ("second", "parakeet-tdt-0.6b-v3", "two")] {
             rt.stt_registry().stand_in(ears, Hearer::new(name, true));
             let patch = json!({"stt_engine_id": ears, "thinks_with": format!("studio:{name}"), "tts_engine_id": voice});
@@ -2610,10 +2685,9 @@ mod voice_stack_tests {
             assert_eq!(status["active"]["hears"], ears);
             let heard = rt.transcribe_16k(&[0; 16_000]).unwrap().text;
             assert_eq!(heard, format!("{name} heard it all"));
-            let (answer, model) = thinks_with::answer(&config, &local, "Be brief.", || heard, None, || {}).unwrap();
-            assert_eq!(model, name);
-            assert_eq!(answer, name);
-            assert!(rt.speaker().say(&answer, None, 1.0, false).ok);
+            let choice = thinks_with::chosen_now(&rt);
+            assert_eq!(choice.resolve_active_endpoint("").unwrap().model, name);
+            assert!(rt.speaker().say(name, None, 1.0, false).ok);
         }
         for (asked, name) in [(first, "first"), (second, "second")] {
             let calls = asked.lock().unwrap();
@@ -2953,9 +3027,6 @@ mod voice_stack_tests {
         let initial = rt.voice_stack_status();
         assert_eq!(initial["ok"], true);
         assert_eq!(initial["active"]["ai_interruption_mode"], "watchful");
-        assert!(rt.turn_profile().stay_quiet_policy.quiet_for_viewers);
-        fs::write(tmp.join("capabilities-settings.json"), r#"{"livestream_camera_quiet_mode": false}"#).unwrap();
-        assert!(!rt.turn_profile().stay_quiet_policy.quiet_for_viewers);
         assert_eq!(initial["tts_engines"].as_array().unwrap().len(), 3);
         assert_eq!(initial["active"]["tts_engine_id"], "usual");
         assert_eq!(initial["stt_engines"].as_array().unwrap().len(), 2);
@@ -3056,7 +3127,7 @@ mod voice_stack_tests {
         assert_eq!(rt.register_custom_voice_engine(&hears, Some("Emma")).unwrap()["active"]["hears"], "ears");
         check_retry(&hears, server_at("127.0.0.1", words).0);
         assert_eq!(heard().unwrap(), "my server heard it");
-        assert!(rt.transcribe_so_far(&[0; 16_000], 0).is_none());
+        assert_eq!(rt.transcribe_so_far(&[0; 16_000], 0).unwrap().text, "my server heard it");
         let away = row(json!({ "kind": "stt", "id": "ears", "remove": true }));
         assert_eq!(rt.register_custom_voice_engine(&away, Some("Emma")).unwrap()["active"]["hears"], "parakeet-tdt-0.6b-v3");
 
@@ -3249,7 +3320,8 @@ mod voice_stack_tests {
         let back = reopened.answer_external_change(true, Some(&pending_mark(&reopened))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         assert_eq!(back["active"]["stt_engine_id"], "mine-stt");
-        assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
+        assert_eq!(back["active"]["thinks_with"]["pick"], "secret-box:m1");
+        assert!(read_coordinator_config_at(&reopened.config_path)["thinks_with"].is_null());
         assert_eq!(reopened.transcribe_16k(&[0; 16_000]).unwrap().text, "ok");
 
         // Closing the notice (take_back: false) keeps the AI's change and clears the notice.
@@ -3357,7 +3429,8 @@ mod voice_stack_tests {
         // Taking it back leaves both newly-activated servers.
         let back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
-        assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
+        assert_eq!(back["active"]["thinks_with"]["pick"], "studio:m1");
+        assert!(read_coordinator_config_at(&rt.config_path)["thinks_with"].is_null());
         assert_ne!(back["active"]["voice_engine_id"], "near");
     }
 
@@ -3500,8 +3573,8 @@ mod voice_stack_tests {
         assert_eq!(back["active"]["thinks_with"]["pick"], "box:m1");
         assert_eq!(back["active"]["stt_engine_id"], "ears");
         assert_eq!(back["active"]["voice_engine_id"], "vbox");
-        let local = crate::litert_coreai::LiteRtHandle::unavailable();
-        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", || "Hi".into(), None, || {}).unwrap().0, "from-chat-1");
+        let endpoint = thinks_with::chosen_now(&rt).resolve_active_endpoint("").unwrap();
+        assert_eq!(endpoint.chat_url, format!("{chat1}/chat/completions"));
         assert_eq!(rt.transcribe_16k(&[0; 16_000]).unwrap().text, "from-stt-1");
     }
 
@@ -3521,7 +3594,6 @@ mod voice_stack_tests {
             }
         });
         let row = |v: Value| v.as_object().unwrap().clone();
-        let local = crate::litert_coreai::LiteRtHandle::unavailable();
 
         rt.register_custom_voice_engine(
             &row(json!({ "kind": "maker", "id": "wait-key-box", "label": "Key Box", "base_url": chat, "has_key": true })),
@@ -3529,7 +3601,8 @@ mod voice_stack_tests {
         )
         .unwrap();
         rt.configure_voice_stack(&row(json!({ "thinks_with": "wait-key-box:m1" })), None).unwrap();
-        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", || "Hi".into(), None, || {}).unwrap().0, "keyed-reply");
+        let resolved = || thinks_with::chosen_now(&rt).resolve_active_endpoint("").unwrap();
+        assert_eq!(resolved().api_key.as_deref(), Some("secret-wait-7744"));
 
         // Emma removes it: key stays held while waiting, and no other address can take its id or key name.
         rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "wait-key-box", "remove": true })), Some("Emma")).unwrap();
@@ -3544,7 +3617,9 @@ mod voice_stack_tests {
         // Take it back restores the server AND it thinks immediately with its key.
         let before_calls = asked.lock().unwrap().len();
         rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
-        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", || "Again".into(), None, || {}).unwrap().0, "keyed-reply");
+        assert_eq!(resolved().chat_url, format!("{chat}/chat/completions"));
+        assert_eq!(resolved().api_key.as_deref(), Some("secret-wait-7744"));
+        thinks_with::check("wait-key-box:m1", &custom_voice_engines_path_for(&rt.config_path)).unwrap();
         assert!(asked.lock().unwrap().len() > before_calls);
 
         // Emma removes it again, and the person keeps the change -> key is forgotten now.
@@ -3567,7 +3642,7 @@ mod voice_stack_tests {
 
         // Person adds "Box" without picking it.
         rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "box", "label": "Box", "base_url": chat })), None).unwrap();
-        assert_eq!(rt.voice_stack_status()["active"]["thinks_with"]["pick"], Value::Null);
+        assert!(read_coordinator_config_at(&rt.config_path)["thinks_with"].is_null());
 
         // Emma removes "Box": person is told, survives restart, and Take it back restores it.
         let removed = rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "box", "remove": true })), Some("Emma")).unwrap();
@@ -3579,8 +3654,8 @@ mod voice_stack_tests {
         let back = reopened.answer_external_change(true, Some(&pending_mark(&reopened))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         reopened.configure_voice_stack(&row(json!({ "thinks_with": "box:m1" })), None).unwrap();
-        let local = crate::litert_coreai::LiteRtHandle::unavailable();
-        assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", || "Hi".into(), None, || {}).unwrap().0, "box-reply");
+        let endpoint = thinks_with::chosen_now(&reopened).resolve_active_endpoint("").unwrap();
+        assert_eq!(endpoint.chat_url, format!("{chat}/chat/completions"));
     }
 
     #[test]

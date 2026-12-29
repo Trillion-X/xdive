@@ -12,7 +12,7 @@ pub mod ws_client;
 pub use dialects::{
     default_transport_registry, DialectCodec, DialectDecodeState, GeminiBidiDialect,
     GeminiInteractionsDialect, LocalCascadeTransport, OpenAiRealtimeDialect, ToolCallOutcome,
-    ToolWorkerPool, WsRealtimeTransport,
+    ToolWorkerPool, WsRealtimeTransport, HUSHED,
 };
 pub use transport::{
     AudioChunk, AudioRing, AutoResolutionConfig, BackpressurePolicy,
@@ -55,7 +55,7 @@ pub(super) mod tests {
 
     /// Minimal RFC 6455 loopback mock server helper (unmasked server->client, masked client->server).
     /// Returns `None` for empty TCP reachability probes that close without sending an upgrade request.
-    fn server_handshake(stream: &mut TcpStream) -> Option<String> {
+    pub(crate) fn server_handshake(stream: &mut TcpStream) -> Option<String> {
         let mut buf = Vec::with_capacity(512);
         let mut b = [0u8; 1];
         while buf.len() < 8192 {
@@ -380,6 +380,164 @@ pub(super) mod tests {
             &mut dstate,
         );
         assert!(evs3.iter().any(|e| matches!(e, RealtimeEvent::TurnComplete)));
+    }
+
+    #[test]
+    fn what_still_comes_of_a_hushed_answer_is_thrown_away_and_the_next_one_is_not() {
+        let desc = TransportCatalog::fallback_default().adapters["cascaded_duplex"].clone();
+        let read = |codec: &dyn DialectCodec, state: &mut DialectDecodeState, message: Value| {
+            let events = codec.decode_text(&desc, &message.to_string(), state);
+            state.still_wanted(events).into_iter().map(|ev| match ev {
+                RealtimeEvent::AudioOut { .. } => "sound".to_string(),
+                RealtimeEvent::Interrupted { source } => source,
+                RealtimeEvent::TurnComplete => "over".to_string(),
+                other => format!("{other:?}"),
+            }).collect::<Vec<_>>()
+        };
+        let (openai, gemini) = (&OpenAiRealtimeDialect, &GeminiBidiDialect);
+        let says = |of: Value| json!({"type":"response.audio.delta", "response_id":of, "delta":"AAA="});
+        let done = |of: Value, status: &str| json!({"type":"response.done", "response":{"id":of, "status":status}});
+        let nothing: [&str; 0] = [];
+        let long_ago = || Instant::now() - Duration::from_secs(2);
+
+        let mut state = DialectDecodeState::default();
+        assert_eq!(read(openai, &mut state, says(json!("a"))), ["sound"]);
+        assert_eq!(read(openai, &mut state, done(json!("a"), "cancelled")), ["server"], "it gave way by itself");
+        state.hush(Instant::now()); // that one is over, so there's nothing to throw away
+        assert_eq!(read(openai, &mut state, says(json!("b"))), ["sound"]);
+        state.hush(long_ago());
+        assert_eq!(read(openai, &mut state, says(json!("b"))), nothing);
+        // A server that doesn't know the word says its answer to the end.
+        assert_eq!(read(openai, &mut state, done(json!("b"), "completed")), [HUSHED]);
+        assert_eq!(read(openai, &mut state, says(json!("c"))), ["sound"]);
+        assert_eq!(read(openai, &mut state, done(json!("c"), "completed")), ["over"]);
+
+        // A server without names.
+        assert_eq!(read(openai, &mut state, says(Value::Null)), ["sound"]);
+        state.hush(long_ago());
+        assert_eq!(read(openai, &mut state, says(Value::Null)), nothing);
+        assert_eq!(read(openai, &mut state, json!({"type":"response.done"})), [HUSHED]);
+        assert_eq!(read(openai, &mut state, says(Value::Null)), ["sound"]);
+
+        // A server that closes the answer and says the rest of it under a new name.
+        let begins = |of: &str| json!({"type":"response.created", "response":{"id":of}});
+        let cancelled = |of: Value| json!({"type":"response.cancelled", "response_id":of});
+        for hears_them in [false, true] {
+            let mut state = DialectDecodeState::default();
+            assert_eq!(read(openai, &mut state, says(json!("a"))), ["sound"]);
+            state.hush(Instant::now());
+            assert_eq!(read(openai, &mut state, cancelled(json!("a"))), [HUSHED]);
+            assert_eq!(read(openai, &mut state, done(json!("a"), "cancelled")), nothing);
+            if hears_them {
+                read(openai, &mut state, json!({"type":"input_audio_buffer.speech_stopped"}));
+            }
+            read(openai, &mut state, begins("b"));
+            assert_eq!(read(openai, &mut state, says(json!("b"))).is_empty(), !hears_them, "only an answer to something new is played");
+            read(openai, &mut state, done(json!("b"), "completed"));
+            read(openai, &mut state, begins("c"));
+            assert_eq!(read(openai, &mut state, says(json!("c"))), ["sound"]);
+            assert_eq!(read(openai, &mut state, done(json!("c"), "completed")), ["over"]);
+            // Told to stop while nothing is under way: that leaves nothing behind.
+            state.hush(Instant::now());
+            assert_eq!(read(openai, &mut state, cancelled(Value::Null)), nothing);
+            read(openai, &mut state, begins("d"));
+            assert_eq!(read(openai, &mut state, says(json!("d"))), ["sound"]);
+            assert_eq!(read(openai, &mut state, done(json!("d"), "completed")), ["over"]);
+        }
+
+        let mut state = DialectDecodeState::default();
+        let says = json!({"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AAA="}}]}}});
+        assert_eq!(read(gemini, &mut state, says.clone()), ["sound"]);
+        state.hush(long_ago());
+        assert_eq!(read(gemini, &mut state, says.clone()), nothing);
+        assert_eq!(read(gemini, &mut state, json!({"serverContent":{"interrupted":true}})), [HUSHED]);
+        assert_eq!(read(gemini, &mut state, says), ["sound"]);
+    }
+
+    /// A server that speaks OpenAI's language, and wants to be asked for the next answer after a tool.
+    fn talks_to(url: String) -> (WsRealtimeTransport, mpsc::Receiver<RealtimeEvent>) {
+        let mut desc = TransportCatalog::fallback_default().adapters["cascaded_duplex"].clone();
+        desc.endpoint = EndpointConfig { url_template: url, default_host: "127.0.0.1".into(), auth_scheme: "none".into(), ..Default::default() };
+        desc.session_policy.send_response_create_on_tool_result = true;
+        desc.backpressure.audio_ring_cap = 4;
+        let live = WsRealtimeTransport::new(desc, Arc::new(OpenAiRealtimeDialect), Arc::new(CircuitBreaker::new(CircuitBreakerConfig::default())));
+        let events = live.connect("", &[], Arc::new(StaticCreds("")), TurnCancelToken::new()).unwrap();
+        (live, events)
+    }
+
+    #[test]
+    fn a_stopped_answer_does_nothing_any_more_and_the_stop_says_which_one_it_means() {
+        let (url, server) = start_mock_ws(|mut sock, _| {
+            let next = |sock: &mut TcpStream| serde_json::from_slice::<Value>(&server_read_client_frame(sock).unwrap().1).unwrap();
+            let says = |sock: &mut TcpStream, what: Value| server_write_text(sock, &what.to_string()).unwrap();
+            let wants = |of: &str, id: &str| json!({"type":"response.function_call_arguments.done", "response_id":of, "call_id":id, "name":"look", "arguments":"{}"});
+            let begins = |of: &str| json!({"type":"response.created", "response":{"id":of}});
+            let done = |of: &str| json!({"type":"response.done", "response":{"id":of, "status":"completed"}});
+            next(&mut sock);
+            says(&mut sock, begins("a"));
+            says(&mut sock, json!({"type":"response.audio.delta", "response_id":"a", "delta":"AAA="}));
+            assert_eq!(next(&mut sock), json!({"type":"response.cancel", "response_id":"a"}));
+            // Before it is over and after, and what a server says of it under a new name.
+            for what in [wants("a", "1"), done("a"), wants("a", "2"), begins("b"), wants("b", "3"), done("b"), begins("c"), wants("a", "4"), wants("c", "5")] {
+                says(&mut sock, what);
+            }
+            for id in ["1", "2", "3", "4"] {
+                let hears = next(&mut sock);
+                assert_eq!((&hears["type"], &hears["item"]["call_id"]), (&json!("conversation.item.create"), &json!(id)), "and it isn't asked for another answer");
+                assert!(hears["item"]["output"].as_str().unwrap().contains("Not done: they stopped you."));
+            }
+        });
+        let (live, events) = talks_to(url);
+        let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+        while !matches!(next(), RealtimeEvent::AudioOut { .. }) {}
+        live.cancel_response("voice_barge_in").unwrap();
+        let wanted = loop {
+            if let RealtimeEvent::ToolCall { call_id, .. } = next() { break call_id; }
+        };
+        assert_eq!(wanted, "5", "only what the next answer wants is carried out");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn what_waits_to_go_up_when_an_answer_is_stopped_still_goes_up() {
+        let (reads, may_read) = mpsc::channel::<u8>();
+        let (url, server) = start_mock_ws(move |mut sock, _| {
+            let sent = may_read.recv().unwrap(); // until then it takes nothing, so the rest has to wait
+            let mut heard = Vec::new();
+            while heard.len() < sent as usize {
+                let said: Value = serde_json::from_slice(&server_read_client_frame(&mut sock).unwrap().1).unwrap();
+                if said["type"] == "input_audio_buffer.append" {
+                    heard.push(base64_decode(&said["audio"].as_str().unwrap()[..4]).unwrap()[0]);
+                }
+            }
+            assert_eq!(heard, (0..sent).collect::<Vec<_>>());
+        });
+        let (live, _events) = talks_to(url);
+        let mut sent = 0;
+        while live.wait_for_audio_space(Duration::from_millis(500)) {
+            live.try_send_audio(AudioChunk::new(vec![sent; 1 << 20], 16_000, 0)).unwrap();
+            sent += 1;
+        }
+        live.cancel_response("voice_barge_in").unwrap();
+        reads.send(sent).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn whoever_begins_to_speak_when_no_answer_is_under_way_costs_the_next_one_nothing() {
+        let desc = TransportCatalog::fallback_default().adapters["cascaded_duplex"].clone();
+        for (is_under_way, is_told) in [(false, true), (true, false)] {
+            let mut state = DialectDecodeState::default();
+            let mut read = |message: Value| {
+                let events = OpenAiRealtimeDialect.decode_text(&desc, &message.to_string(), &mut state);
+                state.still_wanted(events)
+            };
+            if is_under_way { read(json!({"type":"response.created", "response":{"id":"a"}})); }
+            read(json!({"type":"input_audio_buffer.speech_started"}));
+            if !is_under_way { read(json!({"type":"response.created", "response":{"id":"a"}})); }
+            let over = read(json!({"type":"response.done", "response":{"id":"a", "status":"completed", "usage":{"input_tokens":3, "output_tokens":4}}}));
+            assert_eq!(matches!(over[..], [RealtimeEvent::Usage { .. }, RealtimeEvent::TurnComplete]), is_told);
+        }
     }
 
     // TEST 4: Idempotent LRU(128) call_id dedup across rotation/replay!

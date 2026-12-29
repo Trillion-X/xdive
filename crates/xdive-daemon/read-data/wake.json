@@ -144,6 +144,24 @@
       "supports_wait_flag": false,
       "wait_args": [],
       "blocks_until_turn_complete": true
+    },
+    {
+      "id": "local-session-harness",
+      "harness_id": "local-session-harness",
+      "needs": [
+        "XDIVE_LOCAL_SESSION_ID"
+      ],
+      "run": [
+        "xdive-local-session",
+        "--session",
+        "{XDIVE_LOCAL_SESSION_ID}"
+      ],
+      "answer_at": [
+        "response"
+      ],
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true
     }
   ],
   "search_path": [
@@ -235,6 +253,23 @@
         "text",
         "--output-format",
         "json"
+      ]
+    },
+    {
+      "id": "local-session-harness",
+      "harness_id": "local-session-harness",
+      "aliases": [
+        "local-voice-harness",
+        "local-session"
+      ],
+      "what_this_is": "Pluggable stateful local session harness for offline voice peers (persists its own thread JSONL and calls xDive MCP tools; zero custom memory inside xdive-daemon).",
+      "project_default": ".",
+      "run": [
+        "xdive-local-session",
+        "--title",
+        "{title}",
+        "--project",
+        "{project}"
       ]
     }
   ],

@@ -108,7 +108,67 @@ fn default_cooldown_ms() -> u32 {
     500
 }
 
-/// Mirror of existing `ProfileTriggers` binding row (`~/.xdive/profile-triggers.json`).
+/// Open-DATA match specification inside `~/.xdive/triggers.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TriggerMatch {
+    pub value: String,
+    #[serde(default = "default_match_mode")]
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+}
+
+fn default_match_mode() -> String {
+    "exact".to_string()
+}
+
+/// One open-DATA operation call executed when a user trigger fires.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TriggerOpCall {
+    pub op: String,
+    #[serde(default)]
+    pub args: Value,
+}
+
+/// Canonical open-DATA user trigger row stored in `~/.xdive/triggers.json` (empty by default).
+/// Zero closed modality enums, zero hardcoded English phrase lists.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UserTrigger {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub modality: String,
+    #[serde(rename = "match")]
+    pub matcher: TriggerMatch,
+    #[serde(default)]
+    pub operations: Vec<TriggerOpCall>,
+    #[serde(default)]
+    pub require_speaker_match: bool,
+    #[serde(default = "default_true")]
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TriggersFile {
+    #[serde(default = "default_triggers_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub triggers: Vec<UserTrigger>,
+}
+
+fn default_triggers_schema_version() -> u32 {
+    1
+}
+
+/// Canonical user triggers path (`<xdive_dir>/triggers.json`).
+pub fn triggers_path(xdive_dir: &Path) -> PathBuf {
+    xdive_dir.join("triggers.json")
+}
+
+/// Mirror of legacy `ProfileTriggers` binding row (`~/.xdive/profile-triggers.json`), kept for
+/// lossless deserialization and one-time migration into `~/.xdive/triggers.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileTriggerBinding {
     pub id: String,
@@ -121,6 +181,53 @@ pub struct ProfileTriggerBinding {
     pub enabled: bool,
     #[serde(default)]
     pub custom: bool,
+}
+
+impl From<ProfileTriggerBinding> for UserTrigger {
+    fn from(b: ProfileTriggerBinding) -> Self {
+        let is_voice = b.modality.trim().eq_ignore_ascii_case("voice_phrase");
+        let mode = match b.modality.trim().to_ascii_lowercase().as_str() {
+            "sound" => "template_id",
+            "hand_gesture" | "eye_gesture" | "hotkey" => "event_key",
+            _ => "exact",
+        };
+        let ops = if b.operation.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![TriggerOpCall {
+                op: b.operation.trim().to_string(),
+                args: json!({}),
+            }]
+        };
+        Self {
+            id: b.id,
+            label: b.label,
+            enabled: b.enabled,
+            modality: b.modality,
+            matcher: TriggerMatch {
+                value: b.match_key,
+                mode: mode.to_string(),
+                locale: None,
+            },
+            operations: ops,
+            require_speaker_match: is_voice,
+            custom: b.custom,
+        }
+    }
+}
+
+impl From<&UserTrigger> for ProfileTriggerBinding {
+    fn from(t: &UserTrigger) -> Self {
+        Self {
+            id: t.id.clone(),
+            label: t.label.clone(),
+            modality: t.modality.clone(),
+            match_key: t.matcher.value.clone(),
+            operation: t.operations.first().map(|o| o.op.clone()).unwrap_or_default(),
+            enabled: t.enabled,
+            custom: t.custom,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -311,14 +418,18 @@ impl Drop for Inner {
 /// Thread-safe unified acoustic / sound gesture manager owned by `DaemonState`.
 pub struct SoundGestureManager {
     inner: Mutex<Inner>,
+    /// What the next piece of sound is, in a test on a computer without the library that knows a clap.
+    #[cfg(test)]
+    pub(crate) made_up: Mutex<Option<SoundGestureEvent>>,
 }
 
 impl SoundGestureManager {
     pub fn in_dir(xdive_dir: &Path) -> Self {
         let default_gestures = resolve_default_gestures_path();
         let custom_path = xdive_dir.join("sound-gestures.json");
-        let triggers_path = xdive_dir.join("profile-triggers.json");
-        Self::with_paths(default_gestures, custom_path, triggers_path)
+        let tpath = triggers_path(xdive_dir);
+        migrate_profile_triggers_if_needed(&tpath);
+        Self::with_paths(default_gestures, custom_path, tpath)
     }
 
     pub fn with_paths(
@@ -341,6 +452,8 @@ impl SoundGestureManager {
         reload_locked(&mut inner);
         Self {
             inner: Mutex::new(inner),
+            #[cfg(test)]
+            made_up: Mutex::default(),
         }
     }
 
@@ -638,6 +751,8 @@ impl SoundGestureManager {
         if pcm16.is_empty() || sample_rate == 0 {
             return None;
         }
+        #[cfg(test)]
+        if let Some(made_up) = self.made_up.lock().unwrap().take() { return Some(made_up); }
         let mut g = self.inner.lock().ok()?;
 
         // 1. Live recording auto-capture mode (when armed by UI)
@@ -743,17 +858,79 @@ impl SoundGestureManager {
         })
     }
 
+    /// Open-DATA user triggers matching `(modality, key)` from `~/.xdive/triggers.json`.
+    /// Empty by default; exact mode never hijacks substrings inside longer natural sentences.
+    pub fn bound_operations(&self, modality: &str, key: &str) -> Vec<TriggerOpCall> {
+        let plain = crate::voice::turn_pipeline::normalize_command_phrase;
+        let norm_key = plain(key);
+        let raw_key = key.trim();
+        if norm_key.is_empty() && raw_key.is_empty() {
+            return Vec::new();
+        }
+        let Ok(path) = self.inner.lock().map(|g| g.profile_triggers_path.clone()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for trigger in read_user_triggers(&path) {
+            if !trigger.enabled || !trigger.modality.trim().eq_ignore_ascii_case(modality) {
+                continue;
+            }
+            let mode = trigger.matcher.mode.trim().to_ascii_lowercase();
+            let want_raw = trigger.matcher.value.trim();
+            let want_norm = plain(want_raw);
+            let matched = match mode.as_str() {
+                "prefix" => !want_norm.is_empty() && norm_key.starts_with(&want_norm),
+                "template_id" | "event_key" => {
+                    !want_raw.is_empty()
+                        && (want_raw.eq_ignore_ascii_case(raw_key)
+                            || (!want_norm.is_empty() && want_norm == norm_key))
+                }
+                _ => !want_norm.is_empty() && want_norm == norm_key,
+            };
+            if matched {
+                for op in trigger.operations {
+                    if !op.op.trim().is_empty() {
+                        out.push(op);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// What someone set to happen for this whole phrase, gesture or word. A longer sentence that
     /// only contains the phrase does not count.
     pub fn bound_operation(&self, modality: &str, key: &str) -> Option<String> {
-        let plain = crate::voice::turn_pipeline::normalize_command_phrase;
-        let key = plain(key);
-        let path = self.inner.lock().ok()?.profile_triggers_path.clone();
-        read_profile_triggers(&path)
+        self.bound_operations(modality, key)
             .into_iter()
-            .find(|b| b.enabled && !key.is_empty() && b.modality.trim().eq_ignore_ascii_case(modality) && plain(&b.match_key) == key)
-            .map(|b| b.operation.trim().to_string())
+            .next()
+            .map(|call| call.op.trim().to_string())
             .filter(|op| !op.is_empty())
+    }
+
+    /// Spoken phrases the person explicitly bound to `unmute_mic` / `resume_mic` in `~/.xdive/triggers.json`.
+    /// Empty (`[]`) on a fresh install — zero baked-in English wake phrases!
+    pub fn resume_phrases(&self) -> Vec<String> {
+        let Ok(path) = self.inner.lock().map(|g| g.profile_triggers_path.clone()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for trigger in read_user_triggers(&path) {
+            if !trigger.enabled || !trigger.modality.trim().eq_ignore_ascii_case("voice_phrase") {
+                continue;
+            }
+            let unmutes = trigger.operations.iter().any(|call| {
+                matches!(
+                    call.op.trim().to_ascii_lowercase().as_str(),
+                    "unmute_mic" | "resume_mic" | "mic.unmute" | "mic.resume"
+                )
+            });
+            let phrase = trigger.matcher.value.trim();
+            if unmutes && !phrase.is_empty() && !out.iter().any(|p: &String| p.eq_ignore_ascii_case(phrase)) {
+                out.push(phrase.to_string());
+            }
+        }
+        out
     }
 
     /// Resolve a matched sound template ID against active `ProfileTriggers` + `default-gestures.json`.
@@ -1101,28 +1278,37 @@ pub fn dispatch_sound_gesture_operation(
         let mut req = Map::new();
         req.insert("mode".to_string(), Value::String(mode.to_string()));
         req.insert("actor_id".to_string(), Value::String("actor:local".to_string()));
-        let _ = crate::socket::dispatch_op(
+        let res = crate::socket::dispatch_op(
             state,
             "party_set_mode",
             &req,
             Some("sound_gesture"),
             None,
         );
-        let args = normalize_op_args(params);
-        state.broadcast_ws(&json!({
-            "type": "trigger.operation",
-            "operation": trimmed,
-            "op": trimmed,
-            "source": "sound_gesture",
-            "args": args,
-        }));
+        let ok = matches!(&res, Ok(v) if v.get("ok").and_then(Value::as_bool) != Some(false));
+        let err_msg = match &res {
+            Err(e) => Some(format!("{e:?}")),
+            Ok(v) if !ok => v.get("error").and_then(Value::as_str).map(String::from),
+            _ => None,
+        };
+        if ok {
+            let args = normalize_op_args(params);
+            state.broadcast_ws(&json!({
+                "type": "trigger.operation",
+                "operation": trimmed,
+                "op": trimmed,
+                "source": "sound_gesture",
+                "args": args,
+            }));
+        }
         state.broadcast_ws(&json!({
             "type": "sound_gesture:operation",
             "operation": trimmed,
-            "dispatched": true,
+            "dispatched": ok,
+            "error": err_msg,
             "params": params,
         }));
-        return true;
+        return ok;
     }
 
     match lower.as_str() {
@@ -1337,6 +1523,63 @@ pub fn dispatch_sound_gesture_operation(
             true
         }
 
+        // 8b. Call / mic / voice / chrome / moments ops from Pillar 2 & Pillar 3
+        "call_end" | "call_leave" | "call_mic" | "call_voice_control" | "call_chrome" => {
+            let mut req = params.as_object().cloned().unwrap_or_default();
+            if let Some(args_obj) = params.get("args").and_then(Value::as_object) {
+                for (k, v) in args_obj {
+                    req.insert(k.clone(), v.clone());
+                }
+            }
+            let res = crate::socket::dispatch_op(state, &lower, &req, Some("trigger"), None);
+            let ok = matches!(&res, Ok(v) if v.get("ok").and_then(Value::as_bool) != Some(false));
+            let err_msg = match &res {
+                Err(e) => Some(format!("{e:?}")),
+                Ok(v) if !ok => v.get("error").and_then(Value::as_str).map(String::from),
+                _ => None,
+            };
+            state.broadcast_ws(&json!({
+                "type": "sound_gesture:operation",
+                "operation": trimmed,
+                "dispatched": ok,
+                "error": err_msg,
+                "params": params,
+            }));
+            ok
+        }
+        "unmute_mic" | "resume_mic" | "mic.unmute" | "mic.resume" => {
+            state.set_mic_paused(false);
+            let resume_phrases = state.sound_gestures().resume_phrases();
+            state.broadcast_ws(&json!({
+                "type": "mic.state",
+                "state": "open",
+                "how": "user_trigger",
+                "resume_phrases": resume_phrases,
+            }));
+            state.broadcast_ws(&json!({
+                "type": "trigger.operation",
+                "operation": "unmute_mic",
+                "op": "unmute_mic",
+                "source": "user_trigger",
+                "args": normalize_op_args(params),
+            }));
+            true
+        }
+        "moments_stop" => {
+            state.broadcast_ws(&json!({
+                "type": "moment:stop",
+                "source": "user_trigger",
+            }));
+            state.broadcast_ws(&json!({
+                "type": "trigger.operation",
+                "operation": "moments_stop",
+                "op": "moments_stop",
+                "source": "user_trigger",
+                "args": normalize_op_args(params),
+            }));
+            true
+        }
+
         // 9. Open-DATA passthrough: any custom or host-defined operation (e.g. `undock`,
         //    `dock`, `show_everyone`, `custom.macro_name`) is forwarded as `trigger.operation`
         //    so zero sound-gesture bindings are ever silently dropped.
@@ -1382,26 +1625,150 @@ fn write_custom_templates_file(path: &Path, data: &CustomTemplatesFile) -> Resul
     fs::rename(&tmp, path).map_err(|e| format!("rename sound-gestures.json: {e}"))
 }
 
-/// The triggers Settings starts with; the app shows this same file.
-const STARTER_TRIGGERS: &str = include_str!("../../../app/Sources/XdiveClient/Resources/Tokens/starter-triggers.json");
-
-fn read_profile_triggers(path: &Path) -> Vec<ProfileTriggerBinding> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => STARTER_TRIGGERS.to_string(),
-        Err(_) => return Vec::new(),
-    };
-    if let Ok(arr) = serde_json::from_str::<Vec<ProfileTriggerBinding>>(&raw) {
-        return arr;
+fn fnv1a64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
     }
-    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-        if let Some(b) = v.get("bindings").or_else(|| v.get("trigger_bindings")) {
-            if let Ok(arr) = serde_json::from_value::<Vec<ProfileTriggerBinding>>(b.clone()) {
-                return arr;
+    h
+}
+
+/// FNV-1a 64-bit fingerprints of the 6 retired unmodified legacy `starter-*` rows
+/// (`id|label|modality|match_key|operation|enabled`). Zero English phrases stored in code; any
+/// user edit to any field (including renaming `label`) changes the fingerprint and preserves the row.
+const UNTOUCHED_LEGACY_STARTER_HASHES: &[u64] = &[
+    0xef7f890e4bf4af02,
+    0xe961195d5ae69960,
+    0x3349524ceabc8e99,
+    0xb77319d493aa6b34,
+    0xc3c527d1b9f7c730,
+    0x9ccc836032bc8412,
+];
+
+fn is_untouched_legacy_starter(t: &UserTrigger) -> bool {
+    if t.custom || !t.id.starts_with("starter-") {
+        return false;
+    }
+    if t.operations.len() > 1 {
+        return false;
+    }
+    let has_non_empty_args = t
+        .operations
+        .first()
+        .and_then(|o| o.args.as_object())
+        .is_some_and(|m| !m.is_empty());
+    if has_non_empty_args {
+        return false;
+    }
+    let op = t
+        .operations
+        .first()
+        .map(|o| o.op.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let fp_str = format!(
+        "{}|{}|{}|{}|{}|{}",
+        t.id.trim().to_ascii_lowercase(),
+        t.label.trim().to_ascii_lowercase(),
+        t.modality.trim().to_ascii_lowercase(),
+        t.matcher.value.trim().to_ascii_lowercase(),
+        op,
+        t.enabled,
+    );
+    UNTOUCHED_LEGACY_STARTER_HASHES.contains(&fnv1a64(&fp_str))
+}
+
+/// One-time lossless migration from legacy `~/.xdive/profile-triggers.json` into `~/.xdive/triggers.json`.
+/// - Aborts cleanly (leaving legacy file untouched and NOT creating an empty `triggers.json`) if the
+///   legacy file cannot be read or parsed.
+/// - Drops ONLY unmodified legacy `"starter-*"` rows matching the original starter fingerprints.
+/// - Preserves ALL user-created triggers AND user-edited `"starter-*"` rows (promoting edited starters
+///   to `custom = true`).
+pub fn migrate_profile_triggers_if_needed(target_triggers_path: &Path) {
+    if target_triggers_path.exists() {
+        return;
+    }
+    let Some(dir) = target_triggers_path.parent() else {
+        return;
+    };
+    let legacy_path = dir.join("profile-triggers.json");
+    if !legacy_path.is_file() {
+        return;
+    }
+    let Ok(parsed_rows) = parse_user_triggers_strict(&legacy_path) else {
+        // Malformed or unreadable legacy file: abort migration cleanly rather than overwriting with empty!
+        return;
+    };
+    let migrated: Vec<UserTrigger> = parsed_rows
+        .into_iter()
+        .filter(|t| !is_untouched_legacy_starter(t))
+        .map(|mut t| {
+            if t.id.starts_with("starter-") {
+                t.custom = true;
             }
+            t
+        })
+        .collect();
+    let payload = TriggersFile {
+        schema_version: 1,
+        triggers: migrated,
+    };
+    if let Ok(encoded) = serde_json::to_string_pretty(&payload) {
+        let tmp = target_triggers_path.with_extension("json.tmp");
+        if fs::write(&tmp, encoded).is_ok() && fs::rename(&tmp, target_triggers_path).is_ok() {
+            let _ = fs::rename(&legacy_path, dir.join("profile-triggers.json.migrated"));
+        } else {
+            let _ = fs::remove_file(&tmp);
         }
     }
-    Vec::new()
+}
+
+/// Read user-configured triggers from `~/.xdive/triggers.json`.
+/// Pillar 3 (L244): EMPTY (`[]`) on fresh install — zero baked-in English starter phrases!
+pub fn read_user_triggers(path: &Path) -> Vec<UserTrigger> {
+    if !path.exists() {
+        migrate_profile_triggers_if_needed(path);
+    }
+    parse_user_triggers_strict(path).unwrap_or_default()
+}
+
+fn parse_user_triggers_strict(path: &Path) -> Result<Vec<UserTrigger>, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    if let Ok(file) = serde_json::from_value::<TriggersFile>(v.clone()) {
+        if v.get("triggers").is_some() {
+            return Ok(file.triggers);
+        }
+    }
+    if v.is_array() {
+        if let Ok(arr) = serde_json::from_value::<Vec<UserTrigger>>(v.clone()) {
+            return Ok(arr);
+        }
+        if let Ok(arr) = serde_json::from_value::<Vec<ProfileTriggerBinding>>(v.clone()) {
+            return Ok(arr.into_iter().map(UserTrigger::from).collect());
+        }
+        return Err(format!("unrecognized trigger array schema in {}", path.display()));
+    }
+    if let Some(arr_val) = v
+        .get("triggers")
+        .or_else(|| v.get("bindings"))
+        .or_else(|| v.get("trigger_bindings"))
+    {
+        if let Ok(arr) = serde_json::from_value::<Vec<UserTrigger>>(arr_val.clone()) {
+            return Ok(arr);
+        }
+        if let Ok(arr) = serde_json::from_value::<Vec<ProfileTriggerBinding>>(arr_val.clone()) {
+            return Ok(arr.into_iter().map(UserTrigger::from).collect());
+        }
+    }
+    Err(format!("unrecognized triggers document in {}", path.display()))
+}
+
+fn read_profile_triggers(path: &Path) -> Vec<ProfileTriggerBinding> {
+    read_user_triggers(path)
+        .iter()
+        .map(ProfileTriggerBinding::from)
+        .collect()
 }
 
 
@@ -1752,19 +2119,21 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("xdive-bound-op-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
-        let file = tmp.join("profile-triggers.json");
+        let file = tmp.join("triggers.json");
         let mgr = SoundGestureManager::with_paths(resolve_default_gestures_path(), tmp.join("s.json"), file.clone());
-        // Settings shows these before anyone has changed a trigger, so they work before that too.
-        assert_eq!(mgr.bound_operation("voice_phrase", "Quiet mode.").as_deref(), Some("party_set_mode:lock"));
+        // Pillar 3 (L244): Empty by default on fresh install — zero baked starter phrases!
+        assert_eq!(mgr.bound_operation("voice_phrase", "Quiet mode."), None);
         assert_eq!(mgr.bound_operation("voice_phrase", "turn on quiet mode for me"), None);
-        assert_eq!(mgr.bound_operation("hand_gesture", "open_palm").as_deref(), Some("pause_mic"));
+        assert_eq!(mgr.bound_operation("hand_gesture", "open_palm"), None);
         fs::write(&file, json!([
             { "id": "a", "modality": "voice_phrase", "match_key": "Show everyone", "operation": "show_everyone", "enabled": false },
             { "id": "b", "modality": "hand_gesture", "match_key": "wrist flick", "operation": "decision.dismiss" },
+            { "id": "c", "modality": "voice_phrase", "match_key": "poo-poo gaga", "operation": "call_end" },
         ]).to_string()).unwrap();
         assert_eq!(mgr.bound_operation("voice_phrase", "show everyone"), None, "switched off");
         assert_eq!(mgr.bound_operation("hand_gesture", "wrist_flick").as_deref(), Some("decision.dismiss"));
-        assert_eq!(mgr.bound_operation("voice_phrase", "quiet mode"), None, "removed by the user");
+        assert_eq!(mgr.bound_operation("voice_phrase", "Poo-Poo Gaga!").as_deref(), Some("call_end"));
+        assert_eq!(mgr.bound_operation("voice_phrase", "why did you say poo-poo gaga"), None, "exact match never hijacks longer sentences");
         let _ = fs::remove_dir_all(&tmp);
     }
 

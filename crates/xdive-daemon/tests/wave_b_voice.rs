@@ -405,29 +405,8 @@ fn wave_b_potion32m_onnx_turn_router_sub1ms_and_snappy_defaults() {
         profile.vad_min_hangover_ms
     );
 
-    let potion = state.voice_runtime().potion_classifier();
-    if let Some(ref p) = potion {
-        // Warmup
-        let _ = p.classify("Hey xdive check my calendar").unwrap();
-
-        let mut latencies_us = Vec::with_capacity(50);
-        for _ in 0..50 {
-            let res = p.classify("Hey xdive what is on my screen right now?").unwrap();
-            assert_eq!(res.label, "addressed_to_agent");
-            latencies_us.push(res.latency_us);
-        }
-        latencies_us.sort_unstable();
-        let p50_us = latencies_us[latencies_us.len() / 2];
-        let p95_us = latencies_us[(latencies_us.len() * 95) / 100];
-        eprintln!("[wave-b-bench] potion32m_pure_turn.onnx Rust p50={p50_us}us p95={p95_us}us");
-        assert!(p50_us < 2_000, "potion32m p50 too slow: {p50_us}us");
-
-        let stop = route_voice_turn(&state, Some(p), &profile, "Stop right now, cancel that!");
-        assert!(stop.cancel_speech, "expected cancel_speech=true: {stop:?}");
-        assert_eq!(stop.action, "interrupt_stop");
-
-        let work = route_voice_turn(&state, Some(p), &profile, "Hey xdive fix the Rust build");
-        assert!(work.fast_spoke, "expected fast_spoke=true on snappy ack_and_deliver: {work:?}");
+    let dec = route_voice_turn(&state, &profile, "Hey xdive fix the Rust build");
+    assert!(dec.fast_spoke, "expected fast_spoke=true on snappy ack_and_deliver: {dec:?}");
         assert!(work.wake_actors);
         assert_eq!(work.coalesce_grace_ms, 0);
 
@@ -563,8 +542,7 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     let cancel = Arc::new(AtomicBool::new(false));
     let tts_playing = Arc::new(AtomicBool::new(false));
     let profile = load_turn_release_profile(&[repo_root()], None);
-    let potion = state.voice_runtime().potion_classifier();
-    let dec = route_voice_turn(&state, potion.as_deref(), &profile, "What is two plus two?");
+    let dec = route_voice_turn(&state, &profile, "What is two plus two?");
     let mut clauses = Vec::new();
     let outcome = xdive_daemon::voice::fast_reply::execute_turn(
         &state,
@@ -575,13 +553,12 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
         true, // synthesize_only_tts=true so test stays silent
         None,
         None,
-        None,
         "live_duplex",
         |c| clauses.push(c.to_string()),
     );
     eprintln!(
-        "[wave-b-e2e] Direct Splash+Kokoro: llm_ttft_ms={:.1} tts_first_ms={:.1} tts_bytes={} reply={:?}",
-        outcome.llm_ttft_ms, outcome.tts_first_ms, outcome.tts_bytes, outcome.reply_text
+        "[wave-b-e2e] Direct Splash+Kokoro: llm_ttft_ms={:.1} speaking_ms={:.1} tts_bytes={} reply={:?}",
+        outcome.llm_ttft_ms, outcome.speaking_ms, outcome.tts_bytes, outcome.reply_text
     );
     assert!(outcome.fast_spoke);
     assert!(!clauses.is_empty());

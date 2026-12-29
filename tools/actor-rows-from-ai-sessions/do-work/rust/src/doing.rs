@@ -6,7 +6,7 @@
 //! The words people read always come from that second file, so nothing out of an AI's work can reach a screen. The one
 //! exception, `about_one`, answers for a single AI when its owner asks.
 
-use crate::{collapse_ws, slice_chars, store};
+use crate::{collapse_ws, record, slice_chars, store};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -88,7 +88,7 @@ pub struct Words {
     files: Vec<Rule>,
 }
 
-fn pattern(text: &str) -> Result<Regex, String> {
+pub(crate) fn pattern(text: &str) -> Result<Regex, String> {
     RegexBuilder::new(text).case_insensitive(true).build().map_err(|e| format!("pattern \"{text}\": {e}"))
 }
 
@@ -319,34 +319,37 @@ fn split_commands(line: &str) -> Vec<Vec<Word>> {
 #[derive(Clone, Deserialize)]
 pub struct Places {
     #[serde(default)]
-    stores: Vec<StoreRow>,
+    pub(crate) stores: Vec<StoreRow>,
     #[serde(default)]
-    logs: Vec<LogRow>,
+    pub(crate) logs: Vec<LogRow>,
+    #[serde(default)]
+    pub(crate) record: record::Words,
 }
 
 #[derive(Clone, Deserialize)]
-struct StoreRow {
+pub(crate) struct StoreRow {
     id: String,
     id_is: String,
-    file: String,
+    pub(crate) file: String,
     #[serde(default)]
     doing: Vec<String>,
     #[serde(default)]
     kinds: HashMap<String, String>,
     #[serde(default)]
     windows: Vec<String>,
+    pub(crate) record: Option<record::InStore>,
 }
 
 #[derive(Clone, Deserialize)]
-struct LogRow {
-    id: String,
+pub(crate) struct LogRow {
+    pub(crate) id: String,
     id_is: String,
     provider: String,
-    files: String,
-    entries: String,
+    pub(crate) files: String,
+    pub(crate) entries: String,
     #[serde(rename = "type")]
-    kind: String,
-    at: String,
+    pub(crate) kind: String,
+    pub(crate) at: String,
     step: String,
     step_id: String,
     tool: String,
@@ -361,6 +364,7 @@ struct LogRow {
     answer: String,
     asked: Mark,
     finished: Mark,
+    pub(crate) record: Option<record::InLog>,
     #[serde(skip)]
     patterns: OnceLock<[Option<Regex>; 6]>,
 }
@@ -369,6 +373,41 @@ struct LogRow {
 struct Mark {
     at: String,
     is: String,
+}
+
+/// What an entry of a log is.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Entry {
+    Step,
+    Done,
+    Think,
+    Answer,
+    Other,
+}
+
+impl LogRow {
+    fn patterns(&self) -> &[Option<Regex>; 6] {
+        self.patterns.get_or_init(|| [&self.step, &self.done, &self.think, &self.answer, &self.asked.is, &self.finished.is].map(|p| pattern(p).ok()))
+    }
+
+    pub(crate) fn entry(&self, kind: &str) -> Entry {
+        let kinds = [Entry::Step, Entry::Done, Entry::Think, Entry::Answer];
+        kinds.into_iter().zip(self.patterns()).find(|(_, p)| fits(p, kind)).map_or(Entry::Other, |(is, _)| is)
+    }
+
+    /// The step an entry holds, once `with_arguments` has opened it.
+    pub(crate) fn step_of(&self, entry: &Value) -> Step {
+        let first = |paths: &[String]| paths.iter().map(|p| text_at(entry, p)).find(|t| !t.is_empty()).unwrap_or_default();
+        Step { kind: "tool".into(), tool: text_at(entry, &self.tool), command: first(&self.command), file: first(&self.file), about: first(&self.about) }
+    }
+
+    pub(crate) fn opened(&self, entry: &Value) -> Value {
+        with_arguments(entry, self.arguments.as_deref())
+    }
+}
+
+fn fits(pattern: &Option<Regex>, text: &str) -> bool {
+    pattern.as_ref().is_some_and(|p| !text.is_empty() && p.is_match(text))
 }
 
 impl Places {
@@ -392,6 +431,12 @@ pub struct DoingRequest {
     pub home: Option<String>,
     /// For another set of rows than the shipped ones.
     pub places: Option<Value>,
+}
+
+impl DoingRequest {
+    pub(crate) fn home(&self) -> String {
+        self.home.clone().or_else(|| std::env::var("HOME").ok()).unwrap_or_default()
+    }
 }
 
 /// One AI. `say` is always one of our own sentences.
@@ -432,12 +477,20 @@ pub fn answer(request: &str) -> String {
     struct Asked {
         #[serde(default)]
         about: Option<String>,
+        /// Whose record is wanted, at most so many `letters`, or only what is new in it `since` a mark.
+        #[serde(default)]
+        record: Option<String>,
+        #[serde(default)]
+        letters: usize,
+        #[serde(default)]
+        since: Option<String>,
         #[serde(flatten)]
         rest: DoingRequest,
     }
-    let answer = serde_json::from_str::<Asked>(request).map(|asked| match asked.about {
-        Some(id) => about_one(&asked.rest, &id).unwrap_or(Value::Null),
-        None => serde_json::to_value(doing(&asked.rest)).unwrap_or(Value::Null),
+    let answer = serde_json::from_str::<Asked>(request).map(|asked| match (&asked.record, &asked.about) {
+        (Some(id), _) => serde_json::to_value(record::record(&asked.rest, id, asked.letters, asked.since.as_deref())).unwrap_or(Value::Null),
+        (None, Some(id)) => about_one(&asked.rest, id).unwrap_or(Value::Null),
+        (None, None) => serde_json::to_value(doing(&asked.rest)).unwrap_or(Value::Null),
     });
     match answer {
         Ok(value) => value.to_string(),
@@ -488,7 +541,7 @@ fn look(req: &DoingRequest) -> (Vec<Seen>, Vec<Failed>) {
         Some(Err(e)) => return (Vec::new(), vec![Failed { source: "places".into(), why: e.to_string() }]),
     };
     let now = req.now_ms.unwrap_or_else(now_ms);
-    let home = req.home.clone().or_else(|| std::env::var("HOME").ok()).unwrap_or_default();
+    let home = req.home();
     let recent = req.recent_ms.unwrap_or(15_000);
     let mut seen: Vec<Seen> = Vec::new();
 
@@ -696,10 +749,6 @@ impl LogRead {
     }
 
     fn take(&mut self, log: &LogRow, line: &Value, changed_at: u64) {
-        let [step_is, done_is, think_is, answer_is, asked_is, finished_is] = log
-            .patterns
-            .get_or_init(|| [&log.step, &log.done, &log.think, &log.answer, &log.asked.is, &log.finished.is].map(|p| pattern(p).ok()));
-        let is = |p: &Option<Regex>, text: &str| p.as_ref().is_some_and(|p| !text.is_empty() && p.is_match(text));
         let entries: Vec<Value> = match dig(line, &log.entries) {
             Some(Value::Array(list)) => list.clone(),
             Some(one @ Value::Object(_)) => vec![one.clone()],
@@ -708,14 +757,12 @@ impl LogRead {
         let mut told = false;
         let mut answered = false;
         for entry in &entries {
-            let kind = text_at(entry, &log.kind);
-            if is(step_is, &kind) {
-                let entry = with_arguments(entry, log.arguments.as_deref());
-                let first = |paths: &[String]| paths.iter().map(|p| text_at(&entry, p)).find(|t| !t.is_empty()).unwrap_or_default();
-                let step = Step { kind: "tool".into(), tool: text_at(&entry, &log.tool), command: first(&log.command), file: first(&log.file), about: first(&log.about) };
-                self.last = Some((step, true, text_at(&entry, &log.step_id)));
+            let is = log.entry(&text_at(entry, &log.kind));
+            if is == Entry::Step {
+                let entry = log.opened(entry);
+                self.last = Some((log.step_of(&entry), true, text_at(&entry, &log.step_id)));
                 (told, self.state) = (true, "working");
-            } else if is(done_is, &kind) {
+            } else if is == Entry::Done {
                 answered = true;
                 if let Some((_, open, id)) = self.last.as_mut() {
                     if *id == text_at(entry, &log.done_id) {
@@ -723,15 +770,16 @@ impl LogRead {
                         told = true;
                     }
                 }
-            } else if is(think_is, &kind) || is(answer_is, &kind) {
-                let kind = if is(think_is, &kind) { "think" } else { "answer" };
+            } else if is != Entry::Other {
+                let kind = if is == Entry::Think { "think" } else { "answer" };
                 self.last = Some((Step { kind: kind.into(), ..Step::default() }, false, String::new()));
                 (told, self.state) = (true, "working");
             }
         }
-        if is(finished_is, &text_at(line, &log.finished.at)) {
+        let [.., asked, finished] = log.patterns();
+        if fits(finished, &text_at(line, &log.finished.at)) {
             (told, self.state) = (true, "finished");
-        } else if !answered && is(asked_is, &text_at(line, &log.asked.at)) {
+        } else if !answered && fits(asked, &text_at(line, &log.asked.at)) {
             self.last = Some((Step { kind: "think".into(), ..Step::default() }, false, String::new()));
             (told, self.state) = (true, "working");
         }
@@ -752,14 +800,15 @@ fn with_arguments(entry: &Value, key: Option<&str>) -> Value {
     entry
 }
 
-fn dig<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+pub(crate) fn dig<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(value, |v, key| v.get(key))
 }
 
-fn text_at(value: &Value, path: &str) -> String {
+pub(crate) fn text_at(value: &Value, path: &str) -> String {
     match dig(value, path) {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+        Some(Value::Bool(true)) => "true".into(),
         _ => String::new(),
     }
 }
@@ -812,7 +861,7 @@ fn fresh_logs(log: &LogRow, home: &str, open: &[HashMap<String, String>]) -> Vec
 
 /// The places a pattern names, each with what stood at `{session}`. `*` stands for anything inside one folder's name.
 /// A folder that did not change since is not listed again.
-fn matching(pattern: &str) -> Vec<(String, PathBuf)> {
+pub(crate) fn matching(pattern: &str) -> Vec<(String, PathBuf)> {
     type Fits = Vec<(Option<String>, PathBuf)>;
     static KEPT: OnceLock<Mutex<HashMap<(PathBuf, String), (SystemTime, Fits)>>> = OnceLock::new();
     let Ok(mut kept) = KEPT.get_or_init(Default::default).lock() else { return Vec::new() };
@@ -885,7 +934,7 @@ fn iso_ms(ms: u64) -> String {
 }
 
 /// `2026-12-23T20:05:08.876Z`, with or without the part of a second. Every program here writes UTC.
-fn ms_of_iso(text: &str) -> Option<u64> {
+pub(crate) fn ms_of_iso(text: &str) -> Option<u64> {
     let text = text.trim();
     let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
     let (y, m, d) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);

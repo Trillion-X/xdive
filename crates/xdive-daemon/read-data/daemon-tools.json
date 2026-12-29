@@ -7,7 +7,7 @@
     "To use the screen, call xdive_act with the words you see on it, like click \"Send\". xdive_observe gives you a picture of the screen, xdive_elements the names on it.",
     "To show the person something on their screen, call xdive_mark with the words on it, like at \"Send\". Your cursor circles it. Do this whenever you talk about something they can see.",
     "When you make a page from a drawing the person sent you, call xdive_show to put it on their drawing.",
-    "To say something out loud, call xdive_say with one or two short sentences. To ask the person to choose, call xdive_decisions with a title and choices. To see who else is here, call xdive_actors.",
+    "To say something out loud, call xdive_say with one or two short sentences. To ask the person to choose, call xdive_decisions with a title and choices. To see who else is here, call xdive_actors. When the person speaks to everybody here, not only to you, pass their words on in the same answer with xdive_steer, naming nobody, and answer for yourself.",
     "When they wish for something to happen on their screen, now, whenever something else happens or at a time they say, make it with xdive_moments: coins at a sale, a rooster at seven, a cat that sleeps in the corner, a crown on their pointer, a small game, a mode for writing. xDive waits for what starts it, so you never wait or watch for it.",
     "The person can stop you at any time. A refusal says why, and what to do next."
   ],
@@ -282,7 +282,7 @@
       "always": {
         "in_words": true
       },
-      "description": "Lists what is on the screen by name: buttons, fields, links, menus, texts. Each has a number for xdive_act and xdive_mark, like click #7. It reads the real names, so it is surer than reading a picture. Without inputs it lists the whole screen.",
+      "description": "Lists what is on the screen by name: buttons, fields, links, menus, texts. Each has a number for xdive_act and xdive_mark, like click #7. It reads the real names, so it is surer than reading a picture. Without inputs it lists the whole screen. With app xDive it says where everything in xDive is, so you can lead the person there: circle one thing, let them press it, circle the next.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1410,6 +1410,196 @@
           "remove": {
             "type": "boolean",
             "description": "true takes this server away again."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_leave_call",
+      "daemon_op": "call_leave",
+      "mcp_exposed": true,
+      "unasked": true,
+      "description": "Leave the current voice call cleanly without ending the call for anyone else. Omit actor_id to dismiss yourself (always allowed when asked to leave or drop off in any phrasing or language). Pass actor_id only when the user explicitly asked to remove another participant; set kick true only to ban re-entry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor_id": {
+            "type": "string",
+            "description": "Optional participant id or name to remove; defaults to yourself."
+          },
+          "kick": {
+            "type": "boolean",
+            "description": "If true, also add to kicked-actors so they cannot auto-rejoin until re-invited."
+          },
+          "farewell": {
+            "type": "string",
+            "description": "Optional brief spoken goodbye before disconnecting."
+          },
+          "turn_epoch": {
+            "type": "integer",
+            "description": "Current user turn epoch for barge-in fencing."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_end_call",
+      "daemon_op": "call_end",
+      "mcp_exposed": true,
+      "unasked": true,
+      "description": "End the entire active live voice call for all participants and pause the microphone when the user asks to hang up or end the call.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Brief reason for ending the call."
+          },
+          "turn_epoch": {
+            "type": "integer",
+            "description": "Current user turn epoch for barge-in fencing."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_mic",
+      "daemon_op": "call_mic",
+      "mcp_exposed": true,
+      "description": "Mute the active microphone when the user asks you to stop listening, or check current mic status. Never unmutes a muted microphone (unmuting is strictly user-initiated).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "mute",
+              "status"
+            ],
+            "description": "mute pauses the live mic; status reports whether mic is live or muted."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Optional brief reason for muting the microphone."
+          },
+          "turn_epoch": {
+            "type": "integer",
+            "description": "Current user turn epoch for barge-in fencing."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_call_roster",
+      "daemon_op": "call_roster",
+      "mcp_exposed": true,
+      "unasked": true,
+      "description": "Inspect who is currently on the voice call, invite another peer, hand off speaking focus, or mute/unmute a specific peer's voice output.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "invite",
+              "focus",
+              "hand_off",
+              "mute_peer",
+              "unmute_peer"
+            ],
+            "description": "Roster operation to run: list, invite, focus, hand_off, mute_peer, or unmute_peer."
+          },
+          "actor_id": {
+            "type": "string",
+            "description": "Target peer id or call name."
+          },
+          "harness_id": {
+            "type": "string",
+            "description": "Backing harness id from agent-harnesses.json when inviting a new peer."
+          },
+          "voice_transport_id": {
+            "type": "string",
+            "description": "Voice transport id when inviting a new peer."
+          },
+          "turn_epoch": {
+            "type": "integer",
+            "description": "Current user turn epoch for barge-in fencing."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_voice_control",
+      "daemon_op": "call_voice_control",
+      "mcp_exposed": true,
+      "unasked": true,
+      "description": "Control spoken playback: stop current speech, change a peer's speaking speed (0.5 to 3.0), or switch interruption/capture mode.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "stop_speaking",
+              "set_speed",
+              "set_interruption_mode",
+              "switch_mode"
+            ],
+            "description": "Voice playback operation: stop_speaking, set_speed, set_interruption_mode, or switch_mode."
+          },
+          "actor_id": {
+            "type": "string",
+            "description": "Target peer id or name; defaults to caller."
+          },
+          "speed": {
+            "type": "number",
+            "description": "Speaking rate multiplier (e.g. 1.0, 1.5, 2.2) for set_speed."
+          },
+          "mode": {
+            "type": "string",
+            "description": "Target interruption or capture mode name."
+          },
+          "turn_epoch": {
+            "type": "integer",
+            "description": "Current user turn epoch for barge-in fencing."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_surface_chrome",
+      "daemon_op": "call_chrome",
+      "mcp_exposed": true,
+      "description": "Control xDive window chrome when the user asks to undock, dock, show all surfaces, or focus the composer.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "undock",
+              "dock",
+              "show_everyone",
+              "focus_composer"
+            ],
+            "description": "Window chrome operation: undock, dock, show_everyone, or focus_composer."
+          },
+          "turn_epoch": {
+            "type": "integer",
+            "description": "Current user turn epoch for barge-in fencing."
           }
         }
       }

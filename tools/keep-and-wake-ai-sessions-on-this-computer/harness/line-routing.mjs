@@ -5,11 +5,36 @@
 //   2. Which AI names does a row wake? An answer row wakes none, so an AI mentioned inside an answer is not woken by it.
 //   3. May an AI-to-AI chain of causes relay again? A chain stops after max_hops relays.
 //   4. Is this person line a spoken correction? If so, start correction_workflow and keep its run_id beside the seeds row.
-// Every word and number is DATA in line-routing.json, and the AI names are passed in from the AI rows, never written here.
+// Every structural setting uses clean defaults (optional override via `loadLineRoutingData`),
+// with zero hardcoded English correction phrase lists (L244).
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
-export const lineRoutingData = JSON.parse(readFileSync(new URL('./line-routing.json', import.meta.url), 'utf8'));
+export const DEFAULT_LINE_ROUTING_DATA = Object.freeze({
+  person_by: 'person',
+  answer_by: 'ai',
+  max_hops: 3,
+  correction_workflow: 'workflow:make-a-correction-hold-everywhere',
+  seed_table: 'seeds',
+  seed_correction_field: 'correction_run_id',
+  correction_cues: [],
+});
+
+export function loadLineRoutingData(overridePath = null) {
+  if (overridePath && existsSync(overridePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(overridePath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return { ...DEFAULT_LINE_ROUTING_DATA, ...parsed };
+      }
+    } catch {
+      // Fall through to structural defaults on unreadable override.
+    }
+  }
+  return { ...DEFAULT_LINE_ROUTING_DATA };
+}
+
+export const lineRoutingData = loadLineRoutingData();
 
 /** True only for a row the person said: its `by` is the person_by value from the DATA. */
 export const isLineFromPerson = row => row?.by === lineRoutingData.person_by;

@@ -26,6 +26,10 @@ struct CaptureMode {
     vad_auto_endpoint: bool,
     early_pause_speculation: bool,
     max_utterance_s: f64,
+    thinks_ahead_after_ms: Option<u64>,
+    /// How long before the thought is over whoever answers begins to think, if that is later.
+    #[serde(default)]
+    thinks_ahead_by_ms: u64,
     heard_after_ms: Option<u64>,
     asked_after_ms: Option<u64>,
     over_after_ms: Option<u64>,
@@ -298,12 +302,16 @@ pub enum VadEvent {
         ducking_ratio: Option<f64>,
         /// For how long in this burst it was clearly louder than xdive's own voice.
         louder_ms: u64,
+        /// The sample at which the burst began. Whether it was somebody is known a moment later, and there may have been a breath since.
+        from: u64,
     },
     End {
         pcm_16k: Vec<i16>,
         t_s: f64,
         duration_ms: u64,
         vad_end_ms: u64,
+        /// How long nobody had said a word at its end, in samples.
+        quiet: usize,
         captured_during_tts: bool,
         clip_rms: f64,
         /// The words, when the look at the pause it ended in has them already.
@@ -313,6 +321,8 @@ pub enum VadEvent {
     },
     /// The first finished sentence of a thought that may still go on.
     Heard { words: String },
+    /// Everything up to a pause, for whoever thinks ahead: at once where the thought seems over, else just in time for its end. Once for each pause.
+    SoFar { words: String },
 }
 
 /// What a pause says about the thought before it, once the recognizer and the sentence model were asked.
@@ -333,13 +343,22 @@ pub enum PauseVerdict {
 pub struct PauseAnswer {
     pub pause: u64,
     pub verdict: PauseVerdict,
-    /// What the sentence model said, so the later looks at the same pause need not ask it again.
-    pub sentence_prob: f32,
+    /// What the sentence model said, so the later looks at the same pause need not ask it again. It may still be thinking.
+    pub sentence_prob: Option<f32>,
     pub words: String,
     /// Whether the words are all of this thought until now, and not only its end.
     pub is_all: bool,
     /// Up to which sample they go.
     pub until: u64,
+}
+
+impl PauseAnswer {
+    /// From now on this is what is known about its pause. Whoever thinks ahead may have found a wish in it meanwhile, and it stays one.
+    pub fn counts(mut self, known: &Mutex<Option<PauseAnswer>>) {
+        let Ok(mut known) = known.lock() else { return };
+        if known.as_ref().is_some_and(|known| known.pause == self.pause && known.verdict == PauseVerdict::Asked) { self.verdict = PauseVerdict::Asked; }
+        *known = Some(self);
+    }
 }
 
 /// How much quiet ends a thought, in milliseconds, for each verdict, where the mode's row doesn't say it.
@@ -398,6 +417,8 @@ pub struct AudioCapturePipeline {
     barge_in_confirm_ms: u64,
     barge_in_start_sample: Option<u64>,
     barge_in_accepted_for_utterance: bool,
+    /// Which of our answers it was that somebody talked over.
+    talked_over: u64,
     last_end_was_barge_in: bool,
     tts_bleed_rms: f64,
     tts_bleed_samples: usize,
@@ -425,6 +446,10 @@ pub struct AudioCapturePipeline {
     settled: Option<PauseAnswer>,
     /// The pause in which the person was told that the open thought is heard.
     told: Option<u64>,
+    /// The last pause whose words were given to whoever thinks ahead.
+    so_far: Option<u64>,
+    /// Somebody is looking at a pause, this one or the one before.
+    is_looked_at: Arc<AtomicBool>,
 }
 
 impl AudioCapturePipeline {
@@ -458,6 +483,7 @@ impl AudioCapturePipeline {
             barge_in_confirm_ms: 180,
             barge_in_start_sample: None,
             barge_in_accepted_for_utterance: false,
+            talked_over: 0,
             last_end_was_barge_in: false,
             tts_bleed_rms: 0.0,
             tts_bleed_samples: 0,
@@ -480,6 +506,8 @@ impl AudioCapturePipeline {
             pause_answer: Arc::default(),
             settled: None,
             told: None,
+            so_far: None,
+            is_looked_at: Arc::default(),
         }
     }
 
@@ -490,6 +518,21 @@ impl AudioCapturePipeline {
     /// Where whoever was asked about a pause leaves the answer.
     pub fn pause_answer(&self) -> Arc<Mutex<Option<PauseAnswer>>> {
         Arc::clone(&self.pause_answer)
+    }
+
+    /// For whoever looks at pauses, one after the other.
+    pub fn is_looked_at(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.is_looked_at)
+    }
+
+    /// For whoever finds out that a finished sentence was a wish: this pause then ends the thought as early as one after a question.
+    pub fn is_a_wish(&self) -> impl FnOnce() + Send + 'static {
+        let (answer, pause) = (self.pause_answer(), self.pause);
+        move || {
+            if let Some(answer) = answer.lock().ok().as_deref_mut().and_then(Option::as_mut).filter(|answer| answer.pause == pause) {
+                answer.verdict = PauseVerdict::Asked;
+            }
+        }
     }
 
     pub fn set_early_pause_ticks_ms(&mut self, ticks: Vec<u64>) {
@@ -519,12 +562,26 @@ impl AudioCapturePipeline {
         }
     }
 
-    /// From now on the row of this mode counts. A thought that is open goes on whole.
-    pub fn set_capture_mode(&mut self, mode: &str) {
+    /// Try to switch to `mode`, returning `Err` if `mode` is not defined in the modality policy table.
+    pub fn try_set_capture_mode(&mut self, mode: &str) -> Result<String, String> {
         let mode = mode.trim().to_ascii_lowercase();
-        self.capture_mode = if self.has_mode(&mode) { mode } else { LIVE_DUPLEX.to_string() };
+        if !self.has_mode(&mode) {
+            return Err(format!("unsupported capture mode: {mode}"));
+        }
+        self.capture_mode = mode.clone();
         if self.rules().vad_auto_endpoint && !self.active {
             self.thought_pcm.clear();
+        }
+        Ok(mode)
+    }
+
+    /// From now on the row of this mode counts. A thought that is open goes on whole.
+    pub fn set_capture_mode(&mut self, mode: &str) {
+        if self.try_set_capture_mode(mode).is_err() {
+            self.capture_mode = LIVE_DUPLEX.to_string();
+            if self.rules().vad_auto_endpoint && !self.active {
+                self.thought_pcm.clear();
+            }
         }
     }
 
@@ -564,10 +621,10 @@ impl AudioCapturePipeline {
     }
 
     /// What a look has heard up to the end of a sentence stays as it is, so a long thought isn't listened to from its first word again and
-    /// again.
+    /// again. Where it heard nothing, there may have been a short word.
     fn settle(&mut self) {
         let behind = self.first_pause..self.pause;
-        let is_settled = |answer: &PauseAnswer| behind.contains(&answer.pause) && answer.is_all && matches!(answer.verdict, PauseVerdict::Asked | PauseVerdict::Over);
+        let is_settled = |answer: &PauseAnswer| behind.contains(&answer.pause) && answer.is_all && !answer.words.is_empty() && matches!(answer.verdict, PauseVerdict::Asked | PauseVerdict::Over);
         if let Some(answer) = self.pause_answer.lock().ok().and_then(|answer| answer.clone()).filter(is_settled) {
             self.settled = Some(answer);
         }
@@ -586,6 +643,8 @@ impl AudioCapturePipeline {
             Some(PauseVerdict::Over) => rules.over_after_ms.unwrap_or(self.quiet_needed.over),
             Some(PauseVerdict::Unsure) => rules.unsure_after_ms.unwrap_or(self.quiet_needed.unsure),
             Some(PauseVerdict::GoesOn) => rules.incomplete_hold_ms.unwrap_or(self.quiet_needed.goes_on),
+            // Somebody still writes down what was said before this pause. Whoever asked again now would wait for the same words twice.
+            None if self.emitted_ticks_mask != 0 && self.is_looked_at.load(Ordering::Acquire) => rules.incomplete_hold_ms.unwrap_or(self.hangover_ms),
             None => rules.unsure_after_ms.unwrap_or(self.hangover_ms),
         };
         // A mode with numbers of its own has weighed them against each other. Only somebody who wants more quiet than its longer one gets more.
@@ -602,11 +661,35 @@ impl AudioCapturePipeline {
         self.silent_samples >= 120 * SILERO_RATE as usize / 1000
     }
 
+    /// How long nobody has said a word.
+    pub fn quiet_samples(&self) -> usize {
+        self.silent_samples
+    }
+
     /// What was said in the open thought from one sample to another.
     pub fn said_between(&self, from: u64, until: u64) -> Vec<i16> {
         let start = self.ring.write_cursor().saturating_sub(self.thought_pcm.len() as u64);
         let [from, until] = [from, until].map(|at| (at.saturating_sub(start) as usize).min(self.thought_pcm.len()));
         self.thought_pcm[from..until].to_vec()
+    }
+
+    /// What was said in the open thought from its sample `from` on.
+    pub fn said_from(&self, from: usize) -> Vec<i16> {
+        self.thought_pcm[from.min(self.thought_pcm.len())..].to_vec()
+    }
+
+    /// Whether it is known that somebody talks over what xdive says now, or said last.
+    pub fn somebody_talks_over_us(&self) -> bool {
+        self.barge_in_accepted_for_utterance && self.talked_over == self.which_answer()
+    }
+
+    fn which_answer(&self) -> u64 {
+        self.tts_echo.as_ref().map_or(0, |echo| echo.began())
+    }
+
+    /// Where in the open thought a sample of the microphone is.
+    pub fn place_of(&self, sample: u64) -> usize {
+        sample.saturating_sub(self.ring.write_cursor().saturating_sub(self.thought_pcm.len() as u64)) as usize
     }
 
     /// Whether the table has a row for this mode.
@@ -696,13 +779,15 @@ impl AudioCapturePipeline {
 
     /// Called by `session_ws` once owner verification confirms a `VadEvent::BargeIn`.
     /// Locks out further duplicate barge-in checks for this burst. If xdive was talking before the person was, the thought begins
-    /// with the person's first word, without the echo before it. What they said before xdive began stays.
-    pub fn accept_barge_in(&mut self) {
+    /// with the person's first word, which came at the sample `from`, without the echo before it. What they said before xdive began stays.
+    pub fn accept_barge_in(&mut self, from: u64) {
         self.barge_in_fired = true;
         self.barge_in_accepted_for_utterance = true;
-        if let Some(start) = self.barge_in_start_sample.filter(|_| self.only_over_tts || !self.active) {
-            self.thought_pcm = self.ring.copy_range_vec(start, self.ring.write_cursor());
+        self.talked_over = self.which_answer();
+        if self.only_over_tts || !self.active {
+            self.thought_pcm = self.ring.copy_range_vec(from, self.ring.write_cursor());
             self.begin();
+            self.only_over_tts = false;
         }
         self.active = true;
         self.pause_over();
@@ -757,6 +842,8 @@ impl AudioCapturePipeline {
                 .as_ref()
                 .map(|e| e.is_playing_or_grace())
                 .unwrap_or(false);
+        // A live voice may answer before the thought is over. In the quiet at its end that is no overlap.
+        let overlaps = tts_active && (voiced || self.says_a_line());
 
         if !voiced && !self.active && !tts_active {
             self.noise_db = 0.95 * self.noise_db + 0.05 * db;
@@ -766,6 +853,15 @@ impl AudioCapturePipeline {
 
         // Verified barge-in detection while TTS is actively playing or within DATA grace window.
         if tts_active {
+            // Somebody stopped the answer before. This is another one, and they may talk over it again.
+            if self.barge_in_fired && self.talked_over != self.which_answer() {
+                self.barge_in_fired = false;
+                self.barge_in_samples = 0;
+                self.barge_in_louder_samples = 0;
+                self.barge_in_dip_samples = 0;
+                self.barge_in_last_check_samples = 0;
+                self.barge_in_start_sample = None;
+            }
             let (
                 full_duplex_aec,
                 speaker_active_rms_min,
@@ -876,6 +972,7 @@ impl AudioCapturePipeline {
                         full_duplex_aec,
                         ducking_ratio,
                         louder_ms: self.barge_in_louder_samples as u64 * 1000 / SILERO_RATE as u64,
+                        from: b_start,
                     });
                 }
             } else if self.barge_in_samples > 0 && !self.barge_in_fired {
@@ -939,7 +1036,7 @@ impl AudioCapturePipeline {
         }
 
         self.thought_pcm.extend_from_slice(samples_16k);
-        self.utterance_overlapped_tts |= tts_active;
+        self.utterance_overlapped_tts |= overlaps;
         self.only_over_tts &= tts_active;
         if voiced {
             self.pause_over();
@@ -954,11 +1051,20 @@ impl AudioCapturePipeline {
         let silent_ms = (self.silent_samples as u64) * 1000 / (SILERO_RATE as u64);
         let answer = if voiced { None } else { self.answer() };
         let verdict = answer.as_ref().map(|answer| answer.verdict);
-        let quiet_is_enough = rules.vad_auto_endpoint && silent_ms >= self.quiet_needed_ms(verdict);
-        let is_heard = self.told.is_none() && !quiet_is_enough && rules.heard_after_ms.is_some_and(|after| silent_ms >= after);
-        if let Some(answer) = answer.filter(|_| is_heard && matches!(verdict, Some(PauseVerdict::Over | PauseVerdict::Asked))) {
-            self.told = Some(self.pause);
-            events.push(VadEvent::Heard { words: answer.words });
+        let needed_ms = self.quiet_needed_ms(verdict);
+        let quiet_is_enough = rules.vad_auto_endpoint && silent_ms >= needed_ms;
+        if let Some(answer) = answer.filter(|answer| !quiet_is_enough && !answer.words.is_empty()) {
+            let is_time = |after: Option<u64>| after.is_some_and(|after| silent_ms >= after);
+            let ahead = rules.thinks_ahead_after_ms.map(|after| after.max(needed_ms.saturating_sub(rules.thinks_ahead_by_ms)));
+            if self.so_far != Some(self.pause) && is_time(ahead) {
+                self.so_far = Some(self.pause);
+                events.push(VadEvent::SoFar { words: answer.words.clone() });
+            }
+            let is_through = matches!(answer.verdict, PauseVerdict::Over | PauseVerdict::Asked);
+            if self.told.is_none() && is_through && is_time(rules.heard_after_ms) {
+                self.told = Some(self.pause);
+                events.push(VadEvent::Heard { words: answer.words });
+            }
         }
 
         // Emit each EarlyPauseTick threshold once per pause window, in a mode that asks what a pause means.
@@ -966,60 +1072,57 @@ impl AudioCapturePipeline {
             let utterance_start = write_pos.saturating_sub(self.thought_pcm.len() as u64);
             let speech_samples = self.thought_pcm.len().saturating_sub(self.silent_samples) as u64;
             let speech_ms = speech_samples * 1000 / (SILERO_RATE as u64);
-            for (idx, &tick_ms) in self.early_pause_ticks_ms.iter().enumerate() {
-                if idx >= 64 {
-                    break;
-                }
-                let bit = 1u64 << idx;
-                if silent_ms >= tick_ms && (self.emitted_ticks_mask & bit) == 0 {
-                    self.emitted_ticks_mask |= bit;
-                    let clip_rms = self
-                        .ring
-                        .range_rms_linear(utterance_start, write_pos);
-                    let settled = self.settled.as_ref().filter(|_| !rules.early_pause_speculation);
-                    self.pending_early_pause_ticks.push(EarlyPauseTick {
-                        pause: self.pause,
-                        speculation: rules.early_pause_speculation,
-                        quiet_ms: silent_ms,
-                        speech_ms,
-                        words_before: settled.map_or_else(String::new, |known| known.words.clone()),
-                        utterance_start: settled.map_or(utterance_start, |known| known.until),
-                        current_sample: write_pos,
-                        captured_during_tts: self.utterance_overlapped_tts || tts_active,
-                        clip_rms,
-                        after_db: db,
-                        frozen_noise_db: self.frozen_noise_db,
-                    });
-                }
+            // Whoever still looks at the pause before gets this one right after that, and only as it is then.
+            let due = self.early_pause_ticks_ms.iter().take(64).filter(|&&tick_ms| silent_ms >= tick_ms).count();
+            let ticks = u64::MAX.checked_shr(64 - due as u32).unwrap_or(0);
+            if ticks & !self.emitted_ticks_mask != 0 && !self.is_looked_at.load(Ordering::Acquire) {
+                self.emitted_ticks_mask |= ticks;
+                let clip_rms = self.ring.range_rms_linear(utterance_start, write_pos);
+                let settled = self.settled.as_ref().filter(|_| !rules.early_pause_speculation);
+                self.pending_early_pause_ticks.push(EarlyPauseTick {
+                    pause: self.pause,
+                    speculation: rules.early_pause_speculation,
+                    quiet_ms: silent_ms,
+                    speech_ms,
+                    words_before: settled.map_or_else(String::new, |known| known.words.clone()),
+                    utterance_start: settled.map_or(utterance_start, |known| known.until),
+                    current_sample: write_pos,
+                    captured_during_tts: self.utterance_overlapped_tts || overlaps,
+                    clip_rms,
+                    after_db: db,
+                    frozen_noise_db: self.frozen_noise_db,
+                });
             }
         }
 
         if quiet_is_enough || self.thought_pcm.len() as f64 >= rules.max_utterance_s * SILERO_RATE as f64 {
             let pcm = std::mem::take(&mut self.thought_pcm);
-            events.push(self.end(pcm, silent_ms, tts_active));
+            events.push(self.end(pcm, silent_ms));
         }
 
         events
     }
 
     /// The open utterance is over, and `pcm_16k` is what was said.
-    fn end(&mut self, pcm_16k: Vec<i16>, vad_end_ms: u64, tts_active: bool) -> VadEvent {
+    fn end(&mut self, pcm_16k: Vec<i16>, vad_end_ms: u64) -> VadEvent {
         let clip_rms = rms_linear_i16(&pcm_16k);
-        let captured_during_tts = self.utterance_overlapped_tts || tts_active;
+        let captured_during_tts = self.utterance_overlapped_tts || self.says_a_line();
         self.last_end_was_barge_in = self.barge_in_accepted_for_utterance;
         if !captured_during_tts || self.last_end_was_barge_in {
             self.own_voice.person_said(clip_rms);
         }
         self.barge_in_accepted_for_utterance = false;
         self.barge_in_fired = false; // what xdive says next, even right away, can be stopped again
-        let words = self.answer().filter(|answer| answer.is_all).map(|answer| answer.words);
-        let told = self.told == Some(self.pause);
+        // Where nothing was heard at first, the whole of it is listened to once more.
+        let words = self.answer().filter(|answer| answer.is_all && !answer.words.is_empty()).map(|answer| answer.words);
+        let (told, quiet) = (self.told == Some(self.pause), self.silent_samples);
         self.close();
         VadEvent::End {
             t_s: (self.total_samples_16k as f64) / (SILERO_RATE as f64),
             duration_ms: ((pcm_16k.len() as u64) * 1000) / (SILERO_RATE as u64),
             pcm_16k,
             vad_end_ms,
+            quiet,
             captured_during_tts,
             clip_rms,
             words,
@@ -1038,13 +1141,12 @@ impl AudioCapturePipeline {
         if pcm.is_empty() {
             return None;
         }
-        let tts_active = self.tts_playing.load(Ordering::Acquire)
-            || self
-                .tts_echo
-                .as_ref()
-                .map(|e| e.is_playing_or_grace())
-                .unwrap_or(false);
-        Some(self.end(pcm, 0, tts_active))
+        Some(self.end(pcm, 0))
+    }
+
+    /// Whether a line is read out. A live voice doesn't count here.
+    fn says_a_line(&self) -> bool {
+        self.tts_playing.load(Ordering::Acquire) || self.tts_echo.as_ref().is_some_and(|echo| echo.says_a_line_or_grace())
     }
 }
 
@@ -1182,8 +1284,30 @@ mod tests {
         assert_eq!(stops(&voice(300.0, 8)), None, "its own voice stopped it");
         let pieces = stops(&voice(4_000.0, 1)).expect("a person didn't stop it") + 1;
         assert!(pieces * 40 <= 240, "it took {} ms", pieces * 40);
-        cap.accept_barge_in();
+        cap.accept_barge_in(cap.barge_in_start_sample.unwrap());
         assert_eq!(cap.buffered_samples(), pieces * 640 + PRE_ROLL_300MS_SAMPLES, "the soft beginning of their word is lost");
+    }
+
+    /// Whose voice it is comes a moment later, and "Stop" may be followed by a breath.
+    #[test]
+    fn the_first_word_is_there_when_the_answer_comes_after_a_breath() {
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")]));
+        echo.set_vqe_backend("voice-processing-io");
+        echo.mark_tts_started("A long answer.", 60_000);
+        let mut cap = AudioCapturePipeline::new(16_000, 800, None, Arc::new(AtomicBool::new(true)), Arc::default());
+        cap.set_tts_echo(echo);
+        let stop: Vec<i16> = (0..4_800).map(|i| ((i as f64 * 0.0864).sin() * 4_000.0) as i16).collect();
+        let began = |cap: &mut AudioCapturePipeline| {
+            stop.chunks(640).flat_map(|piece| cap.feed_16k_samples(piece)).find_map(|e| match e { VadEvent::BargeIn { from, .. } => Some(from), _ => None })
+        };
+        cap.feed_16k_samples(&vec![0; 8_000]);
+        let from = began(&mut cap).expect("nobody was asked about");
+        cap.feed_16k_samples(&vec![0; 3_200]);
+        began(&mut cap); // the next burst is asked about while the first answer is on its way
+        cap.accept_barge_in(from);
+        let said = cap.said_from(0);
+        assert_eq!(said.len() as u64, cap.ring_buffer().write_cursor() - from);
+        assert!(said.iter().filter(|s| **s != 0).count() >= 6_000, "the first word is lost");
     }
 
     /// The next answer, or the line of another AI, can begin before xdive was silent even once.
@@ -1200,7 +1324,7 @@ mod tests {
             for piece in person.chunks(640) {
                 if cap.feed_16k_samples(piece).iter().any(|e| matches!(e, VadEvent::BargeIn { .. })) {
                     stops += 1;
-                    cap.accept_barge_in();
+                    cap.accept_barge_in(cap.barge_in_start_sample.unwrap());
                 }
             }
             assert_eq!(stops, 1, "{time} time");
@@ -1267,7 +1391,7 @@ mod tests {
                         first_barge_ms = Some(elapsed_ms);
                     }
                     // Simulate owner verification passing:
-                    cap.accept_barge_in();
+                    cap.accept_barge_in(cap.barge_in_start_sample.unwrap());
                     tts_playing.store(false, Ordering::Release);
                     echo.mark_tts_stopped();
                 }
@@ -1420,7 +1544,7 @@ mod tests {
     }
 
     fn answer(cap: &AudioCapturePipeline, pause: u64, verdict: PauseVerdict) {
-        *cap.pause_answer().lock().unwrap() = Some(PauseAnswer { pause, verdict, sentence_prob: 0.5, words: "Is it done?".into(), is_all: true, until: cap.total_samples_16k as u64 });
+        PauseAnswer { pause, verdict, sentence_prob: None, words: "Is it done?".into(), is_all: true, until: cap.total_samples_16k as u64 }.counts(&cap.pause_answer());
     }
 
     /// After how much quiet the open thought is over.
@@ -1538,6 +1662,80 @@ mod tests {
     }
 
     #[test]
+    fn whoever_thinks_ahead_gets_the_words_of_each_pause_early_enough() {
+        // After how many milliseconds of this sound they have them.
+        fn so_far(cap: &mut AudioCapturePipeline, sound: &[i16], verdict: PauseVerdict) -> Vec<usize> {
+            let mut after = Vec::new();
+            for (n, piece) in sound.chunks(320).enumerate() {
+                let (events, ticks) = cap.feed_16k_samples_with_ticks(piece);
+                after.extend(events.iter().filter(|event| matches!(event, VadEvent::SoFar { words } if words == "Is it done?")).map(|_| (n + 1) * 20));
+                if let Some(tick) = ticks.first() { answer(cap, tick.pause, verdict); }
+            }
+            after
+        }
+        let mut cap = listening("turn_talk");
+        for (verdict, lasts, after) in [(PauseVerdict::Over, 1_900, 300), (PauseVerdict::GoesOn, 3_900, 2_300), (PauseVerdict::Asked, 700, 300), (PauseVerdict::Unsure, 2_300, 700)] {
+            assert!(so_far(&mut cap, &speech(1_000), verdict).is_empty());
+            assert_eq!(so_far(&mut cap, &quiet(lasts), verdict), [after], "{verdict:?}");
+        }
+        let mut writes = listening("turn_dictate");
+        assert!([speech(1_000), quiet(700)].iter().all(|sound| so_far(&mut writes, sound, PauseVerdict::Over).is_empty()));
+    }
+
+    #[test]
+    fn a_pause_gets_its_look_as_soon_as_the_look_at_the_one_before_is_over() {
+        fn looks(cap: &mut AudioCapturePipeline, sound: &[i16]) -> Vec<u64> {
+            sound.chunks(320).flat_map(|piece| cap.feed_16k_samples_with_ticks(piece).1).map(|tick| tick.quiet_ms).collect()
+        }
+        let mut cap = listening("turn_talk");
+        looks(&mut cap, &speech(1_000));
+        cap.is_looked_at().store(true, Ordering::Release);
+        assert!(looks(&mut cap, &quiet(600)).is_empty());
+        cap.is_looked_at().store(false, Ordering::Release);
+        assert_eq!(looks(&mut cap, &quiet(200)), [620, 700]);
+    }
+
+    #[test]
+    fn nobody_asks_for_the_words_twice_while_they_are_still_written_down() {
+        for (lasts, ends) in [(2_900, 2_920), (6_000, 4_000)] {
+            let mut cap = listening("turn_talk");
+            hear(&mut cap, &speech(1_000), None);
+            assert!(hear(&mut cap, &quiet(300), None).is_empty());
+            cap.is_looked_at().store(true, Ordering::Release);
+            let early = hear(&mut cap, &quiet(lasts - 300), None);
+            answer(&cap, cap.pause, PauseVerdict::Unsure);
+            assert_eq!(300 + early.first().map_or_else(|| lasts - 300 + over_after(&mut cap, None), |(ended, _)| *ended), ends);
+        }
+        // One look that hears nothing isn't all of it.
+        let mut cap = listening("turn_talk");
+        hear(&mut cap, &speech(1_000), None);
+        hear(&mut cap, &quiet(400), None);
+        PauseAnswer { pause: cap.pause, verdict: PauseVerdict::Asked, sentence_prob: None, words: String::new(), is_all: true, until: 0 }.counts(&cap.pause_answer());
+        let ended: Vec<VadEvent> = quiet(400).chunks(320).flat_map(|piece| cap.feed_16k_samples_with_ticks(piece).0).collect();
+        assert!(matches!(&ended[..], [VadEvent::End { words: None, .. }]), "{ended:?}");
+    }
+
+    #[test]
+    fn a_wish_ends_the_pause_it_was_said_in_and_no_other() {
+        let mut cap = listening("turn_talk");
+        hear(&mut cap, &speech(1_000), None);
+        assert!(hear(&mut cap, &quiet(1_000), Some(PauseVerdict::Over)).is_empty(), "a story may go on");
+        let wish = cap.is_a_wish();
+        wish();
+        // The sentence model has only made up its mind now.
+        answer(&cap, cap.pause, PauseVerdict::GoesOn);
+        assert_eq!(over_after(&mut cap, None), 20);
+        // They go on after it: what was a wish then says nothing about the next pause.
+        hear(&mut cap, &speech(1_000), None);
+        hear(&mut cap, &quiet(400), Some(PauseVerdict::Over));
+        let wish = cap.is_a_wish();
+        hear(&mut cap, &speech(1_000), None);
+        hear(&mut cap, &quiet(400), Some(PauseVerdict::Over));
+        wish();
+        assert_eq!(over_after(&mut cap, None), 1_600);
+    }
+
+    #[test]
     fn what_was_said_before_the_connection_was_there_is_heard_whole() {
         let state = DaemonState::new(crate::state::DaemonConfig { enable_native_engines: false, ..Default::default() });
         let mut cap = listening("turn_talk");
@@ -1545,6 +1743,20 @@ mod tests {
         let waited: Vec<u8> = [quiet(300), speech(3_000), quiet(400)].concat().iter().flat_map(|s| s.to_le_bytes()).collect();
         assert!(cap.feed_pcm16_bytes(&state, &waited).iter().any(|event| matches!(event, VadEvent::Start { .. })));
         assert!(matches!(cap.flush(), Some(VadEvent::End { ref pcm_16k, .. }) if pcm_16k.len() >= 3_000 * 16));
+    }
+
+    #[test]
+    fn a_short_word_nobody_made_out_is_listened_to_again_with_the_rest() {
+        let mut cap = listening("turn_talk");
+        let last_look = |cap: &mut AudioCapturePipeline, sound: &[i16]| {
+            sound.chunks(320).filter_map(|piece| cap.feed_16k_samples_with_ticks(piece).1.first().map(|look| (look.pause, look.utterance_start, look.current_sample, look.words_before.clone()))).last()
+        };
+        last_look(&mut cap, &speech(300));
+        let (pause, start, until, _) = last_look(&mut cap, &quiet(400)).unwrap();
+        PauseAnswer { pause, verdict: PauseVerdict::Asked, sentence_prob: Some(0.9), words: String::new(), is_all: true, until }.counts(&cap.pause_answer());
+        last_look(&mut cap, &speech(1_000));
+        let (_, from, _, before) = last_look(&mut cap, &quiet(400)).unwrap();
+        assert_eq!((from, before.as_str()), (start, ""));
     }
 
     #[test]
@@ -1656,7 +1868,7 @@ mod tests {
         let stopped = speech(2_000).chunks(320).any(|piece| {
             let stops = cap.feed_16k_samples(piece).iter().any(|e| matches!(e, VadEvent::BargeIn { .. }));
             if stops {
-                cap.accept_barge_in();
+                cap.accept_barge_in(cap.barge_in_start_sample.unwrap());
             }
             stops
         });

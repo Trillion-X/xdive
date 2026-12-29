@@ -13,7 +13,6 @@ pub mod ffi_ops;
 pub mod output_device;
 pub mod silent_words;
 pub mod speak;
-pub mod speech_speed;
 pub mod stt;
 
 use std::f64::consts::PI;

@@ -374,7 +374,7 @@ struct NoticeRowView: View {
                     trailing
                 }
                 if let subtitle {
-                    Text(subtitle)
+                    Text(InlineMarkdown.attributed(from: subtitle))
                         .font(style.detail.font)
                         .foregroundStyle(colour(style.colours.inkSecondary))
                         .lineLimit(2)

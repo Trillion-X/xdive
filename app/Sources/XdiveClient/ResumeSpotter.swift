@@ -6,14 +6,20 @@ import Speech
 /// recognizer only (requiresOnDeviceRecognition): no audio leaves the app, and no frame goes to the brain.
 /// The phrases are the brain's data (hearing.json mic.resume_phrases, sent in mic.state); none is written here.
 public final class ResumeSpotter {
-    /// True when `text` contains one of `phrases` as whole words, in order: "Resume, xdive." matches "resume xdive".
-    public static func matches(_ text: String, phrases: [String]) -> Bool {
+    /// Returns the first phrase in `phrases` that appears in `text` as whole words, in order:
+    /// `"Resume, xdive."` matches `"resume xdive"`.
+    public static func matchedPhrase(in text: String, phrases: [String]) -> String? {
         let heard = words(text)
-        return phrases.contains { phrase in
+        return phrases.first { phrase in
             let want = words(phrase)
             guard !want.isEmpty, want.count <= heard.count else { return false }
             return (0...(heard.count - want.count)).contains { heard[$0..<$0 + want.count].elementsEqual(want) }
         }
+    }
+
+    /// True when `text` contains one of `phrases` as whole words, in order: "Resume, xdive." matches "resume xdive".
+    public static func matches(_ text: String, phrases: [String]) -> Bool {
+        matchedPhrase(in: text, phrases: phrases) != nil
     }
 
     static func words(_ text: String) -> [String] {
@@ -22,7 +28,11 @@ public final class ResumeSpotter {
 
     /// Fired once, on the main queue, when a resume phrase is heard.
     public var onMatch: (() -> Void)?
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    /// Fired once, on the main queue, with the exact configured resume phrase that matched
+    /// so multi-operation triggers bound to that phrase can dispatch all sibling actions.
+    public var onMatchPhrase: ((String) -> Void)?
+    private var locale: Locale
+    private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var phrases: [String] = []
@@ -30,25 +40,48 @@ public final class ResumeSpotter {
     /// Whether macOS lets this app hear words. Only looked at here, never asked for.
     var isAllowed: () -> Bool = { SFSpeechRecognizer.authorizationStatus() == .authorized }
 
-    public init() {}
+    public init(locale: Locale = .current) {
+        self.locale = locale
+    }
 
     public var listening: Bool { request != nil }
 
-    /// Starts listening for `phrases` on this device, where macOS allows it already. Whoever has just switched the microphone off isn't
-    /// asked whether xdive may listen: the menu and the button switch it on again as well.
-    public func start(phrases: [String]) {
-        guard request == nil, !phrases.isEmpty, isAllowed() else { return }
-        self.phrases = phrases
-        guard let recognizer, recognizer.supportsOnDeviceRecognition else { return }
+    /// Starts listening for user-configured `unmute_mic` `phrases` on this device, where macOS allows it already.
+    /// Stops any active recognizer and stays completely dormant when `phrases` is empty (`[]`).
+    public func start(phrases: [String], locale: Locale? = nil) {
+        let cleaned = phrases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if cleaned.isEmpty {
+            stop()
+            self.phrases = []
+            return
+        }
+        let localeChanged = locale != nil && locale != self.locale
+        if request != nil {
+            if self.phrases == cleaned && !localeChanged {
+                return
+            }
+            stop()
+        }
+        if let locale {
+            self.locale = locale
+            self.recognizer = nil
+        }
+        self.phrases = cleaned
+        guard isAllowed() else { return }
+        let activeRecognizer = self.recognizer ?? SFSpeechRecognizer(locale: self.locale) ?? SFSpeechRecognizer()
+        self.recognizer = activeRecognizer
+        guard let activeRecognizer, activeRecognizer.supportsOnDeviceRecognition else { return }
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
         request = req
-        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+        task = activeRecognizer.recognitionTask(with: req) { [weak self] result, error in
             guard let self else { return }
-            if let text = result?.bestTranscription.formattedString, Self.matches(text, phrases: self.phrases) {
+            if let text = result?.bestTranscription.formattedString,
+               let matched = Self.matchedPhrase(in: text, phrases: self.phrases) {
                 DispatchQueue.main.async {
                     self.stop()
+                    self.onMatchPhrase?(matched)
                     self.onMatch?()
                 }
                 return

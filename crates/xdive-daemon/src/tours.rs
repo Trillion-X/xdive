@@ -39,7 +39,7 @@ pub(crate) struct Running {
 }
 
 /// What a tour may point at, press and wait for. The app reads the same file.
-fn words(of: &str) -> &'static [Value] {
+pub(crate) fn words(of: &str) -> &'static [Value] {
     static WORDS: OnceLock<Value> = OnceLock::new();
     let file = include_str!("../../../app/Sources/XdiveClient/Resources/Tokens/tour-words.json");
     WORDS.get_or_init(|| serde_json::from_str(file).expect("valid tour-words.json"))[of].as_array().map_or(&[], Vec::as_slice)

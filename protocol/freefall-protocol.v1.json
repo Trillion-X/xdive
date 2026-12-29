@@ -2326,6 +2326,15 @@
           "maxItems": 2,
           "description": "Where a press without a place would land, in frame pixels; absent when that is not on this display."
         },
+        "persons_pointer": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Where the person's own pointer is, in frame pixels; absent when that is not on this display."
+        },
         "keyboard": {
           "type": "object",
           "additionalProperties": false,

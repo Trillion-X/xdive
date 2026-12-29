@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use turn_router::{
-    decide_dispatch_rust, match_trigger_bindings, placed_items, policy, ring, route_turn,
-    ActorEntry, DispatchRequest, OperationSpec, RouteRequest, RoutingConfig, TriggerBinding,
+    decide_dispatch_rust, placed_items, policy, ring, route_turn,
+    ActorEntry, DispatchRequest, RouteRequest, RoutingConfig,
 };
 
 fn run_route(args: &[String]) -> Result<String, String> {
@@ -109,61 +109,6 @@ fn run_bench() {
         hits += route_turn(&req).targets.len();
     }
     let avg_ms = (t0.elapsed().as_secs_f64() * 1000.0) / 200.0;
-
-    let mut trig_bindings: Vec<TriggerBinding> = (0..1000)
-        .map(|i| TriggerBinding {
-            id: format!("bench:trig-{i:04}"),
-            modality: if i % 4 == 0 {
-                "voice_phrase".to_string()
-            } else if i % 4 == 1 {
-                "gesture".to_string()
-            } else if i % 4 == 2 {
-                "hotkey".to_string()
-            } else {
-                "silent_speech".to_string()
-            },
-            match_kind: if i % 3 == 0 {
-                "exact".to_string()
-            } else if i % 3 == 1 {
-                "prefix".to_string()
-            } else {
-                "contains".to_string()
-            },
-            pattern: format!("bench trigger phrase {i:04}"),
-            operations: vec![OperationSpec {
-                op: format!("op_{i}"),
-                params: serde_json::json!({}),
-                target: None,
-            }],
-            scope: "surface".to_string(),
-            enabled: true,
-            ..TriggerBinding::default()
-        })
-        .collect();
-    trig_bindings.push(TriggerBinding {
-        id: "bench:hit".to_string(),
-        modality: "voice_phrase".to_string(),
-        match_kind: "exact".to_string(),
-        pattern: "undock".to_string(),
-        operations: vec![OperationSpec {
-            op: "surface_undock".to_string(),
-            params: serde_json::json!({}),
-            target: None,
-        }],
-        scope: "surface".to_string(),
-        enabled: true,
-        ..TriggerBinding::default()
-    });
-    let mut trig_req = req;
-    trig_req.text = "undock".to_string();
-    trig_req.trigger_bindings = trig_bindings;
-    let _ = match_trigger_bindings(&trig_req);
-    let t1 = Instant::now();
-    let mut trig_hits = 0usize;
-    for _ in 0..200 {
-        trig_hits += match_trigger_bindings(&trig_req).len();
-    }
-    let trig_avg_ms = (t1.elapsed().as_secs_f64() * 1000.0) / 200.0;
 
     // Policy gate Decide-Once benchmark (1000 compiled rules, 2000 evals)
     let mut pol_rules: Vec<policy::PolicyRule> = (0..1000)
@@ -272,11 +217,9 @@ fn run_bench() {
     let ring_avg_us = (t_ring.elapsed().as_secs_f64() * 1_000_000.0) / 2000.0;
 
     println!(
-        "{{\"ok\":true,\"runs\":200,\"targets_per_run\":{},\"avg_ms\":{:.4},\"trigger_bindings\":1001,\"trigger_hits_per_run\":{},\"trigger_avg_ms\":{:.4},\"policy_rules\":{},\"policy_hits\":{},\"policy_avg_us\":{:.3},\"placed_items_avg_us\":{:.3},\"ring_avg_us\":{:.3}}}",
+        "{{\"ok\":true,\"runs\":200,\"targets_per_run\":{},\"avg_ms\":{:.4},\"policy_rules\":{},\"policy_hits\":{},\"policy_avg_us\":{:.3},\"placed_items_avg_us\":{:.3},\"ring_avg_us\":{:.3}}}",
         hits / 200,
         avg_ms,
-        trig_hits / 200,
-        trig_avg_ms,
         compiled_pol.compiled_rules,
         pol_hits,
         policy_avg_us,

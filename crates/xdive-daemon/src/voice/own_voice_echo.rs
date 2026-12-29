@@ -279,6 +279,10 @@ struct TtsEchoInner {
     recent_spoken: VecDeque<SpokenUtterance>,
     /// Lines asked for and not yet reported done. How long a line lasts is a guess, and it can start late.
     lines_playing: usize,
+    /// Until when the app plays what it has of a live voice.
+    live_until_ms: i64,
+    /// How often one of us began to talk after it was quiet, or after somebody had stopped us.
+    began: u64,
     /// How loud a clip was that turned out to be xdive's own words, until the microphone was told.
     own_words_rms: Option<f64>,
 }
@@ -291,6 +295,8 @@ pub struct TtsEchoTracker {
     inner: Mutex<TtsEchoInner>,
     /// When a person was last heard in the middle of a thought.
     a_person_talked: Mutex<Option<Instant>>,
+    /// The same, and it stays when they have stopped.
+    last_talked: Mutex<Option<Instant>>,
     /// When sound last came from the microphone.
     microphone_heard: Mutex<Option<Instant>>,
     /// Whoever has it speaks.
@@ -302,6 +308,7 @@ impl TtsEchoTracker {
     pub fn a_person_talks(&self, talks: bool) {
         *self.microphone_heard.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         *self.a_person_talked.lock().unwrap_or_else(|e| e.into_inner()) = talks.then(Instant::now);
+        if talks { *self.last_talked.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now()); }
     }
 
     /// One voice at a time: whoever has something to say waits for the line before it. Two at once, and when the first was over, talking
@@ -318,6 +325,20 @@ impl TtsEchoTracker {
         while self.somebody_talks() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Whoever had to wait while a person talked waits for their words as well. They come a moment after the thought is over and may make old
+    /// what is still to be said. It ends when `they_are_there`, and at the latest two seconds after the person stopped: a cough brings no words.
+    pub fn waits_for_their_words(&self, since: Instant, they_are_there: impl Fn() -> bool) {
+        let talked = || *self.last_talked.lock().unwrap_or_else(|e| e.into_inner());
+        while !they_are_there() && talked().is_some_and(|at| at > since && at.elapsed() < Duration::from_secs(2)) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// What was heard last brought no words, so nobody waits for them any longer.
+    pub fn no_words_came(&self) {
+        *self.last_talked.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// While a microphone is open through its echo filter, macOS turns down whatever other programs play, and our voices come from one.
@@ -348,6 +369,7 @@ impl TtsEchoTracker {
         Self {
             policy,
             a_person_talked: Mutex::default(),
+            last_talked: Mutex::default(),
             microphone_heard: Mutex::default(),
             mouth: Mutex::default(),
             inner: Mutex::new(TtsEchoInner {
@@ -357,6 +379,8 @@ impl TtsEchoTracker {
                 active_vqe_backend: initial_backend,
                 recent_spoken: VecDeque::with_capacity(RECENT_SPOKEN_MAX_ENTRIES),
                 lines_playing: 0,
+                live_until_ms: 0,
+                began: 0,
                 own_words_rms: None,
             }),
         }
@@ -435,6 +459,7 @@ impl TtsEchoTracker {
             let ended_ms = base + dur_ms;
             if g.tts_active_until_ms <= now_ms {
                 g.tts_started_ms = now_ms;
+                g.began += 1;
             }
             g.tts_active_until_ms = ended_ms;
             g.tts_last_ended_ms = ended_ms;
@@ -473,8 +498,35 @@ impl TtsEchoTracker {
         }
     }
 
-    /// True while TTS is actively playing or within `playback_overlap_grace_ms` from `echo-suppression.json`.
+    /// Sound of a live voice is on its way to the app, which plays it after what it already has.
+    pub fn a_live_voice_sounds(&self, ms: u64) {
+        if let Ok(mut g) = self.inner.lock() {
+            let now_ms = now_epoch_ms();
+            g.began += u64::from(g.live_until_ms <= now_ms);
+            g.live_until_ms = g.live_until_ms.max(now_ms) + ms as i64;
+        }
+    }
+
+    /// Tells one answer from the next, also when there's no quiet between them.
+    pub fn began(&self) -> u64 {
+        self.inner.lock().map_or(0, |g| g.began)
+    }
+
+    /// The app has thrown away what it still had of the live voices.
+    pub fn the_live_voices_stopped(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.live_until_ms = g.live_until_ms.min(now_epoch_ms());
+        }
+    }
+
+    /// Whether anything of ours can be heard: a line that is read out, or a live voice.
     pub fn is_playing_or_grace(&self) -> bool {
+        let grace = self.policy.thresholds.playback_overlap_grace_ms as i64;
+        self.says_a_line_or_grace() || self.inner.lock().is_ok_and(|g| now_epoch_ms() <= g.live_until_ms + grace)
+    }
+
+    /// True while a line is read out or within `playback_overlap_grace_ms` from `echo-suppression.json`.
+    pub fn says_a_line_or_grace(&self) -> bool {
         // "3,776" is four letters and takes two seconds, so a line can last longer than its letters say.
         self.inner.lock().is_ok_and(|g| g.lines_playing > 0) || self.is_playing_or_grace_at(now_epoch_ms())
     }

@@ -22,7 +22,7 @@ use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DAEMON_NAME: &str = "xdive-daemon";
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1931,6 +1931,8 @@ pub struct DeskEvent {
     pub decision_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<String>,
     #[serde(default)]
     pub source_refs: Vec<Value>,
     #[serde(default)]
@@ -1965,6 +1967,18 @@ pub struct SpawnedPeer {
     pub workdir: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Ears + Mouth voice transport id (e.g. "cascaded_local_splash_kokoro", "amphion_live", "openai_realtime_gpt_live").
+    #[serde(default)]
+    pub voice_transport_id: Option<String>,
+    /// Brain + Memory + Tools harness id from `agent-harnesses.json` (e.g. "t3-code", "claude-code", "codex", "antigravity", "local-session-harness").
+    #[serde(default)]
+    pub backing_harness_id: Option<String>,
+    /// Canonical thread/session ID owned by `backing_harness_id`.
+    #[serde(default)]
+    pub backing_session_id: Option<String>,
+    /// Optional model override inside `backing_harness_id`.
+    #[serde(default)]
+    pub backing_model: Option<String>,
     #[serde(default)]
     pub context_profile: Option<crate::context_pointer::ContextProfile>,
     pub status: String,
@@ -1973,11 +1987,27 @@ pub struct SpawnedPeer {
 
 impl SpawnedPeer {
     /// The program can tell us its chat even if it never connected to use a tool.
-    fn keep_chat(&mut self, stdout: &str, catalog: &[Value], identities: &crate::identities::IdentityStore) -> Result<(), String> {
+    /// Persists the effective backing harness selected during dispatch alongside both
+    /// `session_id` and `backing_session_id` so subsequent turns resume the exact same thread.
+    fn keep_chat(
+        &mut self,
+        stdout: &str,
+        effective_harness: Option<&str>,
+        catalog: &[Value],
+        identities: &crate::identities::IdentityStore,
+    ) -> Result<(), String> {
         let Some(session) = crate::wake::parse_spawn_output(stdout).filter(|s| crate::wake::is_safe_id(s)) else { return Ok(()) };
-        let app = self.adapter_id.as_deref().unwrap_or(&self.provider);
-        let key = crate::chats::name_of_chat(app, &session, catalog);
-        self.session_id = Some(session);
+        let app = effective_harness
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.backing_harness_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| self.adapter_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or(&self.provider)
+            .to_string();
+        let key = crate::chats::name_of_chat(&app, &session, catalog);
+        self.backing_harness_id = Some(app);
+        self.session_id = Some(session.clone());
+        self.backing_session_id = Some(session);
         identities.save_spawned_peer(&self.id, &json!(self))?;
         identities.register_alias(&self.id, &key, "same_chat").map(drop)
     }
@@ -1999,6 +2029,10 @@ impl SpawnedPeer {
             "workdir": self.workdir,
             "cwd": self.workdir,
             "session_id": self.session_id,
+            "voice_transport_id": self.voice_transport_id,
+            "backing_harness_id": self.backing_harness_id,
+            "backing_session_id": self.backing_session_id,
+            "backing_model": self.backing_model,
             "context_profile": self.context_profile,
             "status": self.status,
         })
@@ -2006,8 +2040,9 @@ impl SpawnedPeer {
 
     pub fn to_actor_row(&self, has_stream_slot: bool) -> Value {
         let harness_id = self
-            .adapter_id
+            .backing_harness_id
             .as_deref()
+            .or(self.adapter_id.as_deref())
             .unwrap_or(self.provider.as_str());
         json!({
             "id": self.id,
@@ -2018,7 +2053,11 @@ impl SpawnedPeer {
             "harness_id": harness_id,
             "harness_kind": self.harness_kind,
             "adapter_id": self.adapter_id,
-            "model": self.model,
+            "voice_transport_id": self.voice_transport_id,
+            "backing_harness_id": self.backing_harness_id,
+            "backing_session_id": self.backing_session_id,
+            "backing_model": self.backing_model,
+            "model": self.backing_model.as_deref().or(self.model.as_deref()),
             "endpoint_url": self.endpoint_url,
             "protocol_dialect": self.protocol_dialect,
             "room_id": self.room_id,
@@ -2175,11 +2214,13 @@ pub struct DaemonState {
     engines: NativeEngines,
     inner: Arc<RwLock<InnerState>>,
     pub(crate) room: Mutex<crate::voice::room::Room>,
+    live_halves: Arc<crate::live_half::LiveHalves>,
     pub(crate) names: crate::voice::names::Names,
     /// Whose voice was woken last, and when.
     pub(crate) voice_woken: std::sync::Mutex<Option<(String, std::time::Instant)>>,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
+    ensuring_local_voice_partner: Mutex<()>,
     memory_store: Arc<crate::memory_store::MemoryStore>,
     moments: crate::moments::Moments,
     identities: Arc<crate::identities::IdentityStore>,
@@ -2207,6 +2248,61 @@ pub struct DaemonState {
     pub(crate) discovering: Mutex<()>,
     voice_line_actor: Mutex<Option<String>>,
     is_told_that_nobody_checks: AtomicBool,
+    /// Monotonic call turn epoch for barge-in mid-tool-call fencing (incremented on every real user turn / acoustic barge-in).
+    call_turn_epoch: AtomicU64,
+    /// Server-held authorization grant tied to the active real user turn (never exposed via roster).
+    active_user_turn: Mutex<Option<ActiveUserTurnGrant>>,
+    cut_off: Arc<crate::cut_off::CutOff>,
+    /// Per-actor FIFO queue of in-flight originating turn epochs + last seen epoch, so delayed Turn 1
+    /// replies cannot inherit Turn 2's epoch even when `turn_epoch` is omitted.
+    actor_turn_epochs: Mutex<HashMap<String, VecDeque<u64>>>,
+    actor_last_turn_epochs: Mutex<HashMap<String, u64>>,
+    /// Per-listener most recently delivered `"heard"` turn epoch so re-entering `listen` retires
+    /// the previous turn's epoch & grant without prematurely popping an undelivered newer turn.
+    active_heard_turn: Mutex<HashMap<String, u64>>,
+    /// Per-scoped-chat queued mailbox originating epoch guarded by the SAME mutex as mailbox
+    /// enqueue/finish transitions so coalescing and dequeue have zero TOCTOU race.
+    mailbox_queued_epochs: Arc<Mutex<HashMap<String, u64>>>,
+    /// Active `/v1/session` live capture control handles so `call_mic("mute")`, `call_end`, and
+    /// `call_voice_control` update live capture & interruption state directly.
+    live_sessions: Mutex<HashMap<String, LiveSessionHandle>>,
+    /// Authoritative paused state for the active call microphone (AI may mute; only the person may unmute).
+    active_mic_paused: AtomicBool,
+    live_input_epoch: AtomicU64,
+}
+
+/// Server-held authorization tying privileged call mutations (`call_end`, foreign `call_leave`)
+/// to an active, unrevoked real user turn and the actors actually woken by that turn.
+#[derive(Debug, Clone)]
+pub struct ActiveUserTurnGrant {
+    pub epoch: u64,
+    pub session_id: Option<String>,
+    /// Per-actor alias sets so completing one actor on a multi-actor turn releases ONLY that actor
+    /// without stripping authority from sibling actors still in flight.
+    pub actor_grants: HashMap<String, HashSet<String>>,
+    pub allow_foreign_leave: bool,
+    pub allow_call_end: bool,
+    pub granted_at: Instant,
+}
+
+/// The canonical queues touched when a dispatch grant was opened.
+pub(crate) struct OpenedUserTurn {
+    pub epoch: u64,
+    actor_keys: Vec<String>,
+}
+
+/// Control handle registered by a live `/v1/session` WebSocket so daemon call-control ops
+/// (`call_mic("mute")`, `call_end`, `call_voice_control`) immediately rotate per-turn cancel tokens,
+/// flip capture pause, drain queued speech, and push mode/state updates.
+pub struct LiveSessionHandle {
+    pub session_id: String,
+    pub mic_paused: Arc<AtomicBool>,
+    pub barge_in_cancel: Arc<AtomicBool>,
+    pub tts_playing: Arc<AtomicBool>,
+    pub on_mic_pause: Arc<dyn Fn(&str, &[String]) + Send + Sync>,
+    pub on_call_end: Arc<dyn Fn(&str, &[String]) + Send + Sync>,
+    pub on_capture_mode: Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>,
+    pub on_interruption_mode: Arc<dyn Fn(crate::voice::turn_pipeline::AiInterruptionModePolicy) + Send + Sync>,
 }
 
 impl Drop for DaemonState {
@@ -2311,6 +2407,12 @@ impl DaemonState {
             }
         }
         let counted_on = |how: &str| identities.load_counted_on(how).into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect();
+        let config_path = resolved_data_dir.join("voice-config.json");
+        let voice_runtime = Arc::new(crate::voice::VoiceRuntime::new_with_config_path(roots, Arc::clone(&tts_echo), config_path));
+        let live_halves = Arc::<crate::live_half::LiveHalves>::default();
+        let cut_off = Arc::<crate::cut_off::CutOff>::default();
+        let (halves, cut) = (Arc::clone(&live_halves), Arc::clone(&cut_off));
+        let _ = voice_runtime.wants_quiet.set(Box::new(move || { cut.was_meant(); halves.stop() }));
         let state = Self {
             instance_id,
             started_at: Instant::now(),
@@ -2360,17 +2462,15 @@ impl DaemonState {
             names: Default::default(),
             voice_woken: Default::default(),
             tts_echo: Arc::clone(&tts_echo),
-            voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
-                roots,
-                tts_echo,
-                resolved_data_dir.join("voice-config.json"),
-            )),
+            voice_runtime,
+            ensuring_local_voice_partner: Mutex::new(()),
             memory_store,
             moments: crate::moments::Moments::open(&resolved_data_dir),
             identities,
             chats: crate::chats::Chats::new(),
             title_resolver,
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
+            live_halves,
             surfaces_party,
             sound_gestures,
             device_sync,
@@ -2389,6 +2489,16 @@ impl DaemonState {
             discovering: Mutex::default(),
             voice_line_actor: Mutex::new(None),
             is_told_that_nobody_checks: AtomicBool::new(false),
+            call_turn_epoch: AtomicU64::new(0),
+            active_user_turn: Mutex::new(None),
+            cut_off,
+            actor_turn_epochs: Mutex::new(HashMap::new()),
+            actor_last_turn_epochs: Mutex::new(HashMap::new()),
+            active_heard_turn: Mutex::new(HashMap::new()),
+            mailbox_queued_epochs: Arc::new(Mutex::new(HashMap::new())),
+            live_sessions: Mutex::new(HashMap::new()),
+            active_mic_paused: AtomicBool::new(false),
+            live_input_epoch: AtomicU64::new(0),
         };
         let initial_rules = state.list_auto_approve_rules();
         if !initial_rules.is_empty() {
@@ -2405,6 +2515,11 @@ impl DaemonState {
         &self.voice_runtime
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_voice_runtime_for_test(&mut self, rt: Arc<crate::voice::VoiceRuntime>) {
+        self.voice_runtime = rt;
+    }
+
     pub fn memory_store(&self) -> &Arc<crate::memory_store::MemoryStore> {
         &self.memory_store
     }
@@ -2417,8 +2532,964 @@ impl DaemonState {
         &self.tts_echo
     }
 
+    /// Current monotonic call turn epoch used for barge-in mid-tool-call fencing.
+    pub fn current_turn_epoch(&self) -> u64 {
+        self.call_turn_epoch.load(Ordering::Acquire)
+    }
+
+    /// Open a real user turn grant for the actors woken by the person's turn.
+    /// Advances `call_turn_epoch` and binds server-held authorization to those actors only.
+    pub fn open_user_turn(
+        &self,
+        woken_actors: &[String],
+        allow_foreign_leave: bool,
+        allow_call_end: bool,
+    ) -> u64 {
+        self.open_user_turn_for_session(None, woken_actors, allow_foreign_leave, allow_call_end)
+    }
+
+    /// Canonical lowercase key unifying names, peer IDs, chat keys, and aliases for turn-epoch
+    /// tracking so `"Lisa"`, `"peer:..."`, and `"t3:..."` share a single FIFO queue.
+    fn canonical_epoch_key(&self, actor_id: &str) -> String {
+        let trimmed = actor_id.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        // A direct stream is an ID even when it has no peer: prefix. Resolve
+        // display names only for targets that are not themselves stream keys.
+        if trimmed.starts_with("peer:")
+            || self.peer_streams.lock().unwrap_or_else(|e| e.into_inner()).contains_key(trimmed)
+        {
+            return self.exact_epoch_key(trimmed);
+        }
+        let resolved = self.resolve_call_actor_id(trimmed);
+        let lk = self.line_key(&resolved, &mut None);
+        let base = if !lk.is_empty() { lk } else { resolved };
+        base.trim().to_ascii_lowercase()
+    }
+
+    /// Grant owners and stream teardown always supply IDs. This lookup must
+    /// stay identical after removing the slot, including for a repeated stop.
+    fn exact_epoch_key(&self, id: &str) -> String {
+        let id = id.trim();
+        if id.is_empty() {
+            return String::new();
+        }
+        self.chats.key_of(id)
+            .or_else(|| self.identities.resolve_alias(id))
+            .unwrap_or_else(|| {
+                if id.starts_with("peer:") { id.to_owned() } else { crate::chats::only_a_name(id) }
+            })
+            .to_ascii_lowercase()
+    }
+
+    /// Full alias set for an actor identifier (raw ID, resolved ID, line key, chat key, display name)
+    /// used to match targets against dispatch receipts and check user-turn grant ownership.
+    pub fn actor_aliases(&self, actor_id: &str) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let trimmed = actor_id.trim();
+        if trimmed.is_empty() {
+            return out;
+        }
+        let mut add = |s: &str| {
+            let t = s.trim();
+            if !t.is_empty() {
+                out.insert(t.to_string());
+                out.insert(t.to_ascii_lowercase());
+            }
+        };
+        add(trimmed);
+        let resolved = self.resolve_call_actor_id(trimmed);
+        add(&resolved);
+        for probe in [trimmed, resolved.as_str()] {
+            if let Some(ck) = self.chats.key_of(probe) {
+                add(&ck);
+            }
+            let lk = self.line_key(probe, &mut None);
+            add(&lk);
+            if let Some(peer) = self.who_stays(probe) {
+                add(&peer.id);
+                add(&peer.name);
+            }
+            if let Some(who) = self.who(probe) {
+                add(&who.call_name);
+            }
+        }
+        out
+    }
+
+    /// Retire the exact keys recorded when the turn opened. A named target may
+    /// now resolve elsewhere, and another actor may even display its ID.
+    pub(crate) fn prune_inactive_turn_targets(
+        &self,
+        opened: &OpenedUserTurn,
+        receipt: &Value,
+    ) {
+        let active: HashSet<_> = receipt["dispatched"].as_array().into_iter().flatten()
+            .filter(|told| crate::said::begins_a_turn(told))
+            .filter_map(|item| {
+                item["canonical_key"].as_str().map(str::to_ascii_lowercase)
+                    .or_else(|| item["actor_id"].as_str().map(|id| self.exact_epoch_key(id)))
+            })
+            .collect();
+        let mut grant = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+        // Keep the lock order used by grant publication and peer teardown.
+        let mut queues = self.actor_turn_epochs.lock().unwrap_or_else(|e| e.into_inner());
+        for key in opened.actor_keys.iter().filter(|key| !active.contains(*key)) {
+            if let Some(queue) = queues.get_mut(key) {
+                queue.retain(|&queued| queued != opened.epoch);
+            }
+            if grant.as_ref().is_some_and(|turn| turn.epoch == opened.epoch) {
+                Self::remove_actor_grant(&mut grant, key);
+            }
+        }
+    }
+
+    pub fn has_configured_local_voice_llm(&self) -> bool {
+        crate::voice::thinks_with::chosen_now(self.voice_runtime()).why_nobody().is_none()
+    }
+
+    fn is_xdive_partner(peer: &SpawnedPeer) -> bool {
+        peer.backing_harness_id.as_deref() == Some("local-session-harness") && peer.name.eq_ignore_ascii_case("xdive")
+    }
+
+    pub(crate) fn is_own_voice_partner(&self, id: &str) -> bool {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).spawned_peers.get(id).is_some_and(Self::is_xdive_partner)
+    }
+
+    /// Keep one chat for the words xDive answers itself.
+    pub fn ensure_local_voice_partner(&self) -> Option<String> {
+        let _ensuring = self.ensuring_local_voice_partner.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.spawned_peers.values().find(|p| Self::is_xdive_partner(p)) {
+                return Some(existing.id.clone());
+            }
+        }
+        let mut req = Map::new();
+        req.insert("name".into(), json!("xdive"));
+        req.insert("harness_kind".into(), json!("stream"));
+        req.insert("adapter_id".into(), json!("cascaded_local_splash_kokoro"));
+        req.insert("voice_transport_id".into(), json!("cascaded_local_splash_kokoro"));
+        req.insert("backing_harness_id".into(), json!("local-session-harness"));
+        req.insert("capabilities".into(), json!(["realtime_stream", "duplex_audio"]));
+        let spawned = self.spawn_peer(&req).ok()?;
+        spawned["peer"]["id"].as_str().map(String::from)
+    }
+
+    /// True ONLY when `bin` resolves to the daemon's own bundled/sibling `xdive-local-session`
+    /// binary (never a custom adapter or arbitrary PATH binary with the same filename).
+    pub fn is_trusted_local_session_binary(bin: &str, search_path: Option<&str>) -> bool {
+        let Some(resolved) = Self::resolve_binary_path(bin, search_path) else {
+            return false;
+        };
+        let fname = resolved.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if fname != "xdive-local-session" && !fname.starts_with("xdive-local-session-") {
+            return false;
+        }
+        let resolved_canon = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let exe_canon = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
+        let Some(exe_dir) = exe_canon.parent() else {
+            return false;
+        };
+        let is_cargo_test_runner = exe_dir.file_name().and_then(|n| n.to_str()) == Some("deps");
+        let dir_matches = |dir: &Path| {
+            if dir == exe_dir {
+                return true;
+            }
+            if !is_cargo_test_runner {
+                return false;
+            }
+            if exe_dir.parent().is_some_and(|parent| dir == parent) {
+                return true;
+            }
+            // Support Cargo `--build-dir` / `CARGO_BUILD_BUILD_DIR` split during `cargo test`,
+            // where test runners live in `<build-dir>/<profile>/deps/` while package binaries
+            // live in `<CARGO_MANIFEST_DIR>/target/<profile>/`. Never active in production!
+            let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+            ["debug", "release"].iter().any(|profile| {
+                let expected = manifest_target.join(profile);
+                let expected_canon = std::fs::canonicalize(&expected).unwrap_or(expected);
+                dir == expected_canon
+            })
+        };
+        resolved_canon.parent().is_some_and(dir_matches)
+            || resolved.parent().is_some_and(dir_matches)
+    }
+
+    /// Strict gate for injecting scoped `thinks_with` LLM env vars (`XDIVE_LOCAL_LLM_API_KEY`, etc.):
+    /// NEVER triggers for custom `own` adapters or arbitrary binaries named `xdive-local-session`.
+    pub fn should_inject_local_session_env(
+        own: Option<&Value>,
+        harness: Option<&str>,
+        route: Option<&Value>,
+        argv: &[String],
+        search_path: Option<&str>,
+    ) -> bool {
+        if own.is_some() {
+            return false;
+        }
+        let is_local_harness = harness == Some("local-session-harness")
+            || route
+                .and_then(|r| r.get("harness_id").and_then(Value::as_str))
+                == Some("local-session-harness");
+        if !is_local_harness {
+            return false;
+        }
+        argv.first()
+            .is_some_and(|bin| Self::is_trusted_local_session_binary(bin, search_path))
+    }
+
+    /// What xDive's own session gets with the words. The picture belongs to the talk they were said in, as long as nothing newer was said.
+    fn asks_its_own_session(&self, choice: Option<&crate::voice::thinks_with::Choice>, words: &str, epoch: u64) -> String {
+        let session = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|turn| turn.epoch == epoch).and_then(|turn| turn.session_id.clone());
+        let paused = session.as_ref().and_then(|id| Some(Arc::clone(&self.live_sessions.lock().unwrap_or_else(|e| e.into_inner()).get(id)?.mic_paused)));
+        let current = || !self.is_turn_epoch_stale(Some(epoch));
+        let screen = session.as_deref().zip(paused.as_ref()).map(|(session, paused)| crate::voice::thinks_with::Screen { hub: self.computer_rpc(), session, paused, current: &current });
+        let how = format!("{}{}", crate::voice::thinks_with::HOW_IT_TALKS, self.app_notes_block());
+        crate::voice::thinks_with::asks_its_own_session(choice, &how, words, screen)
+    }
+
+    /// Only the bundled session program gets these credentials.
+    fn local_session_child_env_for(
+        choice: Option<&crate::voice::thinks_with::Choice>,
+        local_url: &str,
+        data_dir: &Path,
+    ) -> Vec<(String, String)> {
+        let mut envs = vec![("XDIVE_LOCAL_SESSION_ASKS".into(), "json".into())];
+        if std::env::var_os("XDIVE_LOCAL_SESSIONS_DIR").is_none_or(|dir| dir.is_empty()) {
+            envs.push(("XDIVE_LOCAL_SESSIONS_DIR".into(), data_dir.join("local-sessions").to_string_lossy().into_owned()));
+        }
+        if let Some(choice) = choice {
+            let resolved = choice.resolve_active_endpoint(local_url);
+            let (url, model, api_key, headers) = resolved.map(|resolved| {
+                let headers: Map<String, Value> = resolved.headers.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+                (resolved.chat_url, resolved.model, resolved.api_key.unwrap_or_default(), Value::Object(headers).to_string())
+            }).unwrap_or_default();
+            envs.extend([
+                ("XDIVE_LOCAL_LLM_URL".into(), url),
+                ("XDIVE_LOCAL_LLM_MODEL".into(), model),
+                ("XDIVE_LOCAL_LLM_API_KEY".into(), api_key),
+                ("XDIVE_LOCAL_LLM_HEADERS_JSON".into(), headers),
+            ]);
+        } else if let Ok(key) = std::env::var("XDIVE_LOCAL_LLM_API_KEY") {
+            envs.push(("XDIVE_LOCAL_LLM_API_KEY".into(), key));
+        }
+        envs
+    }
+
+    fn preparing_local_answer(&self, epoch: u64) {
+        let wanted = || !self.litert_coreai().status().loaded
+            && self.voice_runtime().speaks_replies()
+            && !self.is_mic_paused()
+            && !self.is_turn_epoch_stale(Some(epoch));
+        if wanted() {
+            self.say_aloud_if(crate::voice::thinks_with::line("preparing"), None, None, false, &wanted);
+        }
+    }
+
+    /// Replace `active_user_turn` ONLY if `epoch` is strictly newer than any existing grant.
+    fn install_active_user_turn_monotonic(
+        guard: &mut Option<ActiveUserTurnGrant>,
+        epoch: u64,
+        grant: Option<ActiveUserTurnGrant>,
+    ) -> bool {
+        if guard.as_ref().is_some_and(|cur| epoch <= cur.epoch) {
+            return false;
+        }
+        *guard = grant;
+        true
+    }
+
+    /// Open a real user turn grant optionally scoped to a specific live voice `session_id`
+    /// so tearing down that session revokes its grant without disturbing other sessions.
+    pub fn open_user_turn_for_session(
+        &self,
+        session_id: Option<&str>,
+        woken_actors: &[String],
+        allow_foreign_leave: bool,
+        allow_call_end: bool,
+    ) -> u64 {
+        self.open_user_turn_for_dispatch(session_id, woken_actors, allow_foreign_leave, allow_call_end).epoch
+    }
+
+    pub(crate) fn open_user_turn_for_dispatch(
+        &self,
+        session_id: Option<&str>,
+        woken_actors: &[String],
+        allow_foreign_leave: bool,
+        allow_call_end: bool,
+    ) -> OpenedUserTurn {
+        // Resolve canonical keys & aliases BEFORE allocating `epoch` or locking `active_user_turn`
+        // so slow actor resolution cannot invert epoch order or re-enter `list_actors` under lock.
+        let mut actor_grants: HashMap<String, HashSet<String>> = HashMap::new();
+        for actor in woken_actors {
+            let trimmed = actor.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let canon = self.canonical_epoch_key(trimmed);
+            let key = if canon.is_empty() { trimmed.to_string() } else { canon.clone() };
+            let entry = actor_grants.entry(key).or_default();
+            entry.extend(self.actor_aliases(trimmed));
+        }
+        // Use the same lock order as peer teardown: grant, then epoch queues.
+        // Neither a grant reader nor a stop can observe a partially published turn.
+        let mut guard = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = self.call_turn_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        self.cut_off.counts(epoch);
+        let actor_keys: Vec<_> = actor_grants.keys().cloned().collect();
+        for canon in &actor_keys {
+            self.record_actor_turn_epoch_resolved(canon, epoch);
+        }
+        let next_grant = (!actor_grants.is_empty()).then(|| ActiveUserTurnGrant {
+            epoch,
+            session_id: session_id.map(String::from),
+            actor_grants,
+            allow_foreign_leave,
+            allow_call_end,
+            granted_at: Instant::now(),
+        });
+        Self::install_active_user_turn_monotonic(&mut guard, epoch, next_grant);
+        OpenedUserTurn { epoch, actor_keys }
+    }
+
+    /// Revoke any active user-turn grant and advance `call_turn_epoch` so interrupted replies
+    /// and subsequent unprompted mutations are fenced and rejected.
+    pub fn revoke_user_turn(&self) -> u64 {
+        let (epoch, _) = self.takes_turn_away();
+        self.cut_off.counts(epoch);
+        epoch
+    }
+
+    /// Whoever was to answer the newest turn has been told something newer: to stop.
+    fn takes_turn_away(&self) -> (u64, Option<ActiveUserTurnGrant>) {
+        let (turn, epoch) = {
+            let mut guard = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.take(), self.call_turn_epoch.fetch_add(1, Ordering::AcqRel) + 1)
+        };
+        if let (Some(turn), Ok(mut last)) = (&turn, self.actor_last_turn_epochs.lock()) {
+            for actor in turn.actor_grants.keys() {
+                let entry = last.entry(actor.clone()).or_insert(0);
+                *entry = epoch.max(*entry);
+            }
+        }
+        (epoch, turn)
+    }
+
+    /// A sound talks over whoever answers now. Until it's known whether words came with it, that counts as if they had wanted quiet.
+    pub(crate) fn a_sound_cuts_off(&self) -> u64 {
+        let (epoch, turn) = self.takes_turn_away();
+        self.cut_off.by(epoch, turn);
+        epoch
+    }
+
+    /// Something was said. As long as this is there, nobody has written it down.
+    pub(crate) fn a_clip_comes(&self) -> crate::cut_off::Clip {
+        self.cut_off.a_clip_comes()
+    }
+
+    /// Words came with the sound, even if nobody has them yet. Whoever it cut off stays quiet.
+    pub(crate) fn words_came(&self) {
+        self.cut_off.was_meant();
+    }
+
+    /// It was only a cough, or somebody else: whoever it cut off goes on, unless they were told something since. If more was said, that decides.
+    pub(crate) fn no_words_came(&self) {
+        if self.cut_off.is_unsure() { return; }
+        self.tts_echo.no_words_came();
+        let Some((cut, Some(turn))) = self.cut_off.was_nothing() else { return };
+        let Ok(mut now) = self.active_user_turn.lock() else { return };
+        if let Ok(mut last) = self.actor_last_turn_epochs.lock() {
+            for actor in turn.actor_grants.keys() { if last.get(actor) == Some(&cut) { last.insert(actor.clone(), turn.epoch); } }
+        }
+        now.get_or_insert(turn);
+    }
+
+    /// The newest turn that words opened or a stop ended.
+    pub(crate) fn newest_words(&self) -> u64 {
+        self.cut_off.newest()
+    }
+
+    /// Whoever has something to say hears the person out first: as long as they talk, until it's clear whether words came with what cut somebody
+    /// off, and, when they have talked `since` then, until their words are there and newer than this `turn`.
+    pub(crate) fn hears_them_out(&self, since: Instant, turn: u64) {
+        let until = Instant::now() + crate::live_half::THEY_GO_ON;
+        loop {
+            self.tts_echo.wait_until_nobody_talks();
+            if !self.cut_off.is_open() || Instant::now() >= until { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.tts_echo.waits_for_their_words(since, || self.newest_words() > turn);
+    }
+
+    /// Whether a sound has cut somebody off, and nobody knows yet what it was.
+    pub(crate) fn is_cut_off(&self) -> bool {
+        self.cut_off.is_open()
+    }
+
+    /// Revoke the active user-turn grant ONLY if it still belongs to `expected_epoch`
+    /// (called when a dispatched turn finishes cleanly so grants never outlive completed turns).
+    pub fn revoke_user_turn_if_epoch(&self, expected_epoch: u64) {
+        if expected_epoch == 0 {
+            return;
+        }
+        if let Ok(mut guard) = self.active_user_turn.lock() {
+            if guard.as_ref().is_some_and(|g| g.epoch == expected_epoch) {
+                *guard = None;
+            }
+        }
+    }
+
+    /// Pre-resolve `(canonical_epoch_key, grant_match_candidates)` for `actor_id` WITHOUT holding
+    /// `peer_streams` or epoch mutexes so stream-locked atomic helpers never re-enter `list_actors`.
+    pub fn resolve_epoch_identity(&self, actor_id: &str) -> (String, Vec<String>) {
+        let trimmed = actor_id.trim();
+        if trimmed.is_empty() {
+            return (String::new(), Vec::new());
+        }
+        let canon = self.exact_epoch_key(trimmed);
+        let mut candidates = vec![trimmed.to_string(), trimmed.to_ascii_lowercase()];
+        if !candidates.contains(&canon) {
+            candidates.push(canon.clone());
+        }
+        (canon, candidates)
+    }
+
+    // Display names can coincide with another actor's ID. Only the canonical
+    // map key identifies the grant being retired.
+    fn remove_actor_grant(active: &mut Option<ActiveUserTurnGrant>, canon: &str) {
+        if let Some(grant) = active {
+            grant.actor_grants.remove(canon);
+            if grant.actor_grants.is_empty() {
+                *active = None;
+            }
+        }
+    }
+
+    fn release_actor_user_turn_grant_resolved(&self, canon: &str, expected_epoch: u64) {
+        let mut guard = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|grant| grant.epoch == expected_epoch) {
+            Self::remove_actor_grant(&mut guard, canon);
+        }
+    }
+
+    /// Release ONLY `actor_id` from the active user-turn grant when that actor finishes its turn.
+    /// Sibling actors still working on the same multi-actor turn retain their authority until they
+    /// finish (or until barge-in / `call_end` revokes the entire turn).
+    pub fn release_actor_user_turn_grant(&self, actor_id: &str, expected_epoch: u64) {
+        if expected_epoch == 0 {
+            return;
+        }
+        let canon = self.exact_epoch_key(actor_id);
+        self.release_actor_user_turn_grant_resolved(&canon, expected_epoch);
+    }
+
+    /// Lock-safe version of `complete_latest_actor_turn` using a pre-resolved `(canon, candidates)`
+    /// pair so callers holding `peer_streams` can retire epochs atomically without re-entering
+    /// `list_actors` / `peer_streams`.
+    pub fn complete_latest_actor_turn_resolved(&self, canon: &str, _candidates: &[String]) {
+        if canon.is_empty() {
+            return;
+        }
+        let popped = {
+            let Ok(mut guard) = self.actor_turn_epochs.lock() else { return };
+            guard.get_mut(canon).and_then(|q| q.pop_front())
+        };
+        if let Some(epoch) = popped {
+            self.release_actor_user_turn_grant_resolved(canon, epoch);
+        }
+    }
+
+    /// Retire the oldest active in-flight turn epoch and grant entry for `actor_id` (used when
+    /// a realtime stream finishes via `TurnComplete` / `Interrupted` / `Timeout` / `Error`).
+    pub fn complete_latest_actor_turn(&self, actor_id: &str) {
+        let (canon, candidates) = self.resolve_epoch_identity(actor_id);
+        self.complete_latest_actor_turn_resolved(&canon, &candidates);
+    }
+
+    /// Keep the grant locked through the entire drain, matching turn publication.
+    /// Identity must be resolved before taking the stream or grant locks.
+    pub fn clear_actor_turn_epochs_resolved(&self, canon: &str, _candidates: &[String]) {
+        if canon.is_empty() {
+            return;
+        }
+        let mut active = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.actor_turn_epochs.lock().unwrap_or_else(|e| e.into_inner()).remove(canon);
+        self.active_heard_turn.lock().unwrap_or_else(|e| e.into_inner()).remove(canon);
+        Self::remove_actor_grant(&mut active, canon);
+    }
+
+    /// Drain ALL queued in-flight turn epochs for `actor_id` and release every corresponding grant
+    /// (called when a realtime stream closes, disconnects, or is stopped via `live.stop` / teardown).
+    pub fn clear_actor_turn_epochs(&self, actor_id: &str) {
+        let (canon, candidates) = self.resolve_epoch_identity(actor_id);
+        self.clear_actor_turn_epochs_resolved(&canon, &candidates);
+    }
+
+    /// Retire the previous `"heard"` turn's epoch & grant when an `xdive_listen` actor re-enters
+    /// `listen` to wait for the next utterance, without prematurely popping an undelivered newer turn.
+    pub fn retire_previous_heard_turn(&self, actor_id: &str) {
+        let canon = self.canonical_epoch_key(actor_id);
+        if canon.is_empty() {
+            return;
+        }
+        let prev_ep = self
+            .active_heard_turn
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(&canon));
+        if let Some(ep) = prev_ep {
+            self.complete_actor_turn_epoch(actor_id, ep);
+            self.release_actor_user_turn_grant(actor_id, ep);
+        }
+    }
+
+    /// Record the epoch of the `"heard"` line just delivered to an `xdive_listen` actor and return it.
+    /// Monotonically advances the active queue to `ep` without downgrading if a newer epoch is already
+    /// active at the front of the queue.
+    pub fn begin_heard_turn(&self, actor_id: &str, heard_epoch: u64) -> Option<u64> {
+        let canon = self.canonical_epoch_key(actor_id);
+        if canon.is_empty() {
+            return None;
+        }
+        let ep = if heard_epoch > 0 {
+            heard_epoch
+        } else {
+            self.actor_origin_epoch(actor_id)?
+        };
+        if ep > 0 {
+            if let Ok(mut guard) = self.actor_turn_epochs.lock() {
+                let q = guard.entry(canon.clone()).or_default();
+                if q.front().is_none_or(|&front| front < ep) {
+                    q.retain(|&e| e >= ep);
+                    if q.front().copied() != Some(ep) {
+                        q.push_front(ep);
+                    }
+                }
+            }
+            if let Ok(mut g) = self.active_heard_turn.lock() {
+                let entry = g.entry(canon).or_insert(0);
+                if ep > *entry {
+                    *entry = ep;
+                }
+            }
+        }
+        Some(ep)
+    }
+
+    /// Monotonically promote an actor's ACTIVE in-flight run to `epoch` when a newer turn is steered
+    /// directly into that same running session. Never downgrades if a newer steer already promoted the
+    /// active run (`front >= epoch`), and never resurrects a finished run (empty queue).
+    pub fn promote_steered_actor_turn_epoch(&self, actor_id: &str, epoch: u64) {
+        if epoch == 0 {
+            return;
+        }
+        let canon = self.canonical_epoch_key(actor_id);
+        if canon.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.actor_turn_epochs.lock() {
+            let Some(q) = guard.get_mut(&canon) else {
+                return;
+            };
+            let Some(front) = q.front().copied() else {
+                return;
+            };
+            if front >= epoch {
+                return;
+            }
+            q.retain(|&e| e >= epoch);
+            if q.front().copied() != Some(epoch) {
+                q.push_front(epoch);
+            }
+        }
+    }
+
+    /// Revoke the active user-turn grant ONLY if it was explicitly opened by `session_id`
+    /// (called on session teardown). Never revokes unscoped (`None`) or other-session grants.
+    pub fn revoke_user_turn_for_session(&self, session_id: &str) {
+        self.words_came();
+        if session_id.trim().is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.active_user_turn.lock() {
+            if guard
+                .as_ref()
+                .is_some_and(|g| g.session_id.as_deref() == Some(session_id))
+            {
+                *guard = None;
+            }
+        }
+    }
+
+    /// Advance the call turn epoch on user barge-in or interruption (also revokes any prior user-turn grant).
+    pub fn bump_turn_epoch(&self) -> u64 {
+        self.revoke_user_turn()
+    }
+
+    fn record_actor_turn_epoch_resolved(&self, canon: &str, epoch: u64) {
+        if epoch == 0 || canon.is_empty() {
+            return;
+        }
+        let Ok(mut guard) = self.actor_turn_epochs.lock() else { return };
+        let Ok(mut last) = self.actor_last_turn_epochs.lock() else { return };
+        let prev_last = last.get(canon).copied().unwrap_or(0);
+        if epoch <= prev_last {
+            // Strict monotonicity: a delayed dispatch of an older or already-recorded epoch
+            // must NEVER overwrite `actor_last_turn_epochs` or append/re-register behind a newer one.
+            return;
+        }
+        last.insert(canon.to_string(), epoch);
+        let q = guard.entry(canon.to_string()).or_default();
+        if q.back().is_none_or(|&back| back < epoch) {
+            if q.len() >= 16 {
+                q.pop_front();
+            }
+            q.push_back(epoch);
+        }
+    }
+
+    /// Push a per-dispatch originating turn epoch onto `actor_id`'s canonical in-flight FIFO queue so
+    /// delayed Turn 1 replies remain fenced even after Turn 2 begins and omits `turn_epoch`.
+    /// Enforces strict monotonicity on `actor_last_turn_epochs` and `actor_turn_epochs`.
+    pub fn record_actor_turn_epoch(&self, actor_id: &str, epoch: u64) {
+        if epoch == 0 {
+            return;
+        }
+        let canon = self.canonical_epoch_key(actor_id);
+        self.record_actor_turn_epoch_resolved(&canon, epoch);
+    }
+
+    /// Mark an actor's dispatched turn for `epoch` as finished, popping it from its canonical FIFO
+    /// queue so subsequent replies from a newer turn use the newer turn's epoch. Returns `true` if
+    /// `epoch` was present and removed.
+    pub fn complete_actor_turn_epoch(&self, actor_id: &str, epoch: u64) -> bool {
+        if epoch == 0 {
+            return false;
+        }
+        let canon = self.canonical_epoch_key(actor_id);
+        if canon.is_empty() {
+            return false;
+        }
+        if let Ok(mut guard) = self.actor_turn_epochs.lock() {
+            if let Some(q) = guard.get_mut(&canon) {
+                if let Some(pos) = q.iter().position(|&e| e == epoch) {
+                    q.remove(pos);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Look up the oldest active in-flight turn epoch for `actor_id` (falling back to last recorded epoch).
+    /// Returning the oldest in-flight epoch guarantees a delayed Turn 1 reply cannot inherit Turn 2's epoch!
+    pub fn actor_origin_epoch(&self, actor_id: &str) -> Option<u64> {
+        let canon = self.canonical_epoch_key(actor_id);
+        if canon.is_empty() {
+            return None;
+        }
+        if let Ok(guard) = self.actor_turn_epochs.lock() {
+            if let Some(ep) = guard.get(&canon).and_then(|q| q.front().copied()) {
+                return Some(ep);
+            }
+        }
+        let last = self.actor_last_turn_epochs.lock().ok()?;
+        last.get(&canon).copied()
+    }
+
+    /// Monotonic-max upsert for coalesced mailbox turn epochs: always retains `max(prev, epoch)`
+    /// in the slot and returns `Some(min(prev, epoch))` as superseded so an older concurrent arrival
+    /// can never overwrite a newer coalesced epoch.
+    fn upsert_coalesced_epoch(
+        map: &mut HashMap<String, u64>,
+        scoped: &str,
+        epoch: u64,
+    ) -> Option<u64> {
+        if epoch == 0 {
+            return None;
+        }
+        match map.get_mut(scoped) {
+            Some(slot) if *slot == epoch => None,
+            Some(slot) => {
+                let kept = (*slot).max(epoch);
+                let superseded = (*slot).min(epoch);
+                *slot = kept;
+                Some(superseded)
+            }
+            None => {
+                map.insert(scoped.to_string(), epoch);
+                None
+            }
+        }
+    }
+
+    /// Record the originating `turn_epoch` for a coalesced message queued in `scoped`'s mailbox.
+    /// Keeps `max(prev, epoch)` and prunes the superseded smaller epoch from `actor_turn_epochs`
+    /// immediately so neither a middle epoch nor an out-of-order older epoch can strand the FIFO.
+    pub fn record_mailbox_queued_epoch(
+        &self,
+        scoped: &str,
+        actor_id: &str,
+        key_bg: &str,
+        epoch: u64,
+    ) {
+        if epoch == 0 {
+            return;
+        }
+        let superseded = self
+            .mailbox_queued_epochs
+            .lock()
+            .ok()
+            .and_then(|mut g| Self::upsert_coalesced_epoch(&mut g, scoped, epoch));
+        if let Some(prev_ep) = superseded {
+            self.complete_actor_turn_epoch(actor_id, prev_ep);
+            if !key_bg.is_empty() && key_bg != actor_id {
+                self.complete_actor_turn_epoch(key_bg, prev_ep);
+            }
+            self.release_actor_user_turn_grant(actor_id, prev_ep);
+        }
+    }
+
+    /// Pop the queued originating `turn_epoch` when a worker dequeues the next mailbox item.
+    pub fn take_mailbox_queued_epoch(&self, scoped: &str) -> Option<u64> {
+        self.mailbox_queued_epochs
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(scoped))
+    }
+
+    /// True when an explicit or recorded `turn_epoch` predates the latest user turn / barge-in.
+    pub fn is_turn_epoch_stale(&self, req_epoch: Option<u64>) -> bool {
+        let newest = self.newest_words();
+        req_epoch.is_some_and(|e| e < newest)
+    }
+
+    /// Has this AI been told something newer since that turn, or to stop? What the person says to somebody else takes nothing away from
+    /// what it brings them.
+    pub(crate) fn has_newer_words(&self, actor_id: &str, epoch: u64) -> bool {
+        let who = self.canonical_epoch_key(actor_id);
+        self.actor_last_turn_epochs.lock().is_ok_and(|last| last.get(&who).is_some_and(|newest| *newest > epoch))
+    }
+
+    /// Register a live `/v1/session` control handle so daemon call ops stop capture directly.
+    pub fn register_live_session(&self, handle: LiveSessionHandle) {
+        if let Ok(mut guard) = self.live_sessions.lock() {
+            guard.insert(handle.session_id.clone(), handle);
+        }
+    }
+
+    /// Atomically move a registered live session handle when `session.create` assigns a new
+    /// `session_id`, and update any active user-turn grant scoped to `old_id`.
+    pub fn rekey_live_session(&self, old_id: &str, new_id: &str) {
+        if old_id == new_id || new_id.trim().is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.live_sessions.lock() {
+            if let Some(mut handle) = guard.remove(old_id) {
+                handle.session_id = new_id.to_string();
+                guard.insert(new_id.to_string(), handle);
+            }
+        }
+        if let Ok(mut grant_guard) = self.active_user_turn.lock() {
+            if let Some(grant) = grant_guard.as_mut() {
+                if grant.session_id.as_deref() == Some(old_id) {
+                    grant.session_id = Some(new_id.to_string());
+                }
+            }
+        }
+    }
+
+    /// Unregister a live `/v1/session` control handle on session teardown.
+    pub fn unregister_live_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.live_sessions.lock() {
+            guard.remove(session_id);
+        }
+    }
+
+    /// True when a live `/v1/session` handle is currently registered under `session_id`.
+    pub fn has_live_session(&self, session_id: &str) -> bool {
+        self.live_sessions
+            .lock()
+            .map(|g| g.contains_key(session_id))
+            .unwrap_or(false)
+    }
+
+    /// Current call microphone paused state.
+    pub fn is_mic_paused(&self) -> bool {
+        self.active_mic_paused.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn live_input_epoch(&self) -> u64 {
+        self.live_input_epoch.load(Ordering::Acquire)
+    }
+
+    /// AI ops may mute. Only the user may reopen the microphone.
+    pub fn set_mic_paused(&self, paused: bool) {
+        let mut streams = self.peer_streams.lock().unwrap_or_else(|e| e.into_inner());
+        if paused {
+            for slot in streams.values_mut() {
+                slot.discard_mic();
+            }
+            self.live_input_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        self.active_mic_paused.store(paused, Ordering::Release);
+    }
+
+    fn apply_live_sessions_mic_pause(&self, reason: &str, resume_phrases: &[String]) {
+        let handles: Vec<(Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicBool>, Arc<dyn Fn(&str, &[String]) + Send + Sync>)> = {
+            let Ok(guard) = self.live_sessions.lock() else { return };
+            guard
+                .values()
+                .map(|h| {
+                    (
+                        Arc::clone(&h.mic_paused),
+                        Arc::clone(&h.barge_in_cancel),
+                        Arc::clone(&h.tts_playing),
+                        Arc::clone(&h.on_mic_pause),
+                    )
+                })
+                .collect()
+        };
+        for (mic_paused, barge_in, tts_playing, on_pause) in handles {
+            mic_paused.store(true, Ordering::Release);
+            barge_in.store(true, Ordering::Release);
+            tts_playing.store(false, Ordering::Release);
+            on_pause(reason, resume_phrases);
+        }
+    }
+
+    fn apply_live_sessions_call_end(&self, reason: &str, resume_phrases: &[String]) {
+        let handles: Vec<(Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicBool>, Arc<dyn Fn(&str, &[String]) + Send + Sync>)> = {
+            let Ok(guard) = self.live_sessions.lock() else { return };
+            guard
+                .values()
+                .map(|h| {
+                    (
+                        Arc::clone(&h.mic_paused),
+                        Arc::clone(&h.barge_in_cancel),
+                        Arc::clone(&h.tts_playing),
+                        Arc::clone(&h.on_call_end),
+                    )
+                })
+                .collect()
+        };
+        for (mic_paused, barge_in, tts_playing, on_end) in handles {
+            mic_paused.store(true, Ordering::Release);
+            barge_in.store(true, Ordering::Release);
+            tts_playing.store(false, Ordering::Release);
+            on_end(reason, resume_phrases);
+        }
+    }
+
+    fn apply_live_sessions_interruption_mode(
+        &self,
+        policy: &crate::voice::turn_pipeline::AiInterruptionModePolicy,
+    ) {
+        let callbacks: Vec<Arc<dyn Fn(crate::voice::turn_pipeline::AiInterruptionModePolicy) + Send + Sync>> = {
+            let Ok(guard) = self.live_sessions.lock() else { return };
+            guard
+                .values()
+                .map(|h| Arc::clone(&h.on_interruption_mode))
+                .collect()
+        };
+        for cb in callbacks {
+            cb(policy.clone());
+        }
+    }
+
+    fn apply_live_sessions_capture_mode(&self, mode: &str) -> Result<(), String> {
+        let callbacks: Vec<Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>> = {
+            let Ok(guard) = self.live_sessions.lock() else {
+                return Err("live sessions lock poisoned".to_string());
+            };
+            guard
+                .values()
+                .map(|h| Arc::clone(&h.on_capture_mode))
+                .collect()
+        };
+        for cb in callbacks {
+            cb(mode)?;
+        }
+        Ok(())
+    }
+
+    pub fn has_user_turn_grant(
+        &self,
+        client: Option<&str>,
+        req_epoch: Option<u64>,
+        need_foreign_leave: bool,
+        need_call_end: bool,
+    ) -> bool {
+        let Some(cid) = client.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let cur = self.current_turn_epoch();
+        if cur == 0 {
+            return false;
+        }
+        let canon = self.exact_epoch_key(cid);
+        let Ok(mut guard) = self.active_user_turn.lock() else {
+            return false;
+        };
+        let Some(grant) = guard.as_ref() else {
+            return false;
+        };
+        // Expire abandoned grants after 60 seconds so a stale grant can never outlive its turn.
+        if grant.granted_at.elapsed() > std::time::Duration::from_secs(60) {
+            *guard = None;
+            return false;
+        }
+        if grant.epoch != self.newest_words() || grant.epoch == 0 {
+            return false;
+        }
+        if let Some(e) = req_epoch {
+            if e != grant.epoch {
+                return false;
+            }
+        }
+        if need_foreign_leave && !grant.allow_foreign_leave {
+            return false;
+        }
+        if need_call_end && !grant.allow_call_end {
+            return false;
+        }
+        grant.actor_grants.contains_key(&canon)
+    }
+
+    /// Resolve the backing harness (Brain + Memory + Tools) for a voice peer.
+    /// Zero custom memory inside `xdive-daemon`: every voice peer delegates session memory &
+    /// tool execution to a real harness in `agent-harnesses.json` / `wake.json`.
+    pub fn resolve_backing_harness_for_voice_peer(&self, peer: &SpawnedPeer) -> String {
+        if let Some(h) = peer.backing_harness_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return h.to_string();
+        }
+        let cfg = crate::voice::fast_reply::read_coordinator_config_at(
+            self.voice_runtime.coordinator_config_path(),
+        );
+        if let Some(h) = cfg.get("default_voice_harness").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return h.to_string();
+        }
+        let t3_runtime = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join(".t3").join("userdata").join("server-runtime.json"));
+        if t3_runtime.as_ref().is_some_and(|p| p.is_file()) {
+            "t3-code".to_string()
+        } else {
+            "local-session-harness".to_string()
+        }
+    }
+
     pub fn computer_rpc(&self) -> &Arc<crate::computer_rpc::ComputerRpcHub> {
         &self.computer_rpc
+    }
+
+    pub(crate) fn live_halves(&self) -> &crate::live_half::LiveHalves {
+        &self.live_halves
     }
 
     pub fn surfaces_party(&self) -> &Arc<crate::surfaces_party::SurfacesPartyStore> {
@@ -2693,6 +3764,16 @@ impl DaemonState {
 
     pub fn http_url(&self) -> String {
         format!("http://{}:{}", self.config.http_host, self.http_port())
+    }
+
+    fn local_http_url(&self) -> String {
+        let host = match self.config.http_host.as_str() {
+            "0.0.0.0" => "127.0.0.1",
+            "::" => "[::1]",
+            "::1" => "[::1]",
+            host => host,
+        };
+        format!("http://{host}:{}", self.http_port())
     }
 
     pub fn owner_token(&self) -> Option<&str> {
@@ -3329,8 +4410,8 @@ impl DaemonState {
         let mut actors = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
         for (cid, l) in &guard.listeners {
-            // An AI that is connected is here, even when nothing can wake it.
-            if l.present == 0 && !can_hear.contains(cid) {
+            // An AI that is connected is here, even when nothing can wake it. One that talks for a chat in here is that chat.
+            if l.present == 0 && !can_hear.contains(cid) || crate::within::is_one(cid) {
                 continue;
             }
             if !guard.kicked_actors.is_empty()
@@ -3771,6 +4852,9 @@ impl DaemonState {
             if a.get("has_stream_slot").and_then(|v| v.as_bool()) == Some(true) {
                 return true;
             }
+            if a.get("voice_transport_id").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
+                return true;
+            }
             if let Some(hk) = a.get("harness_kind").and_then(|v| v.as_str()) {
                 if kinds_any.iter().any(|k| k.eq_ignore_ascii_case(hk)) {
                     return true;
@@ -3830,15 +4914,6 @@ impl DaemonState {
             policy["capture_modes"][*mode]["route_only_to_live_stream_capable"] != true || them.iter().all(|who| self.peer_supports_live_stream(who))
         };
         policy["hands_free_modes"].as_array().into_iter().flatten().filter_map(Value::as_str).find(fits).unwrap_or("live_duplex").to_string()
-    }
-
-    /// Whether all that was said is one of the sounds that this mode lets go (`filler_only_drop_list`).
-    pub fn is_lone_filler(&self, mode: &str, text: &str) -> bool {
-        let only_words = |c: char| if c.is_alphanumeric() || c == '\'' || c == '-' { c } else { ' ' };
-        let said: String = text.chars().map(only_words).collect();
-        let mut words = said.split_whitespace();
-        let (Some(word), None) = (words.next(), words.next()) else { return false };
-        extract_string_list(self.capture_mode(mode).get("filler_only_drop_list")).unwrap_or_default().iter().any(|filler| filler.eq_ignore_ascii_case(word))
     }
 
     fn build_setup_payload(entry: &Value, installed: bool) -> Value {
@@ -4301,6 +5376,22 @@ impl DaemonState {
             return Some(direct);
         }
         let mut search_dirs: Vec<PathBuf> = Vec::new();
+        // Check the daemon executable's own directory first (plus parent when running inside
+        // `target/<profile>/deps` under `cargo test`) so bundled sibling binaries like
+        // `xdive-local-session` resolve deterministically even on a clean PATH.
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                search_dirs.push(dir.to_path_buf());
+                if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
+                    if let Some(parent) = dir.parent() {
+                        search_dirs.push(parent.to_path_buf());
+                    }
+                    let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+                    search_dirs.push(manifest_target.join("debug"));
+                    search_dirs.push(manifest_target.join("release"));
+                }
+            }
+        }
         if let Some(ep) = extra_path {
             if !ep.is_empty() {
                 search_dirs.extend(std::env::split_paths(ep));
@@ -4811,6 +5902,12 @@ impl DaemonState {
         }) || endpoint_url.is_some();
 
         let session_id = opt_trimmed_string(req.get("session_id"));
+        let voice_transport_id = opt_trimmed_string(req.get("voice_transport_id"))
+            .or_else(|| has_realtime_cap.then(|| adapter_id.clone()).flatten());
+        let backing_harness_id = opt_trimmed_string(req.get("backing_harness_id"));
+        let backing_session_id = opt_trimmed_string(req.get("backing_session_id"))
+            .or_else(|| session_id.clone());
+        let backing_model = opt_trimmed_string(req.get("backing_model"));
         let context_profile = req
             .get("context_profile")
             .and_then(|v| serde_json::from_value::<crate::context_pointer::ContextProfile>(v.clone()).ok());
@@ -4833,6 +5930,10 @@ impl DaemonState {
             capabilities,
             workdir,
             session_id,
+            voice_transport_id,
+            backing_harness_id,
+            backing_session_id,
+            backing_model,
             context_profile,
             status: "connected".to_string(),
             created_at_ms: now_epoch_ms(),
@@ -4937,6 +6038,34 @@ impl DaemonState {
         let chat = self.chats.key_of(trimmed_id).or_else(|| stays.as_ref().map(|peer| peer.id.clone()));
         let out = chat.as_deref().unwrap_or(trimmed_id);
         let out = self.identities.resolve_alias(out).unwrap_or_else(|| out.to_string());
+        // Pre-resolve epoch identities & grant candidates BEFORE removing spawned_peers /
+        // identities and outside `peer_streams.lock()` so stream teardown + epoch drain + grant
+        // release stays atomic and deadlock-free.
+        let mut epoch_identities: Vec<(String, Vec<String>)> = Vec::new();
+        let mut push_identity = |key: &str| {
+            let (canon, candidates) = self.resolve_epoch_identity(key);
+            if !canon.is_empty() || !candidates.is_empty() {
+                epoch_identities.push((canon, candidates));
+            }
+        };
+        push_identity(trimmed_id);
+        if let Some(peer) = &stays {
+            if peer.id != trimmed_id {
+                push_identity(&peer.id);
+            }
+        }
+        if out != trimmed_id && stays.as_ref().is_none_or(|p| p.id != out) {
+            push_identity(&out);
+        }
+        let mut stream_keys: Vec<String> = vec![trimmed_id.to_string()];
+        if let Some(peer) = &stays {
+            if !stream_keys.iter().any(|k| k == &peer.id) {
+                stream_keys.push(peer.id.clone());
+            }
+        }
+        if !stream_keys.iter().any(|k| k == &out) {
+            stream_keys.push(out.clone());
+        }
         let was_pinned = self.unpin(|key| key == out);
         let (spawned_removed, listener_removed) = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -4958,9 +6087,16 @@ impl DaemonState {
             self.identities.delete_spawned_peer(&peer.id);
             crate::wake::Runs::end(&peer.id); // what it was doing for the person ends with it
         }
-        let (stream_removed, closed_transport) =
-            crate::voice::session_ws::remove_peer_stream(&self.peer_streams, trimmed_id, "peer_stop");
-        if let Some(t) = closed_transport {
+        let stream_key_refs: Vec<&str> = stream_keys.iter().map(String::as_str).collect();
+        let (stream_removed, closed_transports) =
+            crate::voice::session_ws::remove_peer_streams_and_clear_epochs_resolved(
+                &self.peer_streams,
+                self,
+                &stream_key_refs,
+                &epoch_identities,
+                "peer_stop",
+            );
+        for t in closed_transports {
             t.close(1000, "peer_stop");
         }
         let removed = spawned_removed || stream_removed || listener_removed;
@@ -4974,6 +6110,539 @@ impl DaemonState {
             "id": trimmed_id,
             "removed": removed,
         }))
+    }
+
+    /// Resolve a participant identifier (id, client key, or display name) to a canonical actor ID.
+    fn resolve_call_actor_id(&self, query: &str) -> String {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let listed = self.list_actors(None);
+        if let Some(arr) = listed["actors"].as_array() {
+            if let Some(found) = crate::chats::who_is(arr, trimmed) {
+                if let Some(id) = found["id"].as_str().filter(|s| !s.is_empty()) {
+                    return id.to_string();
+                }
+            }
+        }
+        trimmed.to_string()
+    }
+
+    fn is_ai_caller(client: Option<&str>) -> bool {
+        let Some(c) = client.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        if crate::surfaces_party::is_an_ai(Some(c)) {
+            return true;
+        }
+        !matches!(
+            c.to_ascii_lowercase().as_str(),
+            "person" | "app" | "trigger" | "sound_gesture" | "user_trigger" | "actor:person" | "actor:local" | "call_end" | "call_mic" | "call_chrome"
+        )
+    }
+
+    /// Pillar 2 (`xdive_leave_call` / `call_leave`):
+    /// - Self-leave (`actor_id` omitted or matches caller): always allowed (`unasked: true`) — closes
+    ///   ONLY caller's stream and marks it off-call without touching sibling peers or ending the call.
+    /// - Foreign target (`actor_id != caller` when called by an AI): strictly requires a server-held
+    ///   active user-turn grant tied to the caller and current user turn to block unprompted sibling kicks!
+    pub fn handle_call_leave(&self, req: &Map<String, Value>, client: Option<&str>) -> Value {
+        let req_epoch = req.get("turn_epoch").and_then(Value::as_u64);
+        let effective_epoch = req_epoch.or_else(|| client.and_then(|c| self.actor_origin_epoch(c)));
+        if self.is_turn_epoch_stale(effective_epoch) {
+            return json!({
+                "ok": false,
+                "stale_turn": true,
+                "current_epoch": self.current_turn_epoch(),
+            });
+        }
+        let req_target = opt_trimmed_string(
+            req.get("actor_id")
+                .or_else(|| req.get("id"))
+                .or_else(|| req.get("name")),
+        );
+        let caller_raw = client.map(str::trim).filter(|s| !s.is_empty());
+        let caller_key = caller_raw.map(|c| {
+            self.chats
+                .key_of(c)
+                .filter(|k| !k.is_empty())
+                .unwrap_or_else(|| c.to_string())
+        });
+        let caller_name = caller_raw.and_then(|c| self.who(c).map(|w| w.call_name));
+        let is_self = match (&req_target, &caller_key) {
+            (None, _) => true,
+            (Some(t), Some(ck)) => {
+                t == ck
+                    || caller_raw == Some(t.as_str())
+                    || caller_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(t))
+                    || self.resolve_call_actor_id(t) == *ck
+            }
+            (Some(_), None) => false,
+        };
+        if !is_self && Self::is_ai_caller(client) {
+            if !self.has_user_turn_grant(client, req_epoch, true, false) {
+                return json!({
+                    "ok": false,
+                    "error": "E_FOREIGN_LEAVE_REQUIRES_USER_TURN",
+                    "message": "Unprompted sibling kicks are blocked: removing another participant requires an active user turn.",
+                });
+            }
+        }
+        let raw_target = match req_target.or(caller_key) {
+            Some(t) if !t.is_empty() => t,
+            _ => {
+                return json!({
+                    "ok": false,
+                    "error": "actor_id is required when caller is unknown",
+                });
+            }
+        };
+        let target_id = self.resolve_call_actor_id(&raw_target);
+        if let Some(farewell) = opt_trimmed_string(req.get("farewell")) {
+            if !self.is_actor_muted(Some(&target_id)) {
+                let _ = self.say_aloud(&farewell, None, Some(&target_id), false);
+            }
+        }
+        let _ = self.stop_peer(&target_id);
+        let wants_kick = req.get("kick").and_then(Value::as_bool).unwrap_or(false);
+        let mut kicked = false;
+        if wants_kick {
+            let mut kick_req = Map::new();
+            kick_req.insert("actor_id".to_string(), json!(target_id));
+            let res = self.kick_actor(&kick_req);
+            kicked = res["ok"] == true;
+        }
+        let remaining = self.peer_stream_ids();
+        self.broadcast_ws(&json!({
+            "type": "call:peer_left",
+            "actor_id": target_id,
+            "self_leave": is_self,
+            "kicked": kicked,
+            "remaining_peers": remaining,
+        }));
+        json!({
+            "ok": true,
+            "left": true,
+            "actor_id": target_id,
+            "self_leave": is_self,
+            "kicked": kicked,
+            "remaining_peers": remaining,
+        })
+    }
+
+    /// Pillar 2 (`xdive_end_call` / `call_end`):
+    /// Stops all active peer streams, stops live session audio capture, sets `live.state { on: false }`,
+    /// pauses the mic, revokes active user-turn grants, and emits `mic.state` with ONLY user-configured
+    /// `resume_phrases` from `~/.xdive/triggers.json`.
+    pub fn handle_call_end(&self, req: &Map<String, Value>, client: Option<&str>) -> Value {
+        let req_epoch = req.get("turn_epoch").and_then(Value::as_u64);
+        let effective_epoch = req_epoch.or_else(|| client.and_then(|c| self.actor_origin_epoch(c)));
+        if self.is_turn_epoch_stale(effective_epoch) {
+            return json!({
+                "ok": false,
+                "stale_turn": true,
+                "current_epoch": self.current_turn_epoch(),
+            });
+        }
+        if Self::is_ai_caller(client) && !self.has_user_turn_grant(client, req_epoch, false, true) {
+            return json!({
+                "ok": false,
+                "error": "E_CALL_END_REQUIRES_USER_TURN",
+                "message": "Ending the call requires an active user turn.",
+            });
+        }
+        let reason = opt_trimmed_string(req.get("reason")).unwrap_or_else(|| "call_end".to_string());
+        for transport in crate::voice::session_ws::stop_all_peer_streams_and_clear_epochs(
+            &self.peer_streams,
+            self,
+            &reason,
+        ) {
+            transport.close(1000, &reason);
+        }
+        self.set_mic_paused(true);
+        self.revoke_user_turn();
+        self.voice_runtime().cancel_active_voice_turns();
+        self.voice_runtime.be_quiet();
+        let resume_phrases = self.sound_gestures.resume_phrases();
+        self.apply_live_sessions_call_end(&reason, &resume_phrases);
+        self.broadcast_ws(&json!({
+            "type": "mic.state",
+            "state": "paused",
+            "how": "call_end",
+            "resume_phrases": resume_phrases,
+        }));
+        self.broadcast_ws(&json!({
+            "type": "live.state",
+            "on": false,
+            "reason": reason,
+            "active_peers": [],
+        }));
+        self.broadcast_ws(&json!({
+            "type": "trigger.operation",
+            "operation": "call_end",
+            "op": "call_end",
+            "source": client.unwrap_or("call_end"),
+            "args": { "reason": reason },
+        }));
+        json!({
+            "ok": true,
+            "ended": true,
+            "reason": reason,
+            "mic_state": "paused",
+            "resume_phrases": resume_phrases,
+        })
+    }
+
+    /// Pillar 2 (`xdive_mic` / `call_mic`):
+    /// HARD PRIVACY INVARIANT: accepts ONLY `"mute"` or `"status"`. NEVER unmutes a muted mic!
+    pub fn handle_call_mic(&self, req: &Map<String, Value>, client: Option<&str>) -> Value {
+        let state_arg = req
+            .get("state")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match state_arg.as_str() {
+            "status" => {
+                let paused = self.is_mic_paused();
+                json!({
+                    "ok": true,
+                    "state": if paused { "paused" } else { "open" },
+                    "muted": paused,
+                    "resume_phrases": self.sound_gestures.resume_phrases(),
+                })
+            }
+            "mute" => {
+                let req_epoch = req.get("turn_epoch").and_then(Value::as_u64);
+                let effective_epoch = req_epoch.or_else(|| client.and_then(|c| self.actor_origin_epoch(c)));
+                if self.is_turn_epoch_stale(effective_epoch) {
+                    return json!({
+                        "ok": false,
+                        "stale_turn": true,
+                        "current_epoch": self.current_turn_epoch(),
+                    });
+                }
+                let reason = opt_trimmed_string(req.get("reason")).unwrap_or_else(|| "call_mic".to_string());
+                self.set_mic_paused(true);
+                self.voice_runtime.be_quiet();
+                let resume_phrases = self.sound_gestures.resume_phrases();
+                self.apply_live_sessions_mic_pause(&reason, &resume_phrases);
+                self.broadcast_ws(&json!({
+                    "type": "mic.state",
+                    "state": "paused",
+                    "how": "call_mic",
+                    "reason": reason,
+                    "resume_phrases": resume_phrases,
+                }));
+                self.broadcast_ws(&json!({
+                    "type": "trigger.operation",
+                    "operation": "pause_mic",
+                    "op": "pause_mic",
+                    "source": client.unwrap_or("call_mic"),
+                    "args": { "reason": reason },
+                }));
+                json!({
+                    "ok": true,
+                    "state": "paused",
+                    "muted": true,
+                    "reason": reason,
+                    "resume_phrases": resume_phrases,
+                })
+            }
+            _ => json!({
+                "ok": false,
+                "error": "E_AI_CANNOT_UNMUTE_MIC",
+                "message": "xdive_mic only accepts state \"mute\" or \"status\". An AI may never unmute a muted microphone.",
+            }),
+        }
+    }
+
+    /// Pillar 2 (`xdive_call_roster` / `call_roster`):
+    /// Inspect who is on the call, invite another peer, hand off speaking focus, or mute/unmute a peer.
+    pub fn handle_call_roster(&self, req: &Map<String, Value>, client: Option<&str>) -> Value {
+        let action = req
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let req_epoch = req.get("turn_epoch").and_then(Value::as_u64);
+        let effective_epoch = req_epoch.or_else(|| client.and_then(|c| self.actor_origin_epoch(c)));
+        if action != "list" && self.is_turn_epoch_stale(effective_epoch) {
+            return json!({
+                "ok": false,
+                "stale_turn": true,
+                "current_epoch": self.current_turn_epoch(),
+            });
+        }
+        match action.as_str() {
+            "list" => {
+                let listed = self.list_actors(None);
+                json!({
+                    "ok": true,
+                    "action": "list",
+                    "roster": listed["actors"],
+                    "focused": self.targeted_actor_ids_snapshot(),
+                    "active_streams": self.peer_stream_ids(),
+                })
+            }
+            "invite" => {
+                let target_opt = opt_trimmed_string(req.get("actor_id").or_else(|| req.get("name")));
+                if let Some(ref target) = target_opt {
+                    let mut unkick_req = Map::new();
+                    unkick_req.insert("actor_id".to_string(), json!(target));
+                    let _ = self.unkick_actor(&unkick_req);
+                }
+                if req.get("harness_id").is_some() || req.get("voice_transport_id").is_some() {
+                    let mut spawn_req = Map::new();
+                    let voice_tid = opt_trimmed_string(req.get("voice_transport_id"));
+                    let harness_id = opt_trimmed_string(req.get("harness_id"));
+                    spawn_req.insert(
+                        "harness_kind".to_string(),
+                        json!(if voice_tid.is_some() { "stream" } else { "turn" }),
+                    );
+                    if let Some(ref name) = target_opt {
+                        spawn_req.insert("name".to_string(), json!(name));
+                    }
+                    if let Some(ref hid) = harness_id {
+                        spawn_req.insert("backing_harness_id".to_string(), json!(hid));
+                        if voice_tid.is_none() {
+                            spawn_req.insert("adapter_id".to_string(), json!(hid));
+                        }
+                    }
+                    if let Some(ref vtid) = voice_tid {
+                        spawn_req.insert("voice_transport_id".to_string(), json!(vtid));
+                        spawn_req.insert("adapter_id".to_string(), json!(vtid));
+                    }
+                    match self.spawn_peer(&spawn_req) {
+                        Ok(res) => return json!({ "ok": true, "action": "invite", "peer": res["peer"] }),
+                        Err(e) => return json!({ "ok": false, "error": format!("{e:?}") }),
+                    }
+                }
+                json!({
+                    "ok": true,
+                    "action": "invite",
+                    "actor_id": target_opt,
+                })
+            }
+            "focus" | "hand_off" => {
+                let Some(raw) = opt_trimmed_string(req.get("actor_id").or_else(|| req.get("name"))) else {
+                    return json!({ "ok": false, "error": format!("call_roster({action}) requires actor_id") });
+                };
+                let target_id = self.resolve_call_actor_id(&raw);
+                self.goes_over_to(&[target_id.clone()], true, Instant::now());
+                json!({
+                    "ok": true,
+                    "action": action,
+                    "actor_id": target_id,
+                    "focused": self.targeted_actor_ids_snapshot(),
+                })
+            }
+            "mute_peer" | "unmute_peer" => {
+                let Some(raw) = opt_trimmed_string(req.get("actor_id").or_else(|| req.get("name"))) else {
+                    return json!({ "ok": false, "error": format!("call_roster({action}) requires actor_id") });
+                };
+                let target_id = self.resolve_call_actor_id(&raw);
+                self.set_actor_muted(&target_id, action == "mute_peer")
+            }
+            other => json!({
+                "ok": false,
+                "error": format!("unsupported call_roster action: {other}"),
+            }),
+        }
+    }
+
+    /// Pillar 2 (`xdive_voice_control` / `call_voice_control`):
+    /// Stop speaking, adjust per-peer speaking speed, or change live interruption/capture mode.
+    pub fn handle_call_voice_control(&self, req: &Map<String, Value>, client: Option<&str>) -> Value {
+        let req_epoch = req.get("turn_epoch").and_then(Value::as_u64);
+        let effective_epoch = req_epoch.or_else(|| client.and_then(|c| self.actor_origin_epoch(c)));
+        if self.is_turn_epoch_stale(effective_epoch) {
+            return json!({
+                "ok": false,
+                "stale_turn": true,
+                "current_epoch": self.current_turn_epoch(),
+            });
+        }
+        let action = req
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let target = opt_trimmed_string(req.get("actor_id").or_else(|| req.get("name")))
+            .map(|t| self.resolve_call_actor_id(&t))
+            .or_else(|| client.map(str::trim).filter(|s| !s.is_empty()).map(String::from));
+        match action.as_str() {
+            "stop_speaking" => {
+                self.voice_runtime.be_quiet();
+                self.broadcast_ws(&json!({
+                    "type": "live.activity",
+                    "who": "agent",
+                    "actor_id": target,
+                    "active": false,
+                    "interrupted": true,
+                }));
+                json!({
+                    "ok": true,
+                    "action": "stop_speaking",
+                    "actor_id": target,
+                    "stopped": true,
+                })
+            }
+            "set_speed" => {
+                let Some(speed) = req.get("speed").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.0) else {
+                    return json!({
+                        "ok": false,
+                        "error": "set_speed requires a positive numeric speed (e.g. 0.5 to 3.0)",
+                    });
+                };
+                let clamped = speed.clamp(0.5, 3.0);
+                let explicit_actor = opt_trimmed_string(req.get("actor_id").or_else(|| req.get("name"))).is_some();
+                let mut patch = Map::new();
+                if let Some(ref tid) = target {
+                    let mut by_actor = crate::voice::fast_reply::read_coordinator_config_at(
+                        self.voice_runtime.coordinator_config_path(),
+                    )
+                    .get("speech_rate_by_actor")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                    by_actor.insert(tid.clone(), json!(clamped));
+                    patch.insert("speech_rate_by_actor".to_string(), Value::Object(by_actor));
+                }
+                if !explicit_actor {
+                    patch.insert("speech_rate".to_string(), json!(clamped));
+                    patch.insert("tts_rate".to_string(), json!(clamped));
+                }
+                if let Err(err) = crate::voice::fast_reply::merge_coordinator_config_at(
+                    self.voice_runtime.coordinator_config_path(),
+                    &patch,
+                ) {
+                    return json!({
+                        "ok": false,
+                        "action": "set_speed",
+                        "error": err,
+                    });
+                }
+                json!({
+                    "ok": true,
+                    "action": "set_speed",
+                    "actor_id": target,
+                    "speed": clamped,
+                    "speech_rate": clamped,
+                })
+            }
+            "set_interruption_mode" => {
+                let Some(mode) = opt_trimmed_string(req.get("mode")) else {
+                    return json!({ "ok": false, "error": "set_interruption_mode requires mode" });
+                };
+                match self.voice_runtime.set_ai_interruption_mode(&mode) {
+                    Ok(policy) => {
+                        self.apply_live_sessions_interruption_mode(&policy);
+                        json!({
+                            "ok": true,
+                            "action": "set_interruption_mode",
+                            "mode": policy.id,
+                            "policy": policy,
+                        })
+                    }
+                    Err(err) => json!({
+                        "ok": false,
+                        "action": "set_interruption_mode",
+                        "error": err,
+                    }),
+                }
+            }
+            "switch_mode" => {
+                let Some(mode) = opt_trimmed_string(req.get("mode")) else {
+                    return json!({ "ok": false, "error": "switch_mode requires mode" });
+                };
+                let mode_lc = mode.to_ascii_lowercase();
+                let valid_mode = mode_lc == "live" || self.capture_mode(&mode_lc).is_object();
+                if !valid_mode {
+                    return json!({
+                        "ok": false,
+                        "action": "switch_mode",
+                        "error": format!("unsupported capture mode: {mode}"),
+                    });
+                }
+                if let Err(err) = self.apply_live_sessions_capture_mode(&mode_lc) {
+                    return json!({
+                        "ok": false,
+                        "action": "switch_mode",
+                        "error": err,
+                    });
+                }
+                let mut patch = Map::new();
+                patch.insert("capture_mode".to_string(), json!(mode_lc));
+                if let Err(err) = crate::voice::fast_reply::merge_coordinator_config_at(
+                    self.voice_runtime.coordinator_config_path(),
+                    &patch,
+                ) {
+                    return json!({
+                        "ok": false,
+                        "action": "switch_mode",
+                        "error": err,
+                    });
+                }
+                json!({
+                    "ok": true,
+                    "action": "switch_mode",
+                    "mode": mode_lc,
+                })
+            }
+            other => json!({
+                "ok": false,
+                "error": format!("unsupported call_voice_control action: {other}"),
+            }),
+        }
+    }
+
+    /// Pillar 2 (`xdive_surface_chrome` / `call_chrome`):
+    /// Control xDive window chrome (undock, dock, show_everyone, focus_composer) via `trigger.operation`.
+    pub fn handle_call_chrome(&self, req: &Map<String, Value>, client: Option<&str>) -> Value {
+        let req_epoch = req.get("turn_epoch").and_then(Value::as_u64);
+        let effective_epoch = req_epoch.or_else(|| client.and_then(|c| self.actor_origin_epoch(c)));
+        if self.is_turn_epoch_stale(effective_epoch) {
+            return json!({
+                "ok": false,
+                "stale_turn": true,
+                "current_epoch": self.current_turn_epoch(),
+            });
+        }
+        let action = req
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let op = match action.as_str() {
+            "undock" => "undock",
+            "dock" => "dock",
+            "show_everyone" => "show_everyone",
+            "focus_composer" => "coordinator.focus",
+            other => {
+                return json!({
+                    "ok": false,
+                    "error": format!("unsupported call_chrome action: {other}"),
+                });
+            }
+        };
+        self.broadcast_ws(&json!({
+            "type": "trigger.operation",
+            "operation": op,
+            "op": op,
+            "source": client.unwrap_or("call_chrome"),
+            "args": {},
+        }));
+        json!({
+            "ok": true,
+            "action": action,
+            "operation": op,
+            "dispatched": true,
+        })
     }
 
     /// Takes them out of the pick for good. Their pins go with `unpin`, before anybody holds `inner`.
@@ -5162,7 +6831,12 @@ impl DaemonState {
     /// Says it as `actor` (`None`: xdive itself), in its voice or the one it asks for, as loud as the person wants it, and shows them when
     /// nobody can.
     pub fn say_aloud(&self, words: &str, voice: Option<&str>, actor: Option<&str>, silently: bool) -> Spoken {
-        let speaker = self.voice_runtime().speaker();
+        self.say_aloud_if(words, voice, actor, silently, &|| true)
+    }
+
+    /// The same, if it is still wanted when it is its turn.
+    pub fn say_aloud_if(&self, words: &str, voice: Option<&str>, actor: Option<&str>, silently: bool, is_wanted: &dyn Fn() -> bool) -> Spoken {
+        let speaker = self.speaker_for(actor);
         let who = actor.map(|actor| self.line_key(actor, &mut None));
         let whose = |engine: &str, usual: Option<&str>| self.voice_of_line(&speaker, engine, who.as_deref(), voice, usual);
         let change = RefCell::new(None);
@@ -5170,7 +6844,7 @@ impl DaemonState {
             // When another engine stands in, the person hears why.
             change.replace(self.identities.was_heard(who.as_deref().unwrap_or_default(), engine, voice).filter(|_| speaker.engine() == Some(engine)));
         };
-        let spoken = speaker.say_as(words, &whose, &heard, self.voice_volume(actor), silently).shown(self.computer_rpc());
+        let spoken = speaker.say_as(words, &whose, &heard, self.voice_volume(actor), silently, is_wanted).shown(self.computer_rpc());
         if let (true, Some(change), Some(who), Some(engine)) = (spoken.ok, change.take(), who, speaker.engine()) {
             // A return counts even while the app is away. A loss waits until somebody can be told.
             if (!change.active || self.computer_rpc().has_active_session()) && self.identities.was_told(&who, engine, &change) {
@@ -5178,6 +6852,21 @@ impl DaemonState {
             }
         }
         spoken
+    }
+
+    /// Who speaks for this AI now, at the speed the person wants from it.
+    fn speaker_for(&self, actor: Option<&str>) -> crate::voice::speaks_with::Speaker {
+        let cfg = crate::voice::fast_reply::read_coordinator_config_at(self.voice_runtime().coordinator_config_path());
+        self.voice_runtime().speaker().with_speed(crate::voice::speaks_with::speed_for_actor(&cfg, actor))
+    }
+
+    /// Makes the sound of what this AI says next, the way it will ask for it, so its voice begins at once.
+    pub(crate) fn makes_line_ready(&self, words: &str, actor: &str, sure: bool) {
+        let added = self.chats().key_of(actor).filter(|key| key.starts_with("peer:"));
+        let actor = added.as_deref().unwrap_or(actor);
+        if !self.voice_runtime().speaks_replies() || self.is_actor_muted(Some(actor)) || crate::said::is_a_dash(words) { return; }
+        let (speaker, who) = (self.speaker_for(Some(actor)), self.line_key(actor, &mut None));
+        speaker.makes_ready(words, &|engine, usual| self.voice_of_line(&speaker, engine, Some(&who), None, usual), sure);
     }
 
     pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {
@@ -6074,14 +7763,21 @@ impl DaemonState {
 
     /// The names by which the program of this row finds its chat again.
     fn where_of(&self, row: &Value, rules: &Value, catalog: &[Value]) -> Map<String, Value> {
-        let sid = row.get("session_id").and_then(|v| v.as_str());
+        let non_empty = |key: &str| {
+            row.get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let sid = non_empty("backing_session_id").or_else(|| non_empty("session_id"));
+        let harness = non_empty("backing_harness_id")
+            .or_else(|| non_empty("harness_id"))
+            .or_else(|| non_empty("kind"));
         let mut where_map = crate::wake::where_for_actor(
             row.get("where"),
             sid,
-            row.get("harness_id")
-                .or_else(|| row.get("kind"))
-                .and_then(|v| v.as_str()),
-            row.get("provider").and_then(|v| v.as_str()),
+            harness,
+            non_empty("provider"),
             rules,
             catalog,
         );
@@ -6145,28 +7841,60 @@ impl DaemonState {
 
     pub(crate) fn tell_among(&self, text: &str, targets: &[String], modality: &str, wakes: bool, among: &[String],
         speaker: Option<&crate::voice::speaker_gate::Speaker>) -> Vec<Value> {
+        self.tell_among_at(text, targets, modality, wakes, among, speaker, self.current_turn_epoch())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tell_among_at(
+        &self,
+        text: &str,
+        targets: &[String],
+        modality: &str,
+        wakes: bool,
+        among: &[String],
+        speaker: Option<&crate::voice::speaker_gate::Speaker>,
+        origin_epoch: u64,
+    ) -> Vec<Value> {
+        let bare = text;
         let text = format!("{text}{}{}", crate::wake::how_to_see_it(text), self.app_notes_block());
         let line = self.words_for_ai(&text, modality, speaker, modality == "voice" && self.voice_runtime().speaks_replies());
         if targets.is_empty() {
-            self.enqueue_heard_line(&line, targets);
+            self.enqueue_heard_line_with_epoch(&line, targets, origin_epoch);
             return Vec::new();
         }
         let mut told = Vec::new();
         for target in targets {
             self.tells_in_room(target, among);
             let mut words = line.clone();
+            let key = self.line_key(target, &mut None);
+            // Its quick half answers out loud, so what that hands on to its chat doesn't ask for it a second time.
+            let is_taken = || match modality {
+                "voice" => self.quick_half_takes(target, bare, &line, || self.words_for_ai(&text, modality, speaker, false)),
+                "text" | "typed" => self.quick_half_reads(target, bare, &line),
+                _ => false,
+            };
+            if wakes && !self.voice_runtime().listens_now(&key) && is_taken() {
+                told.push(json!({ "actor_id": target, "mode": "answers_at_once" }));
+                continue;
+            }
             if matches!(modality, "voice" | "text" | "typed") {
-                let key = self.line_key(target, &mut None);
                 self.room().add_notice(&key, &mut words);
+                if wakes { self.add_untold(&key, &mut words); }
             }
             let who = std::slice::from_ref(target);
-            let listening = !self.enqueue_heard_line(&words, who).is_empty();
+            let listening = !self.voice_runtime()
+                .enqueue_heard_line_at(&words, std::slice::from_ref(&key), origin_epoch).is_empty();
             if !wakes { continue; }
             if listening {
-                told.push(json!({ "actor_id": target, "mode": "heard" }));
+                let mut receipt = json!({ "actor_id": target, "mode": "heard" });
+                // A named target can change hands before the dispatch is pruned.
+                if self.exact_epoch_key(target) != key.to_ascii_lowercase() {
+                    receipt["canonical_key"] = json!(key);
+                }
+                told.push(receipt);
             } else {
                 let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
-                told.extend(self.dispatch_with_rules(who, &words, modality, rules, catalog));
+                told.extend(self.dispatch_with_rules_at(who, &words, modality, rules, catalog, origin_epoch));
             }
         }
         told
@@ -6175,12 +7903,18 @@ impl DaemonState {
     /// Queues what the person said for the AIs that listen. Whom it is for is decided here and once, by the lasting key of
     /// their chat: by the time somebody listens, a name or a connection can be another's. Back come those that listen now.
     pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) -> Vec<String> {
+        self.enqueue_heard_line_with_epoch(text, targets, self.current_turn_epoch())
+    }
+
+    /// Same as `enqueue_heard_line`, tagging the queued utterance with the caller's explicit `origin_epoch`
+    /// so concurrent user turns can never overwrite an earlier turn's epoch.
+    pub fn enqueue_heard_line_with_epoch(&self, text: &str, targets: &[String], origin_epoch: u64) -> Vec<String> {
         let mut listed: Option<Value> = None;
         let keys: Vec<String> = targets.iter().map(|who| self.line_key(who, &mut listed)).collect();
         let mut each = keys.clone();
         each.sort();
         each.dedup();
-        let have_it = self.voice_runtime().enqueue_heard_line(text, &each);
+        let have_it = self.voice_runtime().enqueue_heard_line_at(text, &each, origin_epoch);
         targets.iter().zip(keys).filter(|(_, key)| have_it.contains(key)).map(|(who, _)| who.clone()).collect()
     }
 
@@ -6201,22 +7935,101 @@ impl DaemonState {
 
     /// What a woken chat answered in writing stands beside its cursor, and with "Speak replies" on its first sentences are spoken
     /// (`answers` in `wake.json`). One that said something out loud itself since it was woken has answered already.
-    fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, woken_ms: i64, rules: &Value) {
+    fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, went_wrong: Option<&str>, woken_ms: i64, origin_epoch: u64, rules: &Value) {
         if crate::said::is_a_dash(answer) {
             return self.kept_quiet(actor_id);
         }
-        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
+        if self.is_actor_kicked(actor_id) {
             return;
         }
-        let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
-        let spoken = if self.voice_runtime().speaks_replies() { crate::wake::first_sentences(answer, most) } else { "" };
-        let aloud = crate::voice::fast_reply::sanitize_spoken_reply(spoken);
-        let ask = Map::from_iter([("text".to_string(), json!(answer)), ("aloud".to_string(), json!(aloud))]);
-        let (state, actor_id) = (Arc::clone(self), actor_id.to_string());
+        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) || self.quick_half_tells(actor_id, answer, went_wrong, rules) {
+            return;
+        }
+        let Some((actor, aloud)) = self.shows_answer(actor_id, answer, origin_epoch, rules) else { return };
+        let state = Arc::clone(self);
         // Speaking takes a while, and what the person writes meanwhile doesn't wait for it.
+        // Re-check staleness right before playing speech so stale-turn suppression applies ONLY to audio.
         let _ = std::thread::Builder::new()
             .name("xdive-say-answer".to_string())
-            .spawn(move || crate::socket::dispatch_op(&state, "say", &ask, Some(&actor_id), None));
+            .spawn(move || {
+                if origin_epoch > 0 && state.has_newer_words(&actor, origin_epoch) {
+                    return;
+                }
+                state.says_in_turn(&aloud, &actor);
+            });
+    }
+
+    /// The whole answer stands beside its cursor, also when it has been told something newer meanwhile. Gives back who says what of it.
+    fn shows_answer(&self, actor_id: &str, answer: &str, origin_epoch: u64, rules: &Value) -> Option<(String, String)> {
+        let added = self.chats().key_of(actor_id).filter(|key| key.starts_with("peer:"));
+        let effective_actor = added.as_deref().unwrap_or(actor_id);
+        if self.is_actor_muted(Some(effective_actor)) {
+            return None;
+        }
+        let speaker_name = self
+            .who(effective_actor)
+            .map(|w| w.call_name)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if matches!(effective_actor, "" | "client") {
+                    "Peer".to_string()
+                } else {
+                    effective_actor.to_string()
+                }
+            });
+        let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
+        let is_late_now = origin_epoch > 0 && self.has_newer_words(effective_actor, origin_epoch);
+        let spoken = if self.voice_runtime().speaks_replies() && !is_late_now {
+            crate::wake::first_sentences(answer, most)
+        } else {
+            ""
+        };
+        let aloud = crate::voice::fast_reply::sanitize_spoken_reply(spoken);
+
+        // Always publish the written answer synchronously so a newer same-actor turn arriving
+        // before the async speech thread runs can NEVER discard the written reply!
+        // Run room answer bookkeeping (`has_answered` + room memory) for EVERY published answer
+        // (written OR spoken), independent of `!aloud.is_empty()` so speech-disabled or
+        // speech-suppressed replies never strand `has_answered = false`.
+        if !effective_actor.is_empty() {
+            let room_words = if aloud.is_empty() {
+                crate::wake::first_sentences(answer, most)
+            } else {
+                &aloud
+            };
+            self.spoke_in_room(effective_actor, &speaker_name, room_words);
+        }
+        let id = format!("say:{}", now_epoch_ms());
+        self.broadcast_ws(&json!({ "type": "desk:event", "event": {
+            "id": id,
+            "mine": false,
+            "actor_id": effective_actor,
+            "speaker_id": effective_actor,
+            "speaker_name": speaker_name,
+            "text": answer,
+            "modality": "voice",
+            "partial": false,
+        } }));
+
+        (!aloud.is_empty()).then(|| (effective_actor.to_string(), aloud))
+    }
+
+    /// The whole answer stands beside its cursor, and its first sentences are said. It takes as long as saying them. When it isn't `aloud`,
+    /// they can still read it, and nobody talks over what they are at now.
+    pub(crate) fn says_answer(&self, actor_id: &str, answer: &str, origin_epoch: u64, rules: &Value, aloud: bool) {
+        if let Some((actor, words)) = self.shows_answer(actor_id, answer, origin_epoch, rules).filter(|_| aloud) {
+            self.says_in_turn(&words, &actor);
+        }
+    }
+
+    /// Says these words of an answer when it's its turn, unless they have told it something newer by then.
+    fn says_in_turn(&self, words: &str, actor: &str) {
+        let (began, turn, newest) = (Instant::now(), self.current_turn_epoch(), self.newest_words());
+        let is_wanted = || {
+            self.hears_them_out(began, newest);
+            !self.has_newer_words(actor, turn)
+        };
+        let _ = self.say_aloud_if(words, None, Some(actor), false, &is_wanted);
     }
 
     pub fn dispatch_wake_or_steer(
@@ -6233,6 +8046,13 @@ impl DaemonState {
     pub(crate) fn dispatch_with_rules(
         &self, targets: &[String], text: &str, modality: &str, rules: Value, catalog: Vec<Value>,
     ) -> Vec<Value> {
+        self.dispatch_with_rules_at(targets, text, modality, rules, catalog, self.current_turn_epoch())
+    }
+
+    pub(crate) fn dispatch_with_rules_at(
+        &self, targets: &[String], text: &str, modality: &str, rules: Value, catalog: Vec<Value>,
+        origin_epoch: u64,
+    ) -> Vec<Value> {
         let run_limit = crate::wake::run_limit(&rules, false);
         let sp = crate::wake::search_path(None, &rules);
         let mut receipts: Vec<Value> = Vec::new();
@@ -6247,7 +8067,7 @@ impl DaemonState {
                 }));
                 continue;
             }
-            let (actor_id, display_name, where_map, folder) = self.resolve_actor_where(raw_target);
+            let (actor_id, display_name, mut where_map, folder) = self.resolve_actor_where(raw_target);
             let mut post_keys = vec![actor_id.clone(), display_name.clone()];
             for field in ["thread_id", "session_id", "client", "id"] {
                 if let Some(s) = where_map.get(field).and_then(|v| v.as_str()) {
@@ -6283,22 +8103,54 @@ impl DaemonState {
                     let cl = c.to_ascii_lowercase();
                     cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
                 }) || peer.harness_kind.eq_ignore_ascii_case("stream"));
+                let mut effective_harness = adapter.to_string();
                 if is_stream {
-                    let resolved_engine = self
-                        .voice_runtime
-                        .resolve_voice_engine_entry(peer.adapter_id.as_deref());
-                    let is_local_cascade = resolved_engine
+                    // Check local voice transport identity FIRST before attempting direct `transport.send_text`,
+                    // because `LocalCascadeTransport::send_text` only emits `TranscriptIn` without generating a reply.
+                    // Pillar 1 (Zero custom memory in xDive): local Parakeet + Kokoro/Caramel peers and any voice peer
+                    // with a backing harness route through their real harness in `agent-harnesses.json` / `wake.json`.
+                    let voice_tid = peer.voice_transport_id.as_deref().or(peer.adapter_id.as_deref());
+                    let resolved_engine = self.voice_runtime.resolve_voice_engine_entry(voice_tid);
+                    let uses_local_voice_transport = resolved_engine
                         .as_ref()
                         .and_then(|e| e.get("wire_dialect").and_then(|v| v.as_str()))
                         == Some("local_cascade_inproc");
-                    if is_local_cascade {
-                        receipts.push(json!({
-                            "actor_id": peer.id,
-                            "mode": "local_cascade_inproc",
-                            "handled_by": "voice_runtime",
-                            "words": text,
-                        }));
+                    if uses_local_voice_transport || peer.backing_harness_id.is_some() {
+                        effective_harness = self.resolve_backing_harness_for_voice_peer(peer);
+                        if let Some(bsid) = peer
+                            .backing_session_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| peer.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                        {
+                            where_map = crate::wake::where_for_actor(
+                                None,
+                                Some(bsid),
+                                Some(&effective_harness),
+                                None,
+                                &rules,
+                                &catalog,
+                            );
+                        }
                     } else {
+                        // Active connected full-duplex neural transport in `self.peer_streams`
+                        let live_transport = self
+                            .peer_streams
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.get(&peer.id).and_then(|slot| slot.current_transport()));
+                        if let Some(transport) = live_transport {
+                            let delivered = transport.send_text(text).is_ok();
+                            receipts.push(json!({
+                                "actor_id": peer.id,
+                                "mode": "live_ws_stream",
+                                "handled_by": "peer_streams",
+                                "delivered": delivered,
+                                "turn_epoch": origin_epoch,
+                            }));
+                            continue;
+                        }
                         receipts.push(json!({
                             "actor_id": peer.id,
                             "mode": "setup_required",
@@ -6308,11 +8160,14 @@ impl DaemonState {
                                 "no_live_stream_endpoint"
                             },
                         }));
+                        continue;
                     }
-                    continue;
                 }
 
-                argv = if let Some(mut words) = own_command {
+                argv = if !where_map.is_empty() {
+                    harness = Some(effective_harness.clone());
+                    crate::wake::resolve_command(&where_map, &rules, &catalog, true, None, None)
+                } else if let Some(mut words) = own_command {
                     Self::resolve_binary_path(&words[0], Some(&sp)).map(|bin| {
                         words[0] = bin.to_string_lossy().into_owned();
                         let values = HashMap::from([
@@ -6323,19 +8178,27 @@ impl DaemonState {
                     })
                 } else {
                     own = None;
-                    harness = Some(adapter.to_string());
-                    crate::wake::resolve_spawn_command(&rules, &catalog, peer.workdir.as_deref(), Some(&peer.name), Some(adapter), None, None, None, None, None)
+                    harness = Some(effective_harness.clone());
+                    crate::wake::resolve_spawn_command(&rules, &catalog, peer.workdir.as_deref(), Some(&peer.name), Some(&effective_harness), None, None, None, None, None)
                 };
                 if argv.is_none() {
                     receipts.push(json!({
                         "actor_id": peer.id, "mode": "setup_required",
                         "reason": if is_own { "binary_not_found" } else { "no_command" },
+                        "backing_harness_id": effective_harness,
+                        "turn_epoch": origin_epoch,
                     }));
                     continue;
                 }
             }
             let Some(argv) = argv else {
-                receipts.push(json!({ "actor_id": actor_id, "mode": "inbox_only", "reason": "binary_not_found" }));
+                receipts.push(json!({
+                    "actor_id": actor_id,
+                    "mode": "inbox_only",
+                    "reason": "binary_not_found",
+                    "backing_harness_id": peer.as_ref().and_then(|p| p.backing_harness_id.clone()),
+                    "backing_session_id": peer.as_ref().and_then(|p| p.backing_session_id.clone()),
+                }));
                 continue;
             };
             let route = crate::wake::route_for(&where_map, &rules, &catalog, true, None, None);
@@ -6358,6 +8221,8 @@ impl DaemonState {
 
             // One that xdive starts has a new connection for each turn, and is still one chat: what is said to it waits for its turn.
             let key_bg = self.line_key(&actor_id, &mut None);
+            self.record_actor_turn_epoch(&actor_id, origin_epoch);
+            self.record_actor_turn_epoch(&key_bg, origin_epoch);
             let scoped = self.scoped_chat(&key_bg);
             {
                 let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -6369,9 +8234,13 @@ impl DaemonState {
             let inner = Arc::clone(&self.inner);
             let identities = Arc::clone(&self.identities);
             let catalog = catalog.clone();
+            let is_xdive_partner = peer.as_ref().is_some_and(Self::is_xdive_partner);
+            let local_url = self.local_http_url();
             let peer_id = peer.map(|peer| peer.id);
             let says = rules["failures"]["says"].as_str().unwrap_or("{why}").replace("{app}", app.as_deref().unwrap_or(&display_name));
             let service_bg = Arc::clone(&self.surfaces_party);
+            let mailbox_epochs_bg = Arc::clone(&self.mailbox_queued_epochs);
+            let data_dir_bg = self.data_dir_resolved();
             let actor_bg = actor_id.clone();
             let rules_bg = rules.clone();
             let sp_bg = sp.clone();
@@ -6380,34 +8249,55 @@ impl DaemonState {
             let by_command = {
                 let (words, actor_id, key_bg) = (words.clone(), actor_id.clone(), key_bg.clone());
                 move || {
-                    let mb = wake_mailbox_call(&wake_bg, &inner, &json!({
-                        "op": "enqueue_or_dispatch",
-                        "chat": scoped,
-                        "words": words,
-                        "argv": argv,
-                        "now_ms": now_epoch_ms(),
-                        "has_steer": steer_opt.is_some(),
-                        "max_chars": 8000,
-                        "include_monotonic_offsets": true,
-                    }));
+                    let (mb, superseded_ep) = {
+                        let mut q_epochs = mailbox_epochs_bg.lock().unwrap_or_else(|e| e.into_inner());
+                        let mb = wake_mailbox_call(&wake_bg, &inner, &json!({
+                            "op": "enqueue_or_dispatch",
+                            "chat": scoped,
+                            "words": words,
+                            "argv": argv,
+                            "now_ms": now_epoch_ms(),
+                            "has_steer": steer_opt.is_some(),
+                            "max_chars": 8000,
+                            "include_monotonic_offsets": true,
+                        }));
+                        let superseded = if mb["action"].as_str() == Some("coalesced") && origin_epoch > 0 {
+                            DaemonState::upsert_coalesced_epoch(&mut q_epochs, &scoped, origin_epoch)
+                        } else {
+                            None
+                        };
+                        (mb, superseded)
+                    };
                     let action = mb["action"].as_str().unwrap_or("dispatch");
                     if action == "coalesced" {
-                        return json!({ "actor_id": actor_id, "mode": "coalesced" });
+                        if let Some(prev_ep) = superseded_ep {
+                            if let Some(state) = service_bg.owner() {
+                                state.complete_actor_turn_epoch(&actor_id, prev_ep);
+                                state.complete_actor_turn_epoch(&key_bg, prev_ep);
+                                state.release_actor_user_turn_grant(&actor_id, prev_ep);
+                            }
+                        }
+                        return json!({ "actor_id": actor_id, "mode": "coalesced", "turn_epoch": origin_epoch });
                     }
                     let is_steer = action == "steer";
                     let launch_argv = if is_steer { steer_opt.unwrap_or(argv) } else { argv };
                     let launch_words = mb["words"].as_str().unwrap_or(&words).to_string();
                     let receipt = if own.is_some() {
-                        json!({ "actor_id": actor_id, "mode": "wake", "dispatched": true })
+                        json!({ "actor_id": actor_id, "mode": "wake", "dispatched": true, "turn_epoch": origin_epoch })
                     } else {
-                        json!({ "actor_id": actor_id, "mode": if is_steer { "steer" } else { "wake" }, "argv": launch_argv })
+                        json!({ "actor_id": actor_id, "mode": if is_steer { "steer" } else { "wake" }, "argv": launch_argv, "turn_epoch": origin_epoch })
                     };
                     let _ = std::thread::Builder::new()
                         .name(format!("xdive-wake-{}", actor_id.chars().take(16).collect::<String>()))
                         .spawn(move || {
                             let mut todo_argv = launch_argv;
                             let mut todo_words = Some(launch_words);
+                            let mut active_epoch = origin_epoch;
                             let mut is_first = true;
+                            let mut sent_ms = now_epoch_ms();
+                            let is_over = |began_ms: i64, next: &str| {
+                                if let Some(state) = service_bg.owner() { state.live_halves().turn_is_over(&key_bg, began_ms, next); }
+                            };
                             while let Some(w) = todo_words.take() {
                                 // A message can have been queued before the first turn told us which chat to continue.
                                 let mut starting = harness.is_some();
@@ -6415,7 +8305,12 @@ impl DaemonState {
                                     let session = {
                                         let guard = inner.read().unwrap_or_else(|e| e.into_inner());
                                         let Some(peer) = guard.spawned_peers.get(id) else { break };
-                                        peer.session_id.clone()
+                                        peer.backing_session_id
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            .or_else(|| peer.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                                            .map(String::from)
                                     };
                                     if let (Some(app), Some(session)) = (&harness, session) {
                                         let place = crate::wake::where_for_actor(None, Some(&session), Some(app), None, &rules_bg, &catalog);
@@ -6426,15 +8321,52 @@ impl DaemonState {
                                         }
                                     }
                                 }
-                                let sent_ms = now_epoch_ms();
+                                sent_ms = now_epoch_ms();
                                 // What was said while it answered it may have heard by listening. Then there is nothing left to send it.
                                 let has_it = !std::mem::take(&mut is_first) && !voice_bg.is_news(&key_bg, &w);
-                                let (res, failed) = if has_it { (None, None) } else {
+                                let local_session = !has_it && DaemonState::should_inject_local_session_env(
+                                    own.as_ref(),
+                                    harness.as_deref(),
+                                    route.as_ref(),
+                                    &todo_argv,
+                                    Some(&sp_bg),
+                                );
+                                // A separately started session may still use its explicitly supplied address.
+                                let manual_url = local_session && !is_xdive_partner && std::env::var("XDIVE_LOCAL_LLM_URL").is_ok_and(|url| !url.trim().is_empty());
+                                let choice = (local_session && !manual_url).then(|| crate::voice::thinks_with::chosen_now(&voice_bg));
+                                let scoped_local_env = local_session.then(|| DaemonState::local_session_child_env_for(choice.as_ref(), &local_url, &data_dir_bg));
+                                let asks = local_session.then(|| service_bg.owner().map_or_else(
+                                    || crate::voice::thinks_with::asks_its_own_session(choice.as_ref(), crate::voice::thinks_with::HOW_IT_TALKS, &w, None),
+                                    |state| state.asks_its_own_session(choice.as_ref(), &w, active_epoch),
+                                ));
+                                let progress = matches!(choice, Some(crate::voice::thinks_with::Choice::ThisMac)).then(|| {
+                                    let (done, wait) = mpsc::channel::<()>();
+                                    let owner = Arc::clone(&service_bg);
+                                    let epoch = active_epoch;
+                                    let _ = std::thread::Builder::new().name("xdive-preparing-voice".into()).spawn(move || {
+                                        if wait.recv_timeout(Duration::from_millis(700)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                                            if let Some(state) = owner.owner() {
+                                                state.preparing_local_answer(epoch);
+                                            }
+                                        }
+                                    });
+                                    done
+                                });
+                                let (res, mut failed) = if has_it { (None, None) } else {
                                     voice_bg.send_as_message(&key_bg, &w, || {
                                         let (res, failed) = crate::wake::go_on(&todo_argv, anew.as_ref(), |argv| {
                                             let is_here = || peer_id.as_ref().is_none_or(|id| inner.read().unwrap_or_else(|e| e.into_inner()).spawned_peers.contains_key(id));
                                             let who = peer_id.as_deref().map(|id| (id, &is_here as &dyn Fn() -> bool));
-                                            let res = crate::wake::run_for(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref(), who, own.as_ref());
+                                            let res = crate::wake::run_for_with_env(
+                                                argv,
+                                                Some(asks.as_deref().unwrap_or(&w)),
+                                                run_limit,
+                                                Some(&sp_bg),
+                                                folder.as_deref(),
+                                                who,
+                                                own.as_ref(),
+                                                scoped_local_env.as_deref(),
+                                            );
                                             let failed = res.why_not(&ok_codes, &rules_bg);
                                             (res, failed)
                                         });
@@ -6442,51 +8374,110 @@ impl DaemonState {
                                         ((Some(res), failed), went_well)
                                     })
                                 };
+                                drop(progress);
                                 if is_steer {
+                                    if let Some(state) = service_bg.owner() {
+                                        if failed.is_none() {
+                                            // The steer delivered this turn INTO the already-running session:
+                                            // promote the active run's epoch to `active_epoch` so its next
+                                            // `xdive_say` answering both messages in one run is not refused.
+                                            state.promote_steered_actor_turn_epoch(&actor_bg, active_epoch);
+                                        } else {
+                                            state.complete_actor_turn_epoch(&actor_bg, active_epoch);
+                                            state.complete_actor_turn_epoch(&key_bg, active_epoch);
+                                            state.release_actor_user_turn_grant(&actor_bg, active_epoch);
+                                        }
+                                    }
                                     break;
                                 }
                                 if let Some(id) = &peer_id {
                                     let mut guard = inner.write().unwrap_or_else(|e| e.into_inner());
                                     // Never put it back, or answer for it, after the person took it out.
                                     let Some(peer) = guard.spawned_peers.get_mut(id) else { break };
-                                    if let Some(res) = res.as_ref().filter(|_| starting && failed.is_none() && peer.session_id.is_none()) {
-                                        if let Err(why) = peer.keep_chat(&res.stdout, &catalog, &identities) {
+                                    if let Some(res) = res.as_ref().filter(|_| {
+                                        starting
+                                            && failed.is_none()
+                                            && (peer.session_id.is_none() || peer.backing_session_id.is_none())
+                                    }) {
+                                        if let Err(why) = peer.keep_chat(&res.stdout, harness.as_deref(), &catalog, &identities) {
                                             eprintln!("xdive-daemon: could not save the chat of {id}: {why}");
                                         }
                                     }
                                 }
                                 // A program that ends before its chat has answered has no answer. One that failed says why.
+                                let learned = choice.as_ref().and_then(|choice| {
+                                    let said = res.as_ref().and_then(|res| serde_json::from_str(res.stdout.trim()).ok()).unwrap_or_default();
+                                    crate::voice::thinks_with::learns_from_its_own_session(choice, &said)
+                                }).filter(|_| failed.is_some());
+                                let in_plain_words = learned.is_some();
+                                if let Some(why) = &learned { failed = Some(why.words.clone()); }
                                 let answer = match &failed {
+                                    Some(why) if in_plain_words => Some(why.clone()),
                                     Some(why) => Some(says.replace("{why}", why)),
                                     None if harness.is_some() || own.is_some() => res.as_ref().and_then(crate::wake::SubprocessResult::first_answer),
                                     None => route.as_ref().filter(|_| blocks_until_complete).and_then(|route| res.as_ref()?.answer(route)),
                                 };
-                                let mut step = wake_mailbox_call(
-                                    &wake_bg,
-                                    &inner,
-                                    &json!({
-                                        "op": "finish_dispatch_and_next",
-                                        "chat": scoped,
-                                        "now_ms": now_epoch_ms(),
-                                        "failed": failed,
-                                        "blocks_until_turn_complete": blocks_until_complete,
-                                        "include_monotonic_offsets": true,
-                                    }),
-                                );
-                                if let (Some(answer), Some(state)) = (answer, service_bg.owner()) {
-                                    state.say_its_answer(&actor_bg, &answer, sent_ms, &rules_bg);
+                                let (step, next_ep) = {
+                                    let mut q_epochs = mailbox_epochs_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                    let mut step = wake_mailbox_call(
+                                        &wake_bg,
+                                        &inner,
+                                        &json!({
+                                            "op": "finish_dispatch_and_next",
+                                            "chat": scoped,
+                                            "now_ms": now_epoch_ms(),
+                                            "failed": failed,
+                                            "blocks_until_turn_complete": blocks_until_complete,
+                                            "include_monotonic_offsets": true,
+                                        }),
+                                    );
+                                    // What was said while this turn went wrong still waits, and gets a try of its own.
+                                    if failed.is_some() && step["action"] != "dispatch_next" {
+                                        step = wake_mailbox_call(&wake_bg, &inner, &json!({ "op": "drain_next_for_idle", "chat": scoped, "now_ms": now_epoch_ms(), "include_monotonic_offsets": true }));
+                                    }
+                                    let next_ep = if matches!(step["action"].as_str(), Some("dispatch_next" | "dispatch")) {
+                                        q_epochs.remove(&scoped)
+                                    } else {
+                                        None
+                                    };
+                                    (step, next_ep)
+                                };
+                                let goes_on = matches!(step["action"].as_str(), Some("dispatch_next" | "dispatch"));
+                                is_over(sent_ms, step["words"].as_str().filter(|_| goes_on).unwrap_or_default());
+                                if let Some(state) = service_bg.owner() {
+                                    if let Some(why) = learned.filter(|_| is_xdive_partner) {
+                                        if crate::voice::fast_reply::show_reply(&state, "xdive", "xdive", &why.words, Some(why.cause))
+                                            && !state.is_turn_epoch_stale(Some(active_epoch))
+                                        {
+                                            let state = Arc::clone(&state);
+                                            let epoch = active_epoch;
+                                            let _ = std::thread::Builder::new().name("xdive-say-problem".into()).spawn(move || {
+                                                state.say_aloud_if(&why.words, None, None, false, &|| !state.is_turn_epoch_stale(Some(epoch)));
+                                            });
+                                        }
+                                    } else if let Some(answer) = answer {
+                                        state.say_its_answer(&actor_bg, &answer, failed.as_deref(), sent_ms, active_epoch, &rules_bg);
+                                    }
+                                    let removed = state.complete_actor_turn_epoch(&actor_bg, active_epoch)
+                                        | state.complete_actor_turn_epoch(&key_bg, active_epoch);
+                                    state.release_actor_user_turn_grant(&actor_bg, active_epoch);
+                                    // If a steer promoted this run past `active_epoch` and no further queued
+                                    // turn is starting, retire the promoted epoch now that the run finished.
+                                    if !removed && !matches!(step["action"].as_str(), Some("dispatch_next" | "dispatch")) {
+                                        state.complete_latest_actor_turn(&actor_bg);
+                                    }
                                 }
-                                // What was said while this turn went wrong still waits, and gets a try of its own.
-                                if failed.is_some() && step["action"] != "dispatch_next" {
-                                    step = wake_mailbox_call(&wake_bg, &inner, &json!({ "op": "drain_next_for_idle", "chat": scoped, "now_ms": now_epoch_ms(), "include_monotonic_offsets": true }));
-                                }
-                                if matches!(step["action"].as_str(), Some("dispatch_next" | "dispatch")) {
+                                if goes_on {
                                     todo_words = step["words"].as_str().map(String::from);
                                     if let Some(next) = step["argv"].as_array().filter(|args| !args.is_empty()) {
                                         todo_argv = next.iter().filter_map(|v| v.as_str().map(String::from)).collect();
                                     }
+                                    if let Some(next_ep) = next_ep {
+                                        active_epoch = next_ep;
+                                    }
                                 }
                             }
+                            is_over(sent_ms, "");
                         });
                     receipt
                 }
@@ -6500,23 +8491,40 @@ impl DaemonState {
             let rules = rules.clone();
             let actor = actor_id.clone();
             let was_news = voice.is_news(&key_bg, &words);
+            let key_door = key_bg.clone();
             let started = std::thread::Builder::new().name("xdive-door".into()).spawn(move || {
-                let still_new = || !was_news || voice.is_news(&key_bg, &words);
+                let retire_door = || {
+                    if let Some(state) = service.owner() {
+                        state.complete_actor_turn_epoch(&actor, origin_epoch);
+                        state.complete_actor_turn_epoch(&key_door, origin_epoch);
+                        state.release_actor_user_turn_grant(&actor, origin_epoch);
+                        state.live_halves().is_through_with(&key_door, &words);
+                    }
+                };
+                let still_new = || !was_news || voice.is_news(&key_door, &words);
                 if !still_new() {
+                    retire_door();
                     return;
                 }
-                let sent = voice.send_as_message(&key_bg, &words, || {
+                let sent = voice.send_as_message(&key_door, &words, || {
                     let sent = crate::doors::go_in(&door, &where_map, &words, |answer| {
                         if let Some(state) = service.owner() {
-                            state.say_its_answer(&actor, &answer.text, answer.woken_ms, &rules);
+                            state.say_its_answer(&actor, &answer.text, None, answer.woken_ms, origin_epoch, &rules);
                         }
                     }).is_ok();
                     (sent, sent)
                 });
                 if !sent && still_new() {
                     by_command();
+                } else {
+                    retire_door();
                 }
             });
+            if started.is_err() {
+                self.complete_actor_turn_epoch(&actor_id, origin_epoch);
+                self.complete_actor_turn_epoch(&key_bg, origin_epoch);
+                self.release_actor_user_turn_grant(&actor_id, origin_epoch);
+            }
             receipts.push(json!({
                 "actor_id": actor_id,
                 "mode": if started.is_ok() { "door" } else { "inbox_only" },
@@ -6632,6 +8640,10 @@ impl DaemonState {
             capabilities: extract_string_list(row.get("capabilities")).unwrap_or_default(),
             workdir: project.map(String::from),
             session_id: Some(session.to_string()),
+            voice_transport_id: None,
+            backing_harness_id: Some(harness.to_string()),
+            backing_session_id: Some(session.to_string()),
+            backing_model: None,
             context_profile: None,
             status: "idle".to_string(),
             created_at_ms: now_epoch_ms(),
@@ -8112,6 +10124,11 @@ impl DaemonState {
         if !Self::may_look_at_this_computer() {
             return Err("this service does not look at this computer".to_string());
         }
+        self.ask_the_records(req)
+    }
+
+    /// `tool:actor-rows-from-ai-sessions` reads what the AIs' own programs keep.
+    pub(crate) fn ask_the_records(&self, req: &Value) -> Result<Value, String> {
         let engine = self.engines.actor_discovery.as_ref().ok_or("libactor_discovery.dylib not loaded")?;
         engine.call(engine.doing_json, req)
     }
@@ -8192,6 +10209,8 @@ impl DaemonState {
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+
+        let opens = opt_trimmed_string(raw.get("opens"));
 
         if text.trim().is_empty() && source_refs.is_empty() && worker_id.is_none() {
             return Err(DaemonError::BadRequest(
@@ -8348,6 +10367,9 @@ impl DaemonState {
                 if reply_to.is_some() {
                     ev.reply_to = reply_to;
                 }
+                if opens.is_some() {
+                    ev.opens = opens;
+                }
                 if !source_refs.is_empty() {
                     ev.source_refs = source_refs;
                 }
@@ -8377,6 +10399,7 @@ impl DaemonState {
                     worker_id,
                     decision_id,
                     reply_to,
+                    opens,
                     source_refs,
                     mentions,
                 };
@@ -9948,8 +11971,21 @@ impl DaemonState {
     pub fn set_voice_gate(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let enabled =
             crate::hub_lifecycle::voice_gate_validate(req).map_err(DaemonError::BadRequest)?;
+        let knows_a_voice = self.voice_runtime().knows_a_voice();
+        // Microphone routing and verified target snapshots read the gate under
+        // the streams lock. Retire old inboxes before either can see it off.
+        let mut streams = self.peer_streams.lock().unwrap_or_else(|e| e.into_inner());
         let mut guard = self.inner.write().unwrap();
+        if knows_a_voice && guard.voice_gate_enabled != enabled {
+            self.live_input_epoch.fetch_add(1, Ordering::AcqRel);
+        }
         guard.voice_gate_enabled = enabled;
+        if !enabled {
+            for slot in streams.values_mut() {
+                slot.discard_verified_audio();
+            }
+        }
+        drop(streams);
         self.persist_profiles_unlocked(
             &guard.profiles,
             guard.active_profile_id.as_deref(),
@@ -9998,6 +12034,7 @@ mod unit_tests {
         let mut state = DaemonState::new(cfg);
         let echo = Arc::clone(state.tts_echo());
         state.voice_runtime = Arc::new(crate::voice::VoiceRuntime::new_with_config_path(vec![dir.clone()], echo, dir.join("voice-config.json")));
+        state.voice_runtime.use_mock_speakers(vec![url]);
         let state = Arc::new(state);
         let (app, shown) = mpsc::channel();
         state.computer_rpc().attach_session("app", app);
@@ -10319,15 +12356,379 @@ mod unit_tests {
         assert!(state.place_sticker(bad_req.as_object().unwrap(), "person").is_err());
     }
 
+    /// The person talks on, to this AI or to another one, while an AI still works on what they asked before. What it brings is theirs all the same.
+    #[test]
+    fn what_an_ai_worked_on_reaches_a_person_who_talked_on_meanwhile() {
+        let (dir, state) = make_isolated_peer_state("late-answer");
+        let state = Arc::new(state);
+        let (_, events) = state.subscribe_ws();
+        let comes = |words: &str| std::iter::from_fn(|| events.recv_timeout(std::time::Duration::from_secs(2)).ok()).any(|event| event.contains(words));
+        let brings = |words: &str, asked| state.say_its_answer("bot", words, None, now_epoch_ms(), asked, &json!({}));
+        let asked = state.open_user_turn(&["bot".to_string()], false, false);
+        brings("This came at once.", asked);
+        assert!(comes("This came at once."), "nobody said anything in between");
+        state.open_user_turn(&["another".to_string()], false, false);
+        brings("The song is ready.", asked);
+        assert!(comes("The song is ready."), "they had only said something to another AI");
+        state.revoke_user_turn();
+        brings("The film is ready too.", asked);
+        assert!(comes("The film is ready too."), "they had only cut off another AI");
+        state.open_user_turn(&["bot".to_string()], false, false);
+        brings("The first page is written.", asked);
+        assert!(comes("The first page is written."), "it was told something newer, and they still want to read what it did");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// An AI that says something itself is heard, unless it has been told something newer or to stop.
+    #[test]
+    fn an_ai_can_speak_by_itself_after_the_person_talked_with_others() {
+        let (dir, state) = make_isolated_peer_state("speaks-later");
+        let says = || crate::socket::dispatch_op(&state, "say", json!({ "text": "It is done.", "synthesize_only": true }).as_object().unwrap(), Some("bot"), None).unwrap()["stale_turn"] != true;
+        let asked = state.open_user_turn(&["bot".to_string()], false, false);
+        assert!(says());
+        state.open_user_turn(&["another".to_string()], false, false);
+        assert!(says(), "still at work, and they talked with another AI");
+        state.complete_actor_turn_epoch("bot", asked);
+        state.revoke_user_turn();
+        assert!(says(), "long done, and they cut off another AI");
+        state.open_user_turn(&["bot".to_string()], false, false);
+        state.revoke_user_turn();
+        assert!(!says(), "they told it to stop");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A chat at work on one message can hear a second one in the same run. What it says then answers both, so it isn't refused.
+    /// When they tell it to stop, it still stops.
+    #[test]
+    fn a_chat_that_heard_a_second_message_mid_run_can_still_say_its_answer() {
+        let (dir, state) = make_isolated_peer_state("mid-run-heard");
+        let says = || {
+            crate::socket::dispatch_op(
+                &state,
+                "say",
+                json!({ "text": "Both done.", "synthesize_only": true })
+                    .as_object()
+                    .unwrap(),
+                Some("bot"),
+                None,
+            )
+            .unwrap()["stale_turn"]
+                != true
+        };
+
+        // 1. Steered mid-run: Turn 1 started, Turn 2 steered into the same run -> `promote_steered_actor_turn_epoch`
+        let _ep1 = state.open_user_turn(&["bot".to_string()], false, false);
+        let ep2 = state.open_user_turn(&["bot".to_string()], false, false);
+        state.promote_steered_actor_turn_epoch("bot", ep2);
+        assert!(says(), "steered chat answering both Turn 1 and Turn 2 in one run must be heard");
+        state.complete_latest_actor_turn("bot");
+
+        // 2. Woken on Turn 1, calls `listen` mid-run and hears Turn 2 -> `begin_heard_turn` advances to `ep4`
+        let _ep3 = state.open_user_turn(&["bot".to_string()], false, false);
+        let ep4 = state.open_user_turn(&["bot".to_string()], false, false);
+        let _ = state.enqueue_heard_line("second message while working", &["bot".to_string()]);
+        let heard = crate::socket::dispatch_op(
+            &state,
+            "listen",
+            json!({ "name": "bot", "timeout_s": 0.2 }).as_object().unwrap(),
+            Some("bot"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(heard["heard"], true);
+        assert_eq!(heard["turn_epoch"], json!(ep4));
+        assert!(says(), "chat that heard Turn 2 mid-run via listen must be heard on say");
+
+        // 3. Explicit cut-off (`revoke_user_turn`) still stops it!
+        state.revoke_user_turn();
+        assert!(!says(), "cut-off after mid-run promotion must still fence stale say");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Bug 5: Written late answers from `say_its_answer` are ALWAYS published synchronously as `desk:event`
+    /// even when a newer same-actor turn has already arrived (stale-turn suppression applies ONLY to speech).
+    #[test]
+    fn late_written_answer_is_published_synchronously_even_when_same_actor_has_newer_turn() {
+        let (dir, state) = make_isolated_peer_state("late-written-sync");
+        let state = Arc::new(state);
+        let (_, events) = state.subscribe_ws();
+        let ep1 = state.open_user_turn(&["bot".to_string()], false, false);
+        let _ep2 = state.open_user_turn(&["bot".to_string()], false, false);
+        assert!(state.has_newer_words("bot", ep1));
+        state.say_its_answer(
+            "bot",
+            "Finished Turn 1 report even though Turn 2 arrived.",
+            None,
+            now_epoch_ms(),
+            ep1,
+            &json!({}),
+        );
+        // Written desk:event MUST already be in the broadcast channel synchronously!
+        let got = events
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .expect("written late answer must be published synchronously without async drop");
+        assert!(
+            got.contains("Finished Turn 1 report even though Turn 2 arrived."),
+            "expected written late answer in desk:event, got: {got}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_dash_is_neither_said_nor_shown() {
         let (dir, state) = make_isolated_peer_state("dash");
         let state = Arc::new(state);
         let (_, events) = state.subscribe_ws();
-        state.say_its_answer("bot", " - ", now_epoch_ms(), &Value::Null);
+        state.say_its_answer("bot", " - ", None, now_epoch_ms(), 0, &Value::Null);
         let said = crate::socket::dispatch_op(&state, "say", json!({ "text": "\u{2014}" }).as_object().unwrap(), Some("bot"), None).unwrap();
         assert_eq!(said["spoken"], false);
         assert!(events.recv_timeout(std::time::Duration::from_millis(150)).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Review #7 Fault 4: Monotonic active-grant replacement rejects any older epoch attempting
+    /// to overwrite a newer active turn grant.
+    #[test]
+    fn review7_fault4_monotonic_active_user_turn_grant_rejects_older_epoch() {
+        let (dir, state) = make_isolated_peer_state("r7-f4-grant");
+        let ep1 = state.open_user_turn(&["actor-old".to_string()], true, true);
+        let ep2 = state.open_user_turn(&["actor-new".to_string()], true, true);
+        assert!(ep2 > ep1);
+        {
+            let mut guard = state.active_user_turn.lock().unwrap();
+            let older_grant = ActiveUserTurnGrant {
+                epoch: ep1,
+                session_id: Some("sess-old".to_string()),
+                actor_grants: HashMap::from([(
+                    "actor-old".to_string(),
+                    HashSet::from(["actor-old".to_string()]),
+                )]),
+                allow_foreign_leave: true,
+                allow_call_end: true,
+                granted_at: Instant::now(),
+            };
+            assert!(
+                !DaemonState::install_active_user_turn_monotonic(&mut guard, ep1, Some(older_grant)),
+                "older epoch must NEVER overwrite newer active_user_turn grant"
+            );
+            assert_eq!(guard.as_ref().map(|g| g.epoch), Some(ep2));
+        }
+        assert!(state.has_user_turn_grant(Some("actor-new"), Some(ep2), true, true));
+        assert!(!state.has_user_turn_grant(Some("actor-old"), Some(ep1), true, true));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Review #7 Fault 5: A rejected stale `say` MUST NOT mark `spoke_since` so the subsequent
+    /// valid written answer is still published synchronously by `say_its_answer`.
+    #[test]
+    fn review7_fault5_stale_say_does_not_mark_spoke_since_or_discard_written_answer() {
+        let (dir, state) = make_isolated_peer_state("r7-f5-spoke");
+        let state = Arc::new(state);
+        state
+            .register_present("mcp_r7_bot", json!({ "name": "R7Bot" }).as_object().unwrap())
+            .unwrap();
+        state.touch_client("mcp_r7_bot", None, None);
+        let key = state.line_key("mcp_r7_bot", &mut None);
+        let ep1 = state.open_user_turn(&["mcp_r7_bot".to_string()], false, false);
+        let ep2 = state.open_user_turn(&["mcp_r7_bot".to_string()], false, false);
+        let woken_ms = now_epoch_ms();
+
+        // Stale Turn 1 `say` (non-synthesize_only!) must be rejected AND must NOT call `chats().spoke`.
+        let stale = crate::socket::dispatch_op(
+            &state,
+            "say",
+            json!({ "text": "Stale turn 1 speech.", "turn_epoch": ep1 })
+                .as_object()
+                .unwrap(),
+            Some("mcp_r7_bot"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(stale["stale_turn"], true);
+        assert!(
+            !state.chats().spoke_since(&key, woken_ms),
+            "rejected stale say MUST NOT record spoke_since!"
+        );
+
+        // Subsequent valid Turn 2 written answer must be published synchronously (never dropped!).
+        let (_, events) = state.subscribe_ws();
+        let mut patch = Map::new();
+        patch.insert("speak_replies".to_string(), Value::Bool(false));
+        let _ = state.voice_runtime().voice_settings_set(&patch);
+        state.say_its_answer(
+            "mcp_r7_bot",
+            "Valid Turn 2 written reply.",
+            None,
+            woken_ms,
+            ep2,
+            &json!({}),
+        );
+        let got = events
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .expect("valid written answer must be published after rejected stale say");
+        assert!(
+            got.contains("Valid Turn 2 written reply."),
+            "expected valid written reply in desk:event, got: {got}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Review #7 Fault 6: Room `has_answered` bookkeeping runs whenever an answer is published
+    /// (written OR spoken), even when speech is disabled (`speak_replies = false`) or suppressed
+    /// (`is_late_now = true`), so previous private audience restrictions are NOT retained on
+    /// subsequent shared turns!
+    #[test]
+    fn review7_fault6_written_answer_without_speech_updates_room_has_answered_and_clears_private_audience() {
+        let (dir, state) = make_isolated_peer_state("r7-f6-room");
+        let state = Arc::new(state);
+        state
+            .register_present("bot-emma", json!({ "name": "Emma" }).as_object().unwrap())
+            .unwrap();
+        state
+            .register_present("bot-max", json!({ "name": "Max" }).as_object().unwrap())
+            .unwrap();
+        // Disable spoken replies so `aloud` is empty on every `say_its_answer`.
+        let mut patch = Map::new();
+        patch.insert("speak_replies".to_string(), Value::Bool(false));
+        let _ = state.voice_runtime().voice_settings_set(&patch);
+
+        let emma = ["bot-emma".to_string()];
+        let max = ["bot-max".to_string()];
+        let both = ["bot-emma".to_string(), "bot-max".to_string()];
+        let emma_key = state.line_key("bot-emma", &mut None);
+        let max_key = state.line_key("bot-max", &mut None);
+
+        // 1. Private turn to Emma alone -> audience restricted to `[emma]`.
+        let ep1 = state.open_user_turn(&emma, false, false);
+        state.hand_over_with_epoch(
+            &crate::said::Said {
+                speaker: None,
+                called_by_name: false,
+                room: &emma,
+                text: "Private question for Emma.",
+                modality: "text",
+                from: None,
+                event_id: None,
+                for_all: false,
+                wakes: false,
+                answered: false,
+            },
+            &emma,
+            Some(ep1),
+        );
+        let _ = state.voice_runtime().hear(&state.room_keys(&emma), std::time::Duration::ZERO, || false);
+        assert_eq!(state.may_know_what_it_says("bot-emma"), Some(vec![emma_key.clone()]));
+
+        // 2. Emma publishes a WRITTEN-ONLY answer (`speak_replies = false` -> `aloud == ""`).
+        state.say_its_answer("bot-emma", "Private written answer.", None, now_epoch_ms(), ep1, &json!({}));
+
+        // 3. Subsequent SHARED turn to Emma in `[emma, max]` MUST NOT retain `[emma]`-only audience!
+        let ep2 = state.open_user_turn(&emma, false, false);
+        state.hand_over_with_epoch(
+            &crate::said::Said {
+                speaker: None,
+                called_by_name: false,
+                room: &both,
+                text: "Shared question for the room.",
+                modality: "text",
+                from: None,
+                event_id: None,
+                for_all: false,
+                wakes: false,
+                answered: false,
+            },
+            &emma,
+            Some(ep2),
+        );
+        let _ = state.voice_runtime().hear(&state.room_keys(&emma), std::time::Duration::ZERO, || false);
+        let may_know_shared = state.may_know_what_it_says("bot-emma").unwrap();
+        assert!(
+            may_know_shared.contains(&emma_key) && may_know_shared.contains(&max_key),
+            "shared turn after written-only private answer must reset audience to [emma, max], got: {may_know_shared:?}"
+        );
+
+        // 4. Emma publishes a WRITTEN-ONLY shared answer -> Max hears shared answer, never private one!
+        state.say_its_answer("bot-emma", "Shared written answer.", None, now_epoch_ms(), ep2, &json!({}));
+        state.hand_over(
+            &crate::said::Said {
+                speaker: None,
+                called_by_name: false,
+                room: &both,
+                text: "Max, your turn.",
+                modality: "text",
+                from: None,
+                event_id: None,
+                for_all: false,
+                wakes: false,
+                answered: false,
+            },
+            &max,
+        );
+        let max_heard = state
+            .voice_runtime()
+            .hear(&state.room_keys(&max), std::time::Duration::ZERO, || false)
+            .unwrap()
+            .text;
+        assert!(
+            max_heard.contains("Emma: Shared written answer."),
+            "Max must see Emma's shared written answer in room context: {max_heard}"
+        );
+        assert!(
+            !max_heard.contains("Private written answer"),
+            "Max must NEVER see Emma's earlier private written answer: {max_heard}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A cough cuts off whoever speaks, as words do. Once it's clear that no words came with it, they go on.
+    #[test]
+    fn after_a_cough_an_ai_goes_on_speaking() {
+        let (dir, state) = make_isolated_peer_state("cough");
+        let bot = ["bot".to_string()];
+        let says = || crate::socket::dispatch_op(&state, "say", json!({ "text": "It is done.", "synthesize_only": true }).as_object().unwrap(), Some("bot"), None).unwrap()["stale_turn"] != true;
+        let asked = state.open_user_turn(&bot, true, true);
+        let may_hang_up = || state.has_user_turn_grant(Some("bot"), None, false, true) && !state.is_turn_epoch_stale(Some(asked));
+        state.a_sound_cuts_off();
+        state.a_sound_cuts_off();
+        assert!(state.is_cut_off() && !may_hang_up(), "nobody knows yet what it was");
+        std::thread::scope(|scope| {
+            let line = scope.spawn(says);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!line.is_finished(), "what it says meanwhile waits until that's clear");
+            state.no_words_came();
+            assert!(line.join().unwrap(), "two coughs");
+        });
+        assert!(!state.is_cut_off() && says() && may_hang_up(), "as if nothing had been");
+        // They say something over it and cough. The cough is written down first.
+        let words = state.a_clip_comes();
+        state.a_sound_cuts_off();
+        state.a_clip_comes();
+        state.no_words_came();
+        assert!(state.is_cut_off(), "the words may still come");
+        state.words_came();
+        drop(words);
+        state.no_words_came();
+        assert!(!says() && !may_hang_up(), "they came");
+        state.complete_actor_turn_epoch("bot", asked);
+        let asked = state.open_user_turn(&bot, false, false);
+        state.a_sound_cuts_off();
+        state.voice_runtime().be_quiet();
+        state.no_words_came();
+        assert!(!says(), "it was a stop, and then they coughed");
+        state.complete_actor_turn_epoch("bot", asked);
+        let asked = state.open_user_turn(&bot, false, false);
+        assert!(says());
+        state.revoke_user_turn();
+        state.no_words_came();
+        assert!(!says(), "they told it to stop, and coughed after that");
+        state.complete_actor_turn_epoch("bot", asked);
+        state.open_user_turn(&bot, false, false);
+        assert!(says());
+        state.a_sound_cuts_off();
+        state.open_user_turn(&["another".to_string()], false, false);
+        state.no_words_came();
+        assert!(!says(), "the sound was the beginning of words, and then somebody coughed");
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -10376,6 +12777,149 @@ mod unit_tests {
         assert!(!probe());
         drop(busy);
         assert!(probe());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn partial_dispatch_retires_the_original_named_grant_and_only_its_epoch() {
+        let (dir, state) = make_isolated_peer_state("named-partial-dispatch");
+        let spawn = |name: &str| {
+            let req = json!({"name": name, "harness_kind": "stream", "adapter_id": "duplex_qwen3_4b"});
+            state.spawn_peer(req.as_object().unwrap()).unwrap()["peer"]["id"]
+                .as_str().unwrap().to_owned()
+        };
+        let inactive = spawn("Inactive");
+        let active = spawn("Active");
+        let targets = ["Inactive".to_owned(), "Active".to_owned()];
+        let older = state.open_user_turn(std::slice::from_ref(&inactive), true, true);
+        let opened = state.open_user_turn_for_dispatch(None, &targets, true, true);
+        let epoch = opened.epoch;
+        assert!(state.has_user_turn_grant(Some(&inactive), Some(epoch), true, true));
+        // A direct stream now owns the spelling used to open the turn.
+        crate::voice::session_ws::allocate_peer_stream(state.peer_streams(), "Inactive");
+        assert_ne!(state.canonical_epoch_key("Inactive"), state.exact_epoch_key(&inactive));
+        let receipt = json!({"dispatched": [{"actor_id": active, "mode": "wake"}]});
+        state.prune_inactive_turn_targets(&opened, &receipt);
+        assert!(!state.has_user_turn_grant(Some(&inactive), Some(epoch), true, true));
+        assert!(state.has_user_turn_grant(Some(&active), Some(epoch), true, true));
+        assert!(!state.complete_actor_turn_epoch(&inactive, epoch));
+        assert!(state.complete_actor_turn_epoch(&inactive, older));
+        assert!(state.complete_actor_turn_epoch(&active, epoch));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn superseded_dispatch_retires_the_original_actor_after_its_name_changes_hands() {
+        let (dir, state) = make_isolated_peer_state("superseded-dispatch");
+        let spawn = |name: &str| {
+            let req = json!({"name": name, "harness_kind": "stream", "adapter_id": "duplex_qwen3_4b"});
+            state.spawn_peer(req.as_object().unwrap()).unwrap()["peer"]["id"]
+                .as_str().unwrap().to_owned()
+        };
+        let original = spawn("Receiver");
+        let replacement = spawn("Other");
+        let opened = state.open_user_turn_for_dispatch(None, &["Receiver".to_owned()], true, true);
+        assert_eq!(state.actor_origin_epoch(&original), Some(opened.epoch));
+
+        state.rename_peer_identity(&original, json!({"name": "Renamed"}).as_object().unwrap()).unwrap();
+        state.rename_peer_identity(&replacement, json!({"name": "Receiver"}).as_object().unwrap()).unwrap();
+        assert_eq!(state.resolve_call_actor_id("Receiver"), replacement);
+        let newer = state.open_user_turn(&[original.clone(), replacement.clone()], true, true);
+        let receipt = json!({"dispatched": [{"actor_id": replacement, "mode": "wake"}]});
+        state.prune_inactive_turn_targets(&opened, &receipt);
+
+        assert_eq!(state.actor_origin_epoch(&original), Some(newer));
+        assert_eq!(state.actor_origin_epoch(&replacement), Some(newer));
+        assert!(state.has_user_turn_grant(Some(&original), Some(newer), true, true));
+        assert!(state.has_user_turn_grant(Some(&replacement), Some(newer), true, true));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stopping_a_peer_preserves_a_sibling_named_after_its_id() {
+        let (dir, state) = make_isolated_peer_state("colliding-name");
+        let spawn = |name: &str| {
+            let req = json!({"name": name, "harness_kind": "stream", "adapter_id": "duplex_qwen3_4b"});
+            state.spawn_peer(req.as_object().unwrap()).unwrap()["peer"]["id"]
+                .as_str().unwrap().to_owned()
+        };
+        let target = spawn("Target");
+        let sibling = spawn(&target);
+        let actors = [target.clone(), sibling.clone()];
+        let target_key = state.canonical_epoch_key(&target);
+        let sibling_key = state.canonical_epoch_key(&sibling);
+        assert_ne!(target_key, sibling_key);
+        assert!(state.actor_aliases(&sibling).contains(&target));
+        let first = state.open_user_turn(&actors, true, true);
+        state.release_actor_user_turn_grant(&target, first);
+        assert!(state.has_user_turn_grant(Some(&sibling), Some(first), true, true));
+        assert!(!state.has_user_turn_grant(Some(&target), Some(first), true, true));
+
+        let epoch = state.open_user_turn(&actors, true, true);
+        state.stop_peer(&target).unwrap();
+        assert!(state.has_user_turn_grant(Some(&sibling), Some(epoch), true, true));
+        assert!(!state.has_user_turn_grant(Some(&target), Some(epoch), true, true));
+        let grants = state.active_user_turn.lock().unwrap();
+        let remaining = &grants.as_ref().unwrap().actor_grants;
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining.contains_key(&sibling_key));
+        assert!(!state.actor_turn_epochs.lock().unwrap().contains_key(&target_key));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn direct_stream_stop_and_late_release_never_target_a_siblings_display_name() {
+        let (dir, state) = make_isolated_peer_state("direct-name-collision");
+        let direct = "direct-stream";
+        let req = json!({"name": direct, "harness_kind": "stream", "adapter_id": "duplex_qwen3_4b"});
+        let sibling = state.spawn_peer(req.as_object().unwrap()).unwrap()["peer"]["id"]
+            .as_str().unwrap().to_owned();
+        assert_eq!(state.resolve_call_actor_id(direct), sibling);
+        crate::voice::session_ws::allocate_peer_stream(state.peer_streams(), direct);
+        let actors = [direct.to_owned(), sibling.clone()];
+        let first = state.open_user_turn(&actors, true, true);
+        state.release_actor_user_turn_grant(direct, first);
+        assert!(!state.has_user_turn_grant(Some(direct), Some(first), true, true));
+        assert!(state.has_user_turn_grant(Some(&sibling), Some(first), true, true));
+
+        let epoch = state.open_user_turn(&actors, true, true);
+        assert!(state.has_user_turn_grant(Some(direct), Some(epoch), true, true));
+        assert_eq!(state.stop_peer(direct).unwrap()["removed"], true);
+        state.stop_peer(direct).unwrap();
+        state.release_actor_user_turn_grant(direct, epoch);
+        assert!(!state.has_user_turn_grant(Some(direct), Some(epoch), true, true));
+        assert!(state.has_user_turn_grant(Some(&sibling), Some(epoch), true, true));
+        assert_eq!(state.actor_origin_epoch(&sibling), Some(first));
+        assert!(!state.actor_turn_epochs.lock().unwrap().contains_key(&state.exact_epoch_key(direct)));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stop_peer_cannot_split_grant_publication_from_epoch_recording() {
+        let (dir, state) = make_isolated_peer_state("stop-publication");
+        let peer = "direct-stream";
+        crate::voice::session_ws::allocate_peer_stream(state.peer_streams(), peer);
+        let key = state.canonical_epoch_key(peer);
+        let before = state.current_turn_epoch();
+        std::thread::scope(|scope| {
+            // Stall recording after allocation. A published grant would now be
+            // visible to a racing stop even though its queue is still empty.
+            let queues = state.actor_turn_epochs.lock().unwrap();
+            let opening = scope.spawn(|| state.open_user_turn(&[peer.to_owned()], true, true));
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while state.current_turn_epoch() == before && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let allocated = state.current_turn_epoch() > before;
+            let locked = matches!(state.active_user_turn.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+            let stopping = scope.spawn(|| state.stop_peer(peer).unwrap());
+            drop(queues);
+            opening.join().unwrap();
+            stopping.join().unwrap();
+            assert!(allocated && locked, "turn publication must hold the grant through recording");
+        });
+        assert!(!state.actor_turn_epochs.lock().unwrap().contains_key(&key));
+        assert!(state.active_user_turn.lock().unwrap().is_none());
         let _ = fs::remove_dir_all(dir);
     }
 

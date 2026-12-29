@@ -813,6 +813,7 @@ final class AppState: ObservableObject {
         store.onLiveChange = { [weak self] in self?.liveVoiceChanged(goesTo: $0) }
         store.onChangedByOther = { [weak self] in self?.voiceStackChangedByOther($0) }
         store.onVoices = { [weak self] in self?.voices = $0 }
+        store.onThinker = { [weak self] in self?.overlay.model.clearNotice(id: Self.stuckNoticeID) }
         store.onForgottenKeys = { [weak self] accounts in
             guard let self else { return }
             for account in accounts where account.hasPrefix(BrainLaunch.serverKeys) {
@@ -836,6 +837,20 @@ final class AppState: ObservableObject {
                            id: id, button: "Pick another", close: "OK", isQuiet: true, dismissOnPress: false) { [weak self] in
             guard let self, !pressedByAnAI() else { return }
             onPickVoice?(change.key)
+        }
+    }
+
+    static let stuckNoticeID = "xdive-is-stuck"
+    /// Brings Settings forward at one page. Set by the app delegate.
+    var openSettings: (SettingsView.Pane) -> Void = { _ in }
+
+    /// xDive can't answer until the person changes something. Its sentence stands on the screen with the button that leads there, whether the
+    /// menu is open or not. The next answer takes it away, and so does another pick.
+    @MainActor private func isStuck(_ words: String, until place: String?) {
+        guard let pane = SettingsView.Pane.allCases.first(where: { $0.address == place }) else { return overlay.model.clearNotice(id: Self.stuckNoticeID) }
+        overlay.model.tell(words, id: Self.stuckNoticeID, button: "Open Settings") { [weak self] in
+            guard let self, !pressedByAnAI() else { return }
+            openSettings(pane)
         }
     }
 
@@ -1214,8 +1229,8 @@ final class AppState: ObservableObject {
         if question.wasListening { startIfAlwaysListening() }
     }
 
-    /// Who gets what you ask about something you circled: whom you name first, else who looks at it with you, else whom you last wrote
-    /// to, else xdive itself when nobody is here. Somebody you never wrote to is only proposed (`isSure` is false).
+    /// Who gets what you ask about something you circled: whom you name first, else the one you talk with, else who looks at it with you, else
+    /// whom you last wrote to, else xdive itself when nobody is here. Somebody you never wrote to is only proposed (`isSure` is false).
     private func whoIsAsked(_ words: String) -> (actor: ActorSeen, isSure: Bool) {
         let here = ActiveActors.strip(from: actors).visible
         let last = MainActor.assumeIsolated { overlay.lookHere.who?.id } ?? defaults.string(forKey: Self.lastWrittenTo)
@@ -1223,7 +1238,8 @@ final class AppState: ObservableObject {
             let rest = words.range(of: ActiveActors.shortName(for: actor.name), options: [.anchored, .caseInsensitive]).map { words[$0.upperBound...] }
             return rest.map { $0.first?.isLetter != true } ?? false
         }
-        if let sure = named ?? here.first(where: { $0.id == last }) { return (sure, true) }
+        let hearers = question.wasListening ? MainActor.assumeIsolated { chosenHearers } : []
+        if let sure = named ?? (hearers.count == 1 ? hearers[0] : nil) ?? here.first(where: { $0.id == last }) { return (sure, true) }
         return here.first.map { ($0, false) } ?? (ActorSeen(id: Self.ownAgentName, name: Self.ownAgentName, voice: nil, working_on: nil, speaking: false), true)
     }
     private static let lastWrittenTo = "lastWrittenTo"
@@ -1722,6 +1738,7 @@ final class AppState: ObservableObject {
             speech.$soon.assign(to: &$hearsSoon)
             overlay.things.yours = { [weak self] in self.map { ($0.activeProfileName, $0.yourID) } }
             overlay.hand.onAsk = { [weak self] in self?.hearQuestion() }
+            overlay.onAskAloud = { [weak self] actor, words in await self?.steerActor(actor, text: words, isSpoken: true) ?? false }
             overlay.hand.keep = { [weak self] in
                 self?.saveDroppedPhoto($0, mimeType: $0.starts(with: [0x89, 0x50]) ? "image/png" : "image/jpeg")
             }
@@ -2364,6 +2381,10 @@ final class AppState: ObservableObject {
             }
             self.startIfAlwaysListening()
         }
+        s.onResumePhraseMatched = { [weak self, weak s] phrase in
+            guard let self, let s, self.session === s else { return }
+            Task { _ = await self.fireTrigger(modality: "voice_phrase", key: phrase, action: nil) }
+        }
         s.beQuiet = { [weak self] in self?.stopSpeakingNow() }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
@@ -2947,7 +2968,10 @@ final class AppState: ObservableObject {
 
         case "trigger.operation":
             let op = (payload["operation"] as? String) ?? (payload["op"] as? String) ?? ""
-            Task { @MainActor in runTrigger(op) }
+            let decodedArgs: [String: JSONValue] = (payload["args"] as? [String: Any])
+                .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                .flatMap { try? JSONDecoder().decode([String: JSONValue].self, from: $0) } ?? [:]
+            Task { @MainActor in runTrigger(op, args: decodedArgs) }
 
         case "drop:arrived":
             triggerSoundCue(.dropArrived, forActorID: payload["from_actor_id"] as? String)
@@ -3002,7 +3026,13 @@ final class AppState: ObservableObject {
                 turnEmittedAssistantOutput = true
                 triggerCoordinatorReplySound(for: text, now: now)
                 let words = text.trimmingCharacters(in: .whitespacesAndNewlines), who = speakerId ?? (ev["actor_id"] as? String) ?? ""
-                if !words.hasPrefix("Sent to ") { Task { @MainActor [weak self] in await self?.somebodySaid(words, id: who, name: speakerName) } }
+                let place = who == Self.ownAgentName ? ev["opens"] as? String : nil
+                if !words.hasPrefix("Sent to ") {
+                    Task { @MainActor [weak self] in
+                        self?.isStuck(words, until: place)
+                        await self?.somebodySaid(words, id: who, name: speakerName)
+                    }
+                }
             }
 
         default:
@@ -3894,8 +3924,18 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// A gesture or an AI closed the microphone. Where they have set words that open it again, this Mac alone goes on listening for those. When
+    /// they mute it themselves, nothing listens.
+    @MainActor func pauseMic() {
+        guard let session, !isMicMuted, !profileTriggers.resumePhrases.isEmpty else { return setMicMuted(true) }
+        session.setMicPaused(true)
+    }
+
+    /// They muted it, or a gesture or an AI closed it. One press opens it, whoever it was.
+    var isMicOff: Bool { isMicMuted || listeningOff }
+
     func toggleMicMute() {
-        setMicMuted(!isMicMuted)
+        setMicMuted(!isMicOff)
     }
 
     private var voiceVolumeSync: Task<Void, Never>?
@@ -5229,8 +5269,8 @@ final class AppState: ObservableObject {
         return res.ok
     }
 
-    /// Sends an inline text steering message to `actor` via `actor_steer` (non-blocking).
-    func steerActor(_ actor: ActorSeen, text: String) async -> Bool {
+    /// Sends an inline text steering message to `actor` via `actor_steer` (non-blocking). What was said out loud is answered out loud.
+    func steerActor(_ actor: ActorSeen, text: String, isSpoken: Bool = false) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         if actor.id == Self.ownAgentName {
@@ -5243,7 +5283,7 @@ final class AppState: ObservableObject {
             "op": "actor_steer",
             "actor_id": actor.id,
             "text": trimmed,
-            "modality": "text",
+            "modality": isSpoken ? "voice" : "text",
         ]
         guard let reply = try? await controlSocketSend(socketPath, payload, 5.0) else {
             return false
@@ -5545,7 +5585,20 @@ final class AppState: ObservableObject {
         switch operation {
         case let op where op.hasPrefix("party_set_mode:"): Task { await partyPresence.refresh() }
         case "toggle_live": setLive(!live)
-        case "pause_mic": setMicMuted(true)
+        case "call_end":
+            setLive(false)
+            setMicMuted(true)
+        case "pause_mic": pauseMic()
+        case "call_mic":
+            let requested = args["state"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if requested == nil || requested == "mute" { pauseMic() }
+        case "unmute_mic", "resume_mic":
+            setMicMuted(false)
+        case "call_voice_control":
+            let action = args["action"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if action == nil || action == "stop_speaking" {
+                session?.beQuiet()
+            }
         case "gaze_cursor.toggle_visibility": GazeCursorState.shared.showGazeCursor.toggle()
         case "pointer.click_at_gaze": clickAtGaze()
         case "pointer.double_click_at_gaze": clickAtGaze(count: 2)

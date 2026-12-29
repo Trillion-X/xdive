@@ -2,7 +2,7 @@
 //!
 //! The pick is `stt_engine_id` in voice-config.json. It is read for every sentence, so a new pick counts from the next one on. The
 //! engines on this Mac stand in `voice-engines.json`; without a pick the first of them that is here hears. The person's own servers
-//! stand in custom-voice-engines.json under `stt_engines`. One of those hears only when it is picked, and only finished sentences.
+//! stand in custom-voice-engines.json under `stt_engines`. One of those hears only when it is picked, and once it was slow only finished sentences until it is quick again.
 //!
 //! When nobody can hear, the person reads why.
 
@@ -17,6 +17,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The longest a server may take for a sentence, and for the ones after it took too long.
 const MOST: Duration = Duration::from_secs(20);
 const MOST_AFTER_THAT: Duration = Duration::from_secs(3);
+/// As long as the quiet that ends a thought. Whoever needs no longer for a sentence, or a twentieth of a long one, has written it down sooner when
+/// they are asked in the middle of that quiet than when they are asked after it.
+const QUICK: Duration = Duration::from_secs(2);
+/// What a server gets for a sentence in any case, before somebody on this Mac begins to write it down as well.
+const MOMENT: Duration = Duration::from_millis(500);
 
 /// Somebody who can write down what is said.
 #[derive(Clone)]
@@ -164,7 +169,6 @@ impl Engine {
                 eprintln!("[voice] {} wrote nothing down: {why}", self.id);
                 Trouble::NoWords
             }),
-            Ears::Server(_) if !is_finished => Ok(None),
             Ears::Server(server) => {
                 let began = Instant::now();
                 let text = server.write_down(pcm_16k, most)?;
@@ -186,15 +190,117 @@ pub fn everybody(registry: &SttRegistry, own: &Value) -> Vec<Engine> {
     all
 }
 
-/// What went wrong with whom at the last try. Who seems to be there doesn't always hear.
+/// How the last try went with whom. Who seems to be there doesn't always hear.
 #[derive(Default)]
 pub struct Now {
     went_wrong: Mutex<HashMap<String, Trouble>>,
+    servers: Mutex<HashMap<String, Known>>,
+}
+
+/// What a server's answers have shown about it.
+#[derive(Clone, Default)]
+struct Known {
+    is_slow: bool,
+    writes_punctuation: bool,
+    /// How long it took the last time, and at its quickest lately.
+    took: Duration,
+    quickest: Duration,
+    /// Since when it has had the questions it hasn't answered yet.
+    open: Vec<Instant>,
+}
+
+impl Known {
+    /// It is late when it takes longer than this: twice the time it needs at its quickest.
+    fn usual(&self) -> Duration {
+        MOMENT.max(self.quickest * 2)
+    }
+
+    fn is_late(&self) -> bool {
+        self.open.iter().any(|since| since.elapsed() > self.usual())
+    }
+
+    /// How long somebody who talks waits for it before this Mac writes the sentence down as well. When it is late, or was the last time: not at all.
+    fn gets(&self) -> Duration {
+        if self.is_late() || self.took > self.usual() { Duration::ZERO } else { self.usual() }
+    }
+}
+
+/// A question to a server. It is over when this goes, however that comes.
+struct Asked {
+    now: Arc<Now>,
+    id: String,
+    since: Instant,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.now.servers().entry(std::mem::take(&mut self.id)).or_default().open.retain(|since| *since != self.since);
+    }
 }
 
 impl Now {
     fn went_wrong(&self) -> MutexGuard<'_, HashMap<String, Trouble>> {
         self.went_wrong.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether somebody is there is looked up each time, so only the rest is kept.
+    fn notes(&self, id: &str, trouble: Trouble) {
+        if !matches!(trouble, Trouble::NotHere | Trouble::NotThere) {
+            self.went_wrong().insert(id.to_string(), trouble);
+        }
+    }
+
+    fn servers(&self) -> MutexGuard<'_, HashMap<String, Known>> {
+        self.servers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn of(&self, id: &str) -> Known {
+        self.servers().get(id).cloned().unwrap_or_default()
+    }
+
+    /// One full stop is enough to know that somebody writes them.
+    fn learns(&self, id: &str, took: Duration, sound: Duration, wrote: &str) -> bool {
+        let mut servers = self.servers();
+        let known = servers.entry(id.to_string()).or_default();
+        known.is_slow = took > QUICK.max(sound / 20);
+        // A server that is slower for good is no longer measured by its best day.
+        known.quickest = if known.quickest.is_zero() { took } else { took.min(known.quickest + known.quickest / 20) };
+        known.took = took;
+        known.writes_punctuation |= wrote.ends_with(['.', '?', '!', '。', '？', '！']);
+        known.writes_punctuation
+    }
+
+    /// Has a sentence written down by `engine`, and remembers how that went.
+    fn asks(&self, engine: &Engine, pcm_16k: &[i16], span_start: u64, is_finished: bool, most: Duration) -> Result<Option<SttHypothesis>, Trouble> {
+        let began = Instant::now();
+        let mut heard = engine.write_down(pcm_16k, span_start, is_finished, most);
+        match &mut heard {
+            Ok(None) => {}
+            Ok(Some(heard)) => {
+                self.went_wrong().remove(&engine.id);
+                if engine.is_own() { heard.writes_punctuation = self.learns(&engine.id, began.elapsed(), Duration::from_millis(pcm_16k.len() as u64 / 16), &heard.text); }
+            }
+            Err(trouble) => {
+                if engine.is_own() {
+                    let mut servers = self.servers();
+                    let known = servers.entry(engine.id.clone()).or_default();
+                    (known.is_slow, known.took) = (true, MOST);
+                }
+                // The finished sentence shows what is wrong with a server. Until then it is asked for nothing else.
+                if is_finished || !engine.is_own() { self.notes(&engine.id, *trouble); }
+            }
+        }
+        heard
+    }
+
+    /// A server that is late with an answer gets only finished sentences on top. Nobody asks for those again.
+    fn begins_to_ask(self: &Arc<Self>, id: &str, is_finished: bool) -> Option<Asked> {
+        let mut servers = self.servers();
+        let known = servers.entry(id.to_string()).or_default();
+        if !is_finished && known.is_late() { return None; }
+        let since = Instant::now();
+        known.open.push(since);
+        Some(Asked { now: Arc::clone(self), id: id.to_string(), since })
     }
 }
 
@@ -237,9 +343,66 @@ impl Listener {
         })
     }
 
-    /// A server writes down only what is over.
+    /// A server is asked about what isn't over yet as long as it is on this Mac and quick. A company's gets no more than it has to.
+    fn hears_early(&self, engine: &Engine) -> bool {
+        !engine.is_own() || engine.company.is_none() && !self.now.of(&engine.id).is_slow
+    }
+
     pub fn hears_only_what_is_over(&self) -> bool {
-        self.engines.first().is_some_and(Engine::is_own)
+        self.engines.first().is_some_and(|engine| !self.hears_early(engine) && self.stands_in_early(engine).is_none())
+    }
+
+    /// Who on this Mac may write a sentence down while the server the person picked is still at it: the first one that knows every language that
+    /// server was picked for. Where its row names none, nobody can tell, and its words are waited for.
+    fn stands_in_for(&self, engine: &Engine) -> Option<&Engine> {
+        if !engine.is_own() || engine.languages.is_empty() { return None; }
+        let is_well = |here: &&Engine| here.missing().is_none() && !self.now.went_wrong().contains_key(&here.id);
+        self.engines.iter().filter(|here| !here.is_own() && engine.languages.iter().all(|one| here.languages.contains(one))).find(is_well)
+    }
+
+    /// The words of a pause are often the last ones. Whoever picked a company's server wants those from it, so there nobody stands in early.
+    fn stands_in_early(&self, engine: &Engine) -> Option<&Engine> {
+        self.stands_in_for(engine).filter(|_| engine.company.is_none())
+    }
+
+    /// A server that mostly answers at once can be busy for seconds, and nobody who talks waits for that. After its moment `here` writes the
+    /// sentence down as well. The server's answer counts as soon as it comes, and the one from here as soon as it has words.
+    fn whoever_is_first(&self, engine: &Engine, here: &Engine, pcm_16k: &[i16], span_start: u64, is_finished: bool, most: Duration) -> Result<Option<SttHypothesis>, Trouble> {
+        let (tells, told) = std::sync::mpsc::channel();
+        let ask = |whom: &Engine, asked: Option<Asked>| {
+            let (now, whom, sound, tells) = (Arc::clone(&self.now), whom.clone(), pcm_16k.to_vec(), tells.clone());
+            std::thread::spawn(move || {
+                crate::live_pictures::somebody_waits();
+                let heard = now.asks(&whom, &sound, span_start, is_finished, most);
+                drop(asked);
+                // Where somebody stands in, a finished sentence may never get to show what is wrong with it.
+                if let Err(trouble) = heard { now.notes(&whom.id, trouble); }
+                let _ = tells.send((whom.is_own(), heard));
+            });
+        };
+        let (mut server, mut nothing_here, mut patience) = (Err(Trouble::TooSlow), None, Duration::MAX);
+        let gets = self.now.of(&engine.id).gets();
+        if let Some(asked) = self.now.begins_to_ask(&engine.id, is_finished) {
+            ask(engine, Some(asked));
+            match told.recv_timeout(gets) {
+                Ok((_, Ok(heard))) => return Ok(heard),
+                Ok((_, trouble)) => server = trouble,
+                Err(_) => {}
+            }
+        }
+        ask(here, None);
+        drop(tells);
+        loop {
+            match told.recv_timeout(patience) {
+                Ok((true, Ok(heard))) => return Ok(heard),
+                Ok((true, trouble)) => server = trouble,
+                Ok((false, Ok(Some(heard)))) if !is_finished || !heard.text.trim().is_empty() => return Ok(Some(heard)),
+                // Quiet words are easily missed, so at the end of a sentence the server gets a little longer.
+                Ok((false, Ok(Some(heard)))) => (nothing_here, patience) = (Some(heard), MOST_AFTER_THAT),
+                Ok((false, _)) => {}
+                Err(_) => return nothing_here.map_or(server, |heard| Ok(Some(heard))),
+            }
+        }
     }
 
     /// Nobody was picked and nobody is here: on a new Mac their files are still on their way.
@@ -294,21 +457,22 @@ impl Listener {
     pub fn write_down(&self, pcm_16k: &[i16], span_start: u64, is_finished: bool) -> Result<Option<SttHypothesis>, String> {
         let mut why = self.gone.clone();
         for engine in &self.engines {
+            let here = if is_finished { self.stands_in_for(engine) } else { self.stands_in_early(engine) };
+            if !is_finished && here.is_none() && !self.hears_early(engine) { return Ok(None); }
             let was_slow = self.now.went_wrong().get(&engine.id) == Some(&Trouble::TooSlow);
-            match engine.write_down(pcm_16k, span_start, is_finished, if was_slow { MOST_AFTER_THAT } else { MOST }) {
+            let most = if was_slow || !is_finished { MOST_AFTER_THAT } else { MOST };
+            let heard = match here {
+                Some(here) => self.whoever_is_first(engine, here, pcm_16k, span_start, is_finished, most),
+                None => self.now.asks(engine, pcm_16k, span_start, is_finished, most),
+            };
+            match heard {
                 Ok(None) => return Ok(None),
                 Ok(Some(mut heard)) => {
-                    self.now.went_wrong().remove(&engine.id);
                     heard.text = self.words.apply(&heard.text);
                     return Ok(Some(heard));
                 }
-                Err(trouble) => {
-                    // Whether it is there is looked up each time, so only the rest is kept.
-                    if !matches!(trouble, Trouble::NotHere | Trouble::NotThere) {
-                        self.now.went_wrong().insert(engine.id.clone(), trouble);
-                    }
-                    self.note(&mut why, trouble, engine);
-                }
+                Err(_) if !is_finished && engine.is_own() => return Ok(None),
+                Err(trouble) => self.note(&mut why, trouble, engine),
             }
         }
         Err(Self::nobody(why))
@@ -429,12 +593,15 @@ pub(crate) mod stand_in {
         name: &'static str,
         pub is_here: Mutex<bool>,
         pub is_broken: Mutex<bool>,
+        /// How long it takes, and that it hears no words.
+        pub takes: Mutex<Duration>,
+        pub is_deaf: Mutex<bool>,
     }
 
     impl Hearer {
         /// It writes down its own name and whether the sentence was finished.
         pub fn new(name: &'static str, is_here: bool) -> Arc<Self> {
-            Arc::new(Self { name, is_here: Mutex::new(is_here), is_broken: Mutex::new(false) })
+            Arc::new(Self { name, is_here: Mutex::new(is_here), is_broken: Mutex::default(), takes: Mutex::default(), is_deaf: Mutex::default() })
         }
     }
 
@@ -462,7 +629,9 @@ pub(crate) mod stand_in {
             if *self.is_broken.lock().unwrap() {
                 return Err("it broke".to_string());
             }
-            let text = format!("{} heard {}", self.name, if is_final { "it all" } else { "a part" });
+            let takes = *self.takes.lock().unwrap();
+            std::thread::sleep(takes);
+            let text = if *self.is_deaf.lock().unwrap() { String::new() } else { format!("{} heard {}", self.name, if is_final { "it all" } else { "a part" }) };
             Ok(Some(SttHypothesis::of(self.name, "test", text, span_start, pcm_16k.len(), true, Instant::now())))
         }
         fn reset_utterance(&self) {}
@@ -476,7 +645,7 @@ pub(crate) mod stand_in {
 mod tests {
     use super::stand_in::Hearer;
     use super::*;
-    use crate::endpoint_cfg::stand_in::{elsewhere, nobody, server_at, Question};
+    use crate::endpoint_cfg::stand_in::{elsewhere, nobody, server_at, Asked, Question};
 
     const HERE: &str = "127.0.0.1";
     const SAID: &[i16] = &[7; 16_000];
@@ -615,11 +784,9 @@ mod tests {
     }
 
     #[test]
-    fn an_own_server_hears_a_finished_sentence_and_nothing_before() {
+    fn an_own_server_hears_a_finished_sentence() {
         let (url, asked) = server_at(HERE, |_| (200, br#"{ "text": " hello there\n" }"#.to_vec()));
         let mac = Mac::with(true, true, mine(&url));
-        assert!(mac.listener("mine").write_down(SAID, 0, false).unwrap().is_none());
-        assert!(asked.lock().unwrap().is_empty());
         assert_eq!(mac.hears("mine"), by("mine", ""));
         assert_eq!(mac.writes("mine").unwrap(), "hello there");
         // Nobody else sends it anything.
@@ -635,6 +802,159 @@ mod tests {
         assert_eq!((&sound[8..16], &sound[36..40]), (&b"WAVEfmt "[..], &b"data"[..]));
         assert_eq!((number(4), number(24), number(28), number(40)), (32_036, 16_000, 32_000, 32_000));
         assert_eq!((&sound[44..48], &sound[44 + 32_000..44 + 32_004]), (&[7, 0, 7, 0][..], &b"\r\n--"[..]));
+    }
+
+    /// How long the server of this test takes for each question, and what it writes: `None` breaks.
+    fn asked_early(says: impl Fn(usize) -> (Duration, Option<&'static str>) + Send + Sync + 'static, host: &str) -> (Mac, Asked) {
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let (url, asked) = server_at(host, move |_| {
+            let (takes, text) = says(count.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+            std::thread::sleep(takes);
+            text.map_or((500, Vec::new()), |text| (200, json!({ "text": text }).to_string().into_bytes()))
+        });
+        (Mac::with(true, true, mine(&url)), asked)
+    }
+
+    #[test]
+    fn a_quick_server_on_this_mac_hears_what_is_not_over_yet() {
+        let early = |mac: &Mac| mac.listener("mine").write_down(SAID, 0, false).unwrap().map(|heard| (heard.text, heard.writes_punctuation));
+        // Once it was slow, it is left alone in the middle of a thought.
+        let (mac, asked) = asked_early(|n| (if n == 1 { QUICK + Duration::from_millis(200) } else { Duration::ZERO }, Some(["Low tide", "The slow one.", "Low tide"][n.min(2)])), HERE);
+        assert_eq!((mac.listener("mine").hears_only_what_is_over(), early(&mac)), (false, Some(("Low tide".to_string(), false))));
+        assert_eq!((early(&mac), early(&mac)), (Some(("The slow one.".to_string(), true)), None));
+        assert_eq!((asked.lock().unwrap().len(), mac.listener("mine").hears_only_what_is_over()), (2, true));
+        // It has written a full stop before, so one that is missing now says something.
+        mac.writes("mine").unwrap();
+        assert_eq!((early(&mac), mac.listener("mine").hears_only_what_is_over()), (Some(("Low tide".to_string(), true)), false));
+        // One early look that goes wrong is no reason to pick somebody else.
+        let (mac, _) = asked_early(|n| (Duration::ZERO, (n != 1).then_some("Low tide")), HERE);
+        mac.writes("mine").unwrap();
+        assert_eq!((early(&mac), early(&mac), mac.hears("mine")), (None, None, by("mine", "")));
+        assert_eq!((mac.writes("mine").unwrap().as_str(), early(&mac)), ("Low tide", Some(("Low tide".to_string(), false))));
+        // Whoever isn't on this Mac gets no more than it has to.
+        let Some(host) = elsewhere() else { return };
+        let (mac, asked) = asked_early(|_| (Duration::ZERO, Some("Low tide")), &host);
+        mac.writes("mine").unwrap();
+        assert_eq!((early(&mac), asked.lock().unwrap().len()), (None, 1));
+    }
+
+    /// Everybody who talks waits for the words, so this goes by the clock.
+    fn how_long<T>(it: impl FnOnce() -> T) -> (T, Duration) {
+        let began = Instant::now();
+        (it(), began.elapsed())
+    }
+
+    /// The same, and this Mac knows every language it was picked for.
+    fn stood_in_for(says: impl Fn(usize) -> (Duration, Option<&'static str>) + Send + Sync + 'static) -> (Mac, Asked) {
+        let (mut mac, asked) = asked_early(says, HERE);
+        mac.own["stt_engines"][0]["languages"] = json!(["en"]);
+        (mac, asked)
+    }
+
+    impl Mac {
+        fn looks(&self, is_finished: bool) -> (String, Duration) {
+            how_long(|| self.listener("mine").write_down(SAID, 0, is_finished).unwrap().unwrap().text)
+        }
+    }
+
+    #[test]
+    fn nobody_who_talks_waits_for_a_server_that_is_busy() {
+        // Quick at first, then busy for longer than anybody waits, then quick again.
+        let busy = MOMENT * 5;
+        let (mac, asked) = stood_in_for(move |n| (if n == 1 { busy } else { Duration::ZERO }, Some("Low tide")));
+        assert_eq!(mac.looks(false).0, "Low tide");
+        // It gets its moment. Then this Mac writes the words down.
+        let (words, took) = mac.looks(false);
+        assert_eq!(words, "first heard a part");
+        assert!(took >= MOMENT && took < MOMENT * 2, "{took:?}");
+        // As long as it is late it gets no other moment, and only finished sentences on top.
+        for (is_finished, words, count) in [(false, "first heard a part", 2), (true, "first heard it all", 3)] {
+            let (heard, took) = mac.looks(is_finished);
+            assert!(heard == words || is_finished && heard == "Low tide", "{heard}");
+            assert!(took < MOMENT, "{took:?}");
+            std::thread::sleep(MOMENT / 5);
+            assert_eq!(asked.lock().unwrap().len(), count);
+        }
+        assert_eq!((mac.hears("mine"), mac.listener("mine").hears_only_what_is_over()), (by("mine", ""), false));
+        // It is heard again as soon as it is quick.
+        std::thread::sleep(busy);
+        mac.looks(true);
+        std::thread::sleep(MOMENT);
+        assert_eq!((mac.looks(true).0.as_str(), asked.lock().unwrap().len()), ("Low tide", 5));
+    }
+
+    #[test]
+    fn quiet_words_nobody_here_made_out_are_waited_for() {
+        // Quick once, a little late twice, and then it says nothing at all.
+        let (mac, _) = stood_in_for(|n| ([Duration::ZERO, MOMENT * 2, MOMENT * 2, MOST_AFTER_THAT * 3][n.min(3)], Some("Low tide")));
+        *mac.first.is_deaf.lock().unwrap() = true;
+        assert_eq!([mac.looks(true).0, mac.looks(true).0], ["Low tide", "Low tide"]);
+        // In the middle of a thought nothing is lost by it, so there nobody waits.
+        let (words, took) = mac.looks(false);
+        assert!(words.is_empty() && took < MOMENT, "{words} {took:?}");
+        std::thread::sleep(MOMENT * 3);
+        let (words, took) = mac.looks(true);
+        assert!(words.is_empty() && took >= MOST_AFTER_THAT && took < MOST_AFTER_THAT + MOMENT * 2, "{words} {took:?}");
+    }
+
+    #[test]
+    fn whoever_has_the_words_first_is_heard() {
+        // While the one here is still loading, the server that was a little late has them.
+        let (mac, _) = stood_in_for(|_| (MOMENT * 2, Some("Low tide")));
+        *mac.first.takes.lock().unwrap() = MOMENT * 8;
+        let (words, took) = mac.looks(true);
+        assert_eq!(words, "Low tide");
+        assert!(took < MOMENT * 5, "{took:?}");
+    }
+
+    #[test]
+    fn a_failure_says_nothing_about_how_long_a_server_takes() {
+        let busy = MOMENT * 5;
+        let (mac, _) = stood_in_for(move |n| (if n == 0 { Duration::ZERO } else { busy }, (n > 0).then_some("Low tide")));
+        assert_eq!(mac.looks(false).0, "first heard a part");
+        // Here finished sentences may never show what is wrong with it, so Settings say it now.
+        assert_eq!(mac.hears("mine"), by("first", "Mine gave no words, so First writes down what you say."));
+        let (words, took) = mac.looks(true);
+        assert_eq!(words, "first heard it all");
+        assert!(took < MOMENT, "{took:?}");
+        std::thread::sleep(busy + MOMENT);
+        assert_eq!(mac.hears("mine"), by("mine", ""));
+        // A question is over when whoever asked it is gone, also when that broke off in the middle.
+        assert!(mac.now.of("mine").open.is_empty());
+        let asked = mac.now.begins_to_ask("mine", false);
+        assert_eq!((asked.is_some(), mac.now.of("mine").open.len()), (true, 1));
+        drop(asked);
+        assert!(mac.now.of("mine").open.is_empty());
+    }
+
+    #[test]
+    fn somebody_here_stands_in_only_for_languages_they_know() {
+        for (languages, words) in [(json!(["en"]), "first heard it all"), (json!(["en", "vi"]), "Xin chào"), (json!(null), "Xin chào")] {
+            let (mut mac, _) = asked_early(|_| (MOMENT * 2, Some("Xin chào")), HERE);
+            mac.own["stt_engines"][0]["languages"] = languages.clone();
+            assert_eq!(mac.writes("mine").unwrap(), words, "{languages}");
+        }
+        // A company's server is asked when a sentence is over, and nobody writes it down before that in its place.
+        let Some(host) = elsewhere() else { return };
+        let (mut mac, asked) = asked_early(|_| (Duration::ZERO, Some("Low tide")), &host);
+        mac.own["stt_engines"][0]["languages"] = json!(["en"]);
+        assert!(mac.listener("mine").hears_only_what_is_over() && mac.listener("mine").write_down(SAID, 0, false).unwrap().is_none());
+        assert_eq!((mac.writes("mine").unwrap().as_str(), asked.lock().unwrap().len()), ("Low tide", 1));
+    }
+
+    #[test]
+    fn a_server_that_always_takes_its_time_still_counts() {
+        let (mac, _) = stood_in_for(|_| (MOMENT + Duration::from_millis(300), Some("Low tide")));
+        // Nothing is known about it yet, so somebody here has the first sentence.
+        assert_eq!(mac.writes("mine").unwrap(), "first heard it all");
+        std::thread::sleep(MOMENT);
+        assert_eq!(mac.writes("mine").unwrap(), "Low tide");
+        // Also when a sentence is over before it has answered what it was asked in the middle of it.
+        std::thread::scope(|both| {
+            both.spawn(|| mac.looks(false));
+            std::thread::sleep(MOMENT / 5);
+            assert_eq!(mac.looks(true).0, "Low tide");
+        });
     }
 
     #[test]

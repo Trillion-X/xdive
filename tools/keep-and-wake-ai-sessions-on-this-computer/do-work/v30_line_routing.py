@@ -19,10 +19,24 @@ _TOOL_ROOT = Path(__file__).resolve().parents[1]
 LINE_ROUTING_DATA_PATH = _TOOL_ROOT / "harness" / "line-routing.json"
 _WORD_RE = re.compile(r"[\w-]+", re.UNICODE)
 
+DEFAULT_LINE_ROUTING_DATA: dict[str, Any] = {
+    "person_by": "person",
+    "answer_by": "ai",
+    "max_hops": 3,
+    "correction_workflow": "workflow:make-a-correction-hold-everywhere",
+    "seed_table": "seeds",
+    "seed_correction_field": "correction_run_id",
+    "correction_cues": [],
+}
+
 
 def load_line_routing_data(path: Path | None = None) -> dict[str, Any]:
     target = path or LINE_ROUTING_DATA_PATH
-    return json.loads(target.read_text(encoding="utf-8"))
+    if target.is_file():
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return {**DEFAULT_LINE_ROUTING_DATA, **loaded}
+    return dict(DEFAULT_LINE_ROUTING_DATA)
 
 
 def is_line_from_person(row: dict[str, Any] | None, data: dict[str, Any] | None = None) -> bool:

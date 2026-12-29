@@ -27,6 +27,7 @@ pub struct AudioChunk {
     pub captured_at: Instant,
     pub seq: u64,
     pub generation: u64,
+    input_revoked: Option<Arc<AtomicBool>>,
 }
 
 impl AudioChunk {
@@ -37,12 +38,22 @@ impl AudioChunk {
             captured_at: Instant::now(),
             seq,
             generation: 0,
+            input_revoked: None,
         }
     }
 
     pub fn with_generation(mut self, generation: u64) -> Self {
         self.generation = generation;
         self
+    }
+
+    pub(crate) fn with_input_lifetime(mut self, revoked: Arc<AtomicBool>) -> Self {
+        self.input_revoked = Some(revoked);
+        self
+    }
+
+    pub(super) fn input_is_current(&self) -> bool {
+        self.input_revoked.as_ref().is_none_or(|revoked| !revoked.load(Ordering::Acquire))
     }
 
     pub fn duration_ms(&self) -> u64 {
@@ -187,6 +198,10 @@ impl TransportError {
             permanent: false,
             remediation: remediation.into(),
         }
+    }
+
+    pub(super) fn cancelled() -> Self {
+        Self::permanent("E_CANCELLED", "Connection cancelled", "Start a new session")
     }
 
     pub fn circuit_open(adapter_id: &str) -> Self {
@@ -584,6 +599,11 @@ impl TransportAdapterDescriptor {
             "cascaded_duplex" => "local_cascade_inproc",
             _ => "openai_realtime_ws",
         }
+    }
+
+    /// The route on this Mac only passes sound on. What it hears is answered the ordinary way.
+    pub fn answers_itself(&self) -> bool {
+        self.effective_dialect() != "local_cascade_inproc"
     }
 
     pub fn effective_fallback(&self) -> Option<&str> {
@@ -1085,7 +1105,7 @@ impl AudioRing {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         while let Some(chunk) = g.queue.pop_front() {
             self.space.notify_one();
-            if chunk.generation >= min_gen {
+            if chunk.generation >= min_gen && chunk.input_is_current() {
                 return Some(chunk);
             }
             self.dropped_chunks.fetch_add(1, Ordering::Relaxed);
@@ -1121,6 +1141,19 @@ impl AudioRing {
 
     pub fn dropped_count(&self) -> u64 {
         self.dropped_chunks.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn discard_revoked_input(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let before = g.queue.len();
+        g.queue.retain(AudioChunk::input_is_current);
+        g.replay.retain(AudioChunk::input_is_current);
+        g.replay_ms = g.replay.iter().map(|chunk| chunk.duration_ms().max(1)).sum();
+        let removed = before - g.queue.len();
+        if removed != 0 {
+            self.space.notify_all();
+            self.dropped_chunks.fetch_add(removed as u64, Ordering::Relaxed);
+        }
     }
 
     pub fn clear(&self) {
@@ -1326,6 +1359,10 @@ pub trait RealtimeTransport: Send + Sync {
 
     /// Only a worker replaying a checked turn waits. Live microphone input never does.
     fn wait_for_audio_space(&self, timeout: Duration) -> bool;
+
+    /// Remove revoked microphone audio from the writer and its reconnect buffer.
+    fn discard_revoked_input(&self) {}
+
     /// Non-blocking ingress — NEVER blocks the caller thread (Pattern 20).
     fn try_send_audio(&self, chunk: AudioChunk) -> Result<(), TransportError>;
     /// Single-slot newest-wins coalescing mailbox; returns `true` if accepted.
@@ -1461,6 +1498,9 @@ impl TransportRegistry {
         creds: Arc<dyn CredentialProvider>,
         cancel: TurnCancelToken,
     ) -> Result<(Arc<dyn RealtimeTransport>, RealtimeEventReceiver, Option<String>, Option<String>), TransportError> {
+        if cancel.is_cancelled() {
+            return Err(TransportError::cancelled());
+        }
         let primary = self.resolve(requested)?;
         let primary_id = primary.adapter_id().to_string();
         let primary_desc = primary.descriptor().clone();
@@ -1488,6 +1528,10 @@ impl TransportRegistry {
                 Ok((primary, rx, None, None))
             }
             Err(err) => {
+                // A stopped attempt is not a provider failure or a reason to dial a fallback.
+                if cancel.is_cancelled() {
+                    return Err(err);
+                }
                 cb.record_failure(&err);
                 if !err.permanent {
                     if let Some(fb_id) = primary_desc.effective_fallback() {

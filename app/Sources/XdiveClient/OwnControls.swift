@@ -31,6 +31,21 @@ public struct ScreenMark: ViewModifier {
     }
 }
 
+/// Something of xdive's own that somebody can be shown: a tour points at it, and so does an AI that talks a person through. `tour-words.json`
+/// names them all, the same file the service checks a tour against.
+public struct OwnThing: Decodable, Equatable, Sendable {
+    public var `in`: String, query, `is`, says, cursor_may: String?
+    public var isField: Bool { `is` == "field" }
+    var key: String { "\(`in`) \(query ?? "")" }
+
+    /// What xdive is called where AIs read the names of programs.
+    static let app = "xDive"
+    public static let all: [OwnThing] = {
+        struct File: Decodable { var things: [OwnThing] }
+        return Bundle.xdiveClient.file("tour-words.json", in: "Tokens").flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(File.self, from: $0) }?.things ?? []
+    }()
+}
+
 /// xdive's own controls, found by the names a screen reader would say. xdive asks its own windows, so macOS needs no permission for it,
 /// and presses them from inside: the person's pointer stays where it is. Places are in the points all screens share.
 @MainActor public final class OwnControls {
@@ -48,7 +63,12 @@ public struct ScreenMark: ViewModifier {
 
     /// Tests and pictures have windows nobody sees.
     public static var isOpen: (NSWindow) -> Bool = { $0.isVisible }
+    /// Nothing lies over this point of the window, so it is seen there. What lets every click through hides nothing.
+    static var isInSight: (NSWindow, CGPoint) -> Bool = { $0.windowNumber == NSWindow.windowNumber(at: $1, belowWindowWithWindowNumber: 0) }
+    /// Where xdive's icon is in the menu bar, as AppKit counts. The app says it.
+    public static var icon: () -> CGRect? = { nil }
     private var isReading = false
+    private static var readers = 0
     private static let reading = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
 
     public init() {}
@@ -90,34 +110,104 @@ public struct ScreenMark: ViewModifier {
     /// SwiftUI says what is in its views only while something like a screen reader asks. Goes back to what it was, because somebody may
     /// be listening to their Mac.
     public func read(_ isOn: Bool) {
-        guard isOn != isReading, !NSWorkspace.shared.isVoiceOverEnabled else { return }
+        guard isOn != isReading else { return }
         isReading = isOn
-        NSApplication.shared.accessibilitySetValue(isOn, forAttribute: Self.reading)
+        Self.readers += isOn ? 1 : -1
+        guard !NSWorkspace.shared.isVoiceOverEnabled else { return }
+        NSApplication.shared.accessibilitySetValue(Self.readers > 0, forAttribute: Self.reading)
     }
 
-    /// The control on this screen that is called so, or whose name begins so. `isField`: only one to write in.
-    public func find(_ name: String, isField: Bool = false, on screen: String) -> Control? {
-        guard let mark = Self.mark(screen), let window = mark.window, let whole = Self.place(mark) else { return nil }
-        var begins: Control?
-        func look(_ element: Any?, _ depth: Int) -> Control? {
-            guard let element = element as? NSObject, depth < 60 else { return nil }
+    /// The control on this screen that is called so, or whose name says more after that ("Notifications, 3 unread", "Message Ada…").
+    /// `isField`: only one to write in.
+    public func find(_ name: String, isField: Bool = false, on screen: String) -> Control? { Self.find([(name, isField)], on: screen)[0] }
+
+    /// The same for several, in one look.
+    private static func find(_ wanted: [(name: String, isField: Bool)], on screen: String) -> [Control?] {
+        // The best one for each: it is called so, its name goes on, or it is only words that stand there.
+        var found = [[Control?]](repeating: [nil, nil, nil], count: wanted.count)
+        guard !wanted.isEmpty, let mark = mark(screen), let window = mark.window, let whole = place(mark) else { return found.map { $0[0] } }
+        func goesOn(_ name: String, after start: String) -> Bool {
+            name.hasPrefix(start) && (start.hasSuffix(" ") || name.dropFirst(start.count).first.map(":,.".contains) == true)
+        }
+        /// True: everything is found.
+        func look(_ element: Any?, _ depth: Int) -> Bool {
+            guard let element = element as? NSObject, depth < 60 else { return false }
+            // A list of AppKit's tells its rows only in the old way, so they come from what it shows.
+            if let list = element as? NSTableView {
+                return (0..<list.numberOfRows).contains { list.rowView(atRow: $0, makeIfNecessary: false)?.subviews.contains { look($0, depth + 1) } == true }
+            }
             func ask(_ question: String) -> Any? {
                 let question = NSSelectorFromString(question)
                 return element.responds(to: question) ? element.perform(question)?.takeUnretainedValue() : nil
             }
             let names = ["accessibilityLabel", "accessibilityTitle", "accessibilityPlaceholderValue"].compactMap { ask($0) as? String }
-            if names.contains(where: { $0.hasPrefix(name) }), !isField || Self.isField(ask("accessibilityRole") as? String) {
+            let role = ask("accessibilityRole") as? String, words = role == NSAccessibility.Role.staticText.rawValue ? ask("accessibilityValue") as? String : nil
+            for (n, one) in wanted.enumerated() where found[n][0] == nil {
+                let fits = names.contains(one.name) ? 0 : names.contains { goesOn($0, after: one.name) } ? 1 : words == one.name ? 2 : nil
+                guard let fits, found[n][fits] == nil, !one.isField || isField(role) else { continue }
                 let control = Control(element: element, window: window)
-                if let frame = control.frame, whole.contains(CGPoint(x: frame.midX, y: frame.midY)) {
-                    if names.contains(name) { return control }
-                    begins = begins ?? control
-                }
+                guard let frame = control.frame, whole.contains(CGPoint(x: frame.midX, y: frame.midY)) else { continue }
+                found[n][fits] = control
             }
-            for child in ask("accessibilityChildren") as? [Any] ?? [] { if let found = look(child, depth + 1) { return found } }
-            return nil
+            return !found.contains { $0[0] == nil } || (ask("accessibilityChildren") as? [Any] ?? []).contains { look($0, depth + 1) }
         }
-        return look(window.contentView, 0) ?? begins
+        _ = look(window.contentView, 0)
+        return found.map { $0.compactMap { $0 }.first }
     }
+
+    // MARK: For an AI that shows a person around
+
+    /// The person's pointer is in one of xdive's windows, with nothing over it there.
+    static var haveThePointer: Bool { marks.compactMap(\.window).contains { $0.frame.contains(NSEvent.mouseLocation) && isInSight($0, NSEvent.mouseLocation) } }
+
+    /// What of `OwnThing.all` somebody sees now, and where. An AI hears of nothing else in xdive's own windows: a name there can hold what
+    /// somebody wrote ("You: …").
+    static func shown() -> [(thing: OwnThing, frame: CGRect)] {
+        var shown = OwnThing.all.filter { $0.in == "menu-bar" }.compactMap { thing in icon().map { (thing, shared($0)) } }
+        for screen in open.sorted() {
+            let things = OwnThing.all.filter { $0.in == screen && $0.query != nil }
+            for (thing, control) in zip(things, find(things.map { ($0.query ?? "", $0.isField) }, on: screen)) {
+                guard let control, case .at(let frame) = place(of: control) else { continue }
+                lastShown[thing.key] = control
+                shown.append((thing, frame))
+            }
+        }
+        return shown
+    }
+    private static var lastShown: [String: Control] = [:]
+
+    /// Where one of them is now.
+    static func place(of thing: OwnThing) -> MarkPlace {
+        if thing.in == "menu-bar" { return icon().map { .at(shared($0)) } ?? .gone }
+        wakes()
+        // It stays the same one when its words change, and asking only that one is quick.
+        if let known = lastShown[thing.key], known.frame != nil { return place(of: known) }
+        return shown().first { $0.thing == thing }.map { .at($0.frame) } ?? .gone
+    }
+
+    private static func place(of control: Control) -> MarkPlace {
+        guard let window = control.window, let frame = control.frame else { return .gone }
+        return isInSight(window, shared(CGRect(x: frame.midX, y: frame.midY, width: 0, height: 0)).origin) ? .at(frame) : .hidden
+    }
+
+    /// For as long as somebody asks, SwiftUI says what is in xdive's windows. True: it only begins to, and needs a moment.
+    @discardableResult static func wakes() -> Bool {
+        guard !open.isEmpty else { return false }
+        let wasAsleep = !forAIs.isReading
+        forAIs.read(true)
+        sleeps?.invalidate()
+        sleeps = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                forAIs.read(false)
+                lastShown = [:]
+            }
+        }
+        return wasAsleep
+    }
+    private static let forAIs = OwnControls()
+    private static var sleeps: Timer?
+    /// How long SwiftUI needs until it says what is there.
+    static let wakesWithin = 0.15
 
     private static func isField(_ role: String?) -> Bool { [NSAccessibility.Role.textField, .textArea, .comboBox].contains { $0.rawValue == role } }
 

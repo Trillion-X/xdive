@@ -114,6 +114,7 @@ import XdiveCore
         window.isReleasedWhenClosed = false
         OwnControls.isOpen = { $0 === window }
         controls.read(true)
+        defer { controls.read(false) }
         for _ in 0..<8 {
             window.contentView?.layoutSubtreeIfNeeded()
             try? await Task.sleep(for: .milliseconds(40))

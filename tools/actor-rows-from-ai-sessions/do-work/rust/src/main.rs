@@ -3,12 +3,15 @@
 //!   actor-discovery filter-procs  (reads FilterProcsRequest JSON on stdin -> prints JSON)
 //!   actor-discovery doing         (what every AI is doing now; {"about": "<id>"} on stdin for exactly one)
 //!   actor-discovery say           (steps as JSON lines on stdin: {"kind","tool","command","file"} -> the words people read)
+//!   actor-discovery record <id> [letters]  (how much stands in one chat's own record and how long it took; never its words)
 //!   actor-discovery bench         (benchmarks live or synthetic full scan against < 5 ms budget)
 
-use actor_discovery::doing::{answer, Step, Words};
+use actor_discovery::doing::{answer, DoingRequest, Step, Words};
+use actor_discovery::record::record;
 use actor_discovery::{
     discover_antigravity_actors, filter_process_actors, DiscoverAgyRequest, FilterProcsRequest,
 };
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Read};
@@ -73,6 +76,25 @@ fn run_bench(root_arg: Option<&str>) {
     );
 }
 
+/// Asks three times: from nothing, once more, and for what is new since. Counts and times only: the words are private.
+fn run_record(id: &str, letters: usize) -> Option<serde_json::Value> {
+    let req = DoingRequest::default();
+    let timed = |since: Option<&str>| {
+        let began = Instant::now();
+        let found = record(&req, id, letters, since);
+        found.map(|found| (found, began.elapsed().as_secs_f64() * 1000.0))
+    };
+    let (first, first_ms) = timed(None)?;
+    let (_, again_ms) = timed(None)?;
+    let (since, since_ms) = timed(Some(&first.mark))?;
+    let mut lines = BTreeMap::new();
+    for line in &first.lines {
+        *lines.entry(line.whose.as_str()).or_insert(0) += 1;
+    }
+    let taken: usize = first.lines.iter().map(|line| line.text.chars().count()).sum();
+    Some(serde_json::json!({ "program": first.program, "lines": lines, "letters": taken, "cut": first.cut, "first_ms": first_ms, "again_ms": again_ms, "since_ms": since_ms, "new_since": since.lines.len(), "anew": since.anew }))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
@@ -128,12 +150,22 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Some("record") => match args.get(1).and_then(|id| run_record(id, args.get(2).and_then(|n| n.parse().ok()).unwrap_or(54_000))) {
+            Some(counts) => {
+                println!("{counts}");
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("actor-discovery: no such record");
+                ExitCode::from(1)
+            }
+        },
         Some("bench") => {
             run_bench(args.get(1).map(|s| s.as_str()));
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("Usage: actor-discovery <doing | say | discover-agy | filter-procs | bench [ROOT]>");
+            eprintln!("Usage: actor-discovery <doing | say | record ID [LETTERS] | discover-agy | filter-procs | bench [ROOT]>");
             ExitCode::from(2)
         }
     }

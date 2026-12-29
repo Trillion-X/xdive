@@ -1,11 +1,10 @@
 {
-  "what": "What the app looks at before a moment plays by itself, and what ends one. calls: a program whose bundle id starts like this and takes sound in is on a call (a browser can't say which page it is). passwords: a program in front that asks for a password. stop: what a person says to end everything.",
+  "what": "What the app looks at before a moment plays by itself. calls: a program whose bundle id starts like this and takes sound in is on a call (a browser can't say which page it is). passwords: a program in front that asks for a password. Moments stop via Esc, menu Stop, AI xdive_moments(do:'stop'), or a user moments_stop trigger in ~/.xdive/triggers.json.",
   "calls": [
     "us.zoom.", "com.apple.FaceTime", "com.apple.avconferenced", "com.apple.mobilephone", "com.microsoft.teams",
     "com.tinyspeck.slackmacgap", "com.hnc.Discord", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop",
     "com.skype.", "com.cisco.webex", "Cisco-Systems.Spark",
     "com.google.Chrome", "company.thebrowser.", "com.apple.WebKit.GPU", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.Browser"
   ],
-  "passwords": ["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent"],
-  "stop": ["stop", "stop it", "stop that", "stop everything", "stop stop", "stop stop stop", "make it stop"]
+  "passwords": ["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent"]
 }

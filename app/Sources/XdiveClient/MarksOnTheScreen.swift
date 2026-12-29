@@ -69,7 +69,8 @@ extension ClientSession {
         guard let entry = tables.lookup(table: table, n: n), let listed = MarkSight.frame(entry.snapshot.frame) else {
             return MarkSpotSource(rect: rect, thing: .missing, words: spot.words)
         }
-        return MarkSpotSource(rect: rect, thing: .node(entry.ref, listed: listed), words: spot.words)
+        let own = entry.snapshot.pid == getpid() ? OwnThing.all.first { $0.key == entry.snapshot.name } : nil
+        return MarkSpotSource(rect: rect, thing: own.map { .own($0, listed: listed) } ?? .node(entry.ref, listed: listed), words: spot.words)
     }
 
     /// One mark, checked off the main thread. A refused spot refuses the mark and says which spot and why.
@@ -112,6 +113,18 @@ extension ClientSession {
             return .refused("gone")
         case .none:
             thingless = true
+        case .own(let thing, let listed):
+            // Only xdive itself knows where that is, and only main can ask it.
+            let share = MarkSight.share(of: source.rect, in: listed)
+            let look: @Sendable () -> MarkPlace = {
+                let place = AsksItself.onMain(within: AsksItself.longest, otherwise: MarkPlace.hidden) { MainActor.assumeIsolated { OwnControls.place(of: thing) } }
+                return if case .at(let frame) = place { .at(MarkSight.rect(share, in: frame)) } else { place }
+            }
+            switch look() {
+            case .gone: return .refused("gone")
+            case .hidden: return .refused("covered")
+            case .at(let rect): return sight.onDisplay(CGPoint(x: rect.midX, y: rect.midY)) ? .ok(rect, look) : .refused("off_screen")
+            }
         case .node(let node, let listed):
             guard let snapshot = ElementReader.snapshot(node), let frame = MarkSight.frame(snapshot.frame) else { return .refused("gone") }
             var share = MarkSight.share(of: source.rect, in: listed)

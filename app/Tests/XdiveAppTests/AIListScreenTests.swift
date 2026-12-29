@@ -781,6 +781,23 @@ extension ActorListScrollTests {
         }
     }
 
+    /// A gesture or an AI can close it too, and the button beside Live shows that and opens it with one press.
+    @Test func theButtonBesideLiveOpensWhatAGestureClosed() async throws {
+        let stage = try await Stage(Made.ais(6))
+        defer { stage.close() }
+        stage.letsYouTalk()
+        try await stage.choose(0)
+        let session = try #require(stage.state.session)
+        try await withAScreenReader {
+            session.setMicPaused(true)
+            try await stage.wait(300)
+            #expect(session.micPaused && !stage.state.isMicMuted && stage.state.isMicOff)
+            try XdiveAppTests.press(PopoverView.micMuteTooltip(isMicMuted: true), in: stage.window.contentView)
+            try await stage.wait(300)
+            #expect(!session.micPaused && !stage.state.isMicOff)
+        }
+    }
+
     @Test func aSecondClickOnTheSameOneClosesIt() async throws {
         let stage = try await Stage(Made.ais(6))
         defer { stage.close() }

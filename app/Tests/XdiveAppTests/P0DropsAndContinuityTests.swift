@@ -250,6 +250,5 @@ struct P0DropsAndContinuityTests {
         try await wait { state.isMicMuted }
         #expect(ran == ["undock"])
         #expect(state.isMicMuted)
-        #expect(ProfileTriggerBinding.starterBindings.map(\.match_key) == ["undock", "dock"] + (AIDesktops.areOn ? ["show everyone"] : []) + ["quiet mode", "open_palm", "wrist_flick"])
     }
 }

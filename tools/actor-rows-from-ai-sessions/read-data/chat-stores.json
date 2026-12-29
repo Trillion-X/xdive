@@ -1,5 +1,51 @@
 {
-  "what_this_is": "Where the chat programs on this computer keep what their AIs do. `stores`: a program with a database. `question` (SQL, asked read only) says what each thread is doing now and gives these columns: id, title, provider, state (needs-you, working, finished, failed or idle), since (ISO time) and said (its last words). It gets :since, the ISO time before which a thread is too old to list. `finished` and `failed` hold until the person has opened the thread in that program; then it is idle. A thread that another thread started for itself is not listed. `doing` (SQL, read only) gives the newest step of every thread at work, and of one that ended after :recent: id, title, provider, session (the provider's own id), parent (the thread that started it), state, at (ISO time), kind, step, tool, command and file; `kinds` turns that program's kinds of step into the ones in what-an-ai-is-doing.json. `logs`: a program that writes a line for each step, one file for each session: `files` is where ({session} is the session's id), `step`, `done`, `think`, `answer` and `asked` say which entries those are, `finished` which line ends a turn, and the rest where a value sits. A dot goes into an object. Another program is one more row. `id_is` is the name the program itself gives an id (the environment variable its AIs carry it in). `windows` is the name its windows carry, for an AI whose own program does not say which window it is in.",
+  "what_this_is": "Where the chat programs on this computer keep what their AIs do. `stores`: a program with a database. `question` (SQL, asked read only) says what each thread is doing now and gives these columns: id, title, provider, state (needs-you, working, finished, failed or idle), since (ISO time) and said (its last words). It gets :since, the ISO time before which a thread is too old to list. `finished` and `failed` hold until the person has opened the thread in that program; then it is idle. A thread that another thread started for itself is not listed. `doing` (SQL, read only) gives the newest step of every thread at work, and of one that ended after :recent: id, title, provider, session (the provider's own id), parent (the thread that started it), state, at (ISO time), kind, step, tool, command and file; `kinds` turns that program's kinds of step into the ones in what-an-ai-is-doing.json. `logs`: a program that writes a line for each step, one file for each session: `files` is where ({session} is the session's id), `step`, `done`, `think`, `answer` and `asked` say which entries those are, `finished` which line ends a turn, and the rest where a value sits. A dot goes into an object. Another program is one more row. `id_is` is the name the program itself gives an id (the environment variable its AIs carry it in). `windows` is the name its windows carry, for an AI whose own program does not say which window it is in. `record` says what stands in one chat's own record, line by line, each with whose it is: person, ai, other (another AI wrote it), did, wrote, saw. In a log, the first row of its `whose` that fits a line (`at` is where to look, `is` what stands there) says whose its words are, and with no `whose` the line is left out; `entries` is where that line's words are when they are not in the usual place, `letters` a limit of its own. `text`, `did`, `wrote` and `saw` say where in an entry the words are; a step tells its `about`, `command` or `file` first, then the first of `did`. `keeps` says what else a line may tell, by its name (`folder`, where the chat works, `rights`, what it may do unasked, `model`, which one it has), each with where it stands and what counts there: the newest one. In a store, `session` (SQL, gets :id) gives the provider of a thread and the provider's own session, and `said` (SQL, gets :id and :after, the newest `changed` that was given before) the messages the program keeps itself, the newest first, with whose, at, text, `changed`, when it was whole, and `of`, how many there are, or more than were given; it is asked when no log is found. The `record` for all of them: `limits`, how many letters of each a line may have; `instead`, what a program put into the person's words and what stands there without it; `whose`, whose words under the person's name really are.",
+  "record": {
+    "limits": {
+      "person": 2500,
+      "ai": 2500,
+      "other": 2500,
+      "did": 160,
+      "wrote": 2500,
+      "saw": 1200
+    },
+    "instead": [
+      {
+        "is": "(?s)<system-reminder>.*?</system-reminder>",
+        "becomes": ""
+      },
+      {
+        "is": "(?s)<(command-message|local-command-[a-z]+|bash-std[a-z]+)>.*?</(command-message|local-command-[a-z]+|bash-std[a-z]+)>",
+        "becomes": ""
+      },
+      {
+        "is": "</?(command-name|command-args|bash-input)>",
+        "becomes": " "
+      },
+      {
+        "is": "(?s)^\\s*# AGENTS\\.md instructions.*?</INSTRUCTIONS>",
+        "becomes": ""
+      },
+      {
+        "is": "(?s)^\\s*<(environment_context|user_instructions|turn_aborted|heartbeat|hook_prompt|external_[a-z_]+)[^>]*>.*</(environment_context|user_instructions|turn_aborted|heartbeat|hook_prompt|external_[a-z_]+)>",
+        "becomes": ""
+      },
+      {
+        "is": "^\\s*\\[Request interrupted by user[^\\]]*\\]",
+        "becomes": ""
+      }
+    ],
+    "whose": [
+      {
+        "is": "^<task-notification>",
+        "whose": "saw"
+      },
+      {
+        "is": "^\\[T3 Code: .*?\\bnot (from )?the user\\b",
+        "whose": "other"
+      }
+    ]
+  },
   "stores": [
     {
       "id": "t3-code",
@@ -73,7 +119,25 @@
         "WHERE t.deleted_at IS NULL AND t.archived_at IS NULL",
         "  AND ((r.completed_at IS NULL AND r.status <> 'queued') OR r.completed_at > :recent)",
         "ORDER BY r.requested_at"
-      ]
+      ],
+      "record": {
+        "session": [
+          "SELECT COALESCE(p.provider, t.default_provider) AS provider, json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS session",
+          "FROM orchestration_v2_projection_threads t LEFT JOIN orchestration_v2_projection_provider_threads p ON p.thread_id = t.thread_id",
+          "WHERE t.thread_id = :id AND t.deleted_at IS NULL ORDER BY p.last_run_ordinal DESC LIMIT 1"
+        ],
+        "said": [
+          "SELECT n.at AS at, n.changed AS changed, n.of AS of, json_extract(m.payload_json, '$.text') AS text,",
+          "  CASE WHEN m.role = 'assistant' THEN 'ai' WHEN json_extract(m.payload_json, '$.createdBy') = 'agent' THEN 'other' ELSE 'person' END AS whose",
+          "FROM (SELECT *, count(*) OVER () AS of FROM (",
+          "  SELECT x.message_id, x.created_at AS at, x.updated_at AS changed FROM orchestration_v2_projection_messages x",
+          "  WHERE x.thread_id = :id AND x.streaming = 0 AND x.updated_at > :after",
+          "    AND x.created_at > COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', :after, '-1 day'), '')",
+          "  ORDER BY x.created_at DESC, x.message_id DESC LIMIT 501) ORDER BY at DESC, message_id DESC LIMIT 500) n",
+          "JOIN orchestration_v2_projection_messages m ON m.message_id = n.message_id",
+          "ORDER BY n.at DESC, n.message_id DESC"
+        ]
+      }
     }
   ],
   "logs": [
@@ -111,6 +175,91 @@
       "finished": {
         "at": "message.stop_reason",
         "is": "^(end_turn|stop_sequence)$"
+      },
+      "record": {
+        "whose": [
+          {
+            "at": "isSidechain",
+            "is": "^true$"
+          },
+          {
+            "at": "isCompactSummary",
+            "is": "^true$",
+            "whose": "ai",
+            "letters": 12000
+          },
+          {
+            "at": "origin.kind",
+            "is": "^peer$",
+            "whose": "other"
+          },
+          {
+            "at": "isMeta",
+            "is": "^true$"
+          },
+          {
+            "at": "type",
+            "is": "^user$",
+            "whose": "person"
+          },
+          {
+            "at": "type",
+            "is": "^assistant$",
+            "whose": "ai"
+          },
+          {
+            "at": "attachment.origin.kind",
+            "is": "^peer$",
+            "whose": "other",
+            "entries": "attachment.prompt"
+          },
+          {
+            "at": "attachment.isMeta",
+            "is": "^true$"
+          },
+          {
+            "at": "attachment.type",
+            "is": "^queued_command$",
+            "whose": "person",
+            "entries": "attachment.prompt"
+          }
+        ],
+        "text": [
+          "text"
+        ],
+        "did": [
+          "input.pattern",
+          "input.query",
+          "input.url",
+          "input.text",
+          "input.message",
+          "input.prompt",
+          "input.skill"
+        ],
+        "wrote": [
+          {
+            "at": "input.content"
+          },
+          {
+            "at": "input.new_string"
+          },
+          {
+            "at": "input.new_source"
+          }
+        ],
+        "saw": "content",
+        "keeps": {
+          "folder": {
+            "at": "cwd"
+          },
+          "rights": {
+            "at": "permissionMode"
+          },
+          "model": {
+            "at": "message.model",
+            "is": "^claude-"
+          }
+        }
       }
     },
     {
@@ -147,6 +296,52 @@
       "finished": {
         "at": "payload.type",
         "is": "^(task_complete|turn_aborted)$"
+      },
+      "record": {
+        "whose": [
+          {
+            "at": "type",
+            "is": "^compacted$",
+            "whose": "ai",
+            "letters": 12000
+          },
+          {
+            "at": "payload.role",
+            "is": "^developer$"
+          },
+          {
+            "at": "payload.role",
+            "is": "^user$",
+            "whose": "person"
+          },
+          {
+            "at": "payload.author",
+            "is": ".",
+            "whose": "other"
+          },
+          {
+            "at": "type",
+            "is": "^response_item$",
+            "whose": "ai"
+          }
+        ],
+        "text": [
+          "content",
+          "message"
+        ],
+        "did": [
+          "input",
+          "action.query",
+          "arguments.message",
+          "arguments.code"
+        ],
+        "wrote": [
+          {
+            "at": "input",
+            "is": "\\*\\*\\* Begin Patch"
+          }
+        ],
+        "saw": "output"
       }
     }
   ]

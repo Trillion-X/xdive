@@ -949,6 +949,21 @@ pub fn search_path(path_env: Option<&str>, rules: &Value) -> String {
             }
         }
     }
+    // Include the daemon's own executable directory (and its parent for `target/{debug,release}/deps`
+    // test runners) so bundled sibling binaries like `xdive-local-session` resolve automatically.
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            raw_entries.push(dir.to_string_lossy().into_owned());
+            if let Some(parent) = dir.parent() {
+                raw_entries.push(parent.to_string_lossy().into_owned());
+            }
+            if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
+                let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+                raw_entries.push(manifest_target.join("debug").to_string_lossy().into_owned());
+                raw_entries.push(manifest_target.join("release").to_string_lossy().into_owned());
+            }
+        }
+    }
     // Always include standard user & Homebrew binary locations so Finder/LaunchServices
     // launches (PATH=/usr/bin:/bin:/usr/sbin:/sbin) still find agy, t3, claude, codex, etc.
     for fallback in ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
@@ -2464,8 +2479,17 @@ pub(crate) fn harness_command(argv: &[String], chosen: Option<&str>) -> Command 
 }
 
 pub(crate) fn run_for(
+    argv: &[String], stdin_text: Option<&str>, timeout: Duration, extra_path: Option<&str>,
+    folder: Option<&Path>, who: Option<Whose>, own: Option<&Value>,
+) -> SubprocessResult {
+    run_for_with_env(argv, stdin_text, timeout, extra_path, folder, who, own, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_for_with_env(
     argv: &[String], mut stdin_text: Option<&str>, timeout: Duration, extra_path: Option<&str>,
     folder: Option<&Path>, who: Option<Whose>, own: Option<&Value>,
+    extra_env: Option<&[(String, String)]>,
 ) -> SubprocessResult {
     if argv.is_empty() || argv[0].trim().is_empty() {
         return SubprocessResult {
@@ -2477,6 +2501,11 @@ pub(crate) fn run_for(
         };
     }
     let mut cmd = harness_command(argv, own.map(|adapter| adapter["api_key_env"].as_str().unwrap_or_default()));
+    if let Some(envs) = extra_env {
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+    }
     if own.is_some() && !argv.iter().any(|word| word == "-") {
         cmd.arg(stdin_text.take().unwrap_or_default());
     }
@@ -3001,9 +3030,25 @@ mod tests {
                 assert_eq!(route["run"], row[command], "{list} {}", route["id"]);
             }
         }
-        // What it may use without asking: to see the screen, to use it, to show and to say something. Nothing that changes a setting, lets
-        // somebody in, or reaches another AI.
-        let tools = ["xdive_observe", "xdive_act", "xdive_mark", "xdive_elements", "xdive_cancel", "xdive_show", "xdive_say", "xdive_listen", "xdive_actors", "xdive_decisions", "xdive_tour"];
+        // What it may use without asking: to see the screen, to use it, to show and to say something, and to hang up, which xDive lets it do only
+        // while it answers the person. Nothing that changes a setting, lets somebody in, or reaches another AI.
+        let tools = [
+            "xdive_observe",
+            "xdive_act",
+            "xdive_mark",
+            "xdive_elements",
+            "xdive_cancel",
+            "xdive_show",
+            "xdive_say",
+            "xdive_listen",
+            "xdive_actors",
+            "xdive_decisions",
+            "xdive_tour",
+            "xdive_leave_call",
+            "xdive_end_call",
+            "xdive_call_roster",
+            "xdive_voice_control",
+        ];
         let exposed = crate::mcp_stdio::tool_definitions();
         assert!(tools.iter().all(|tool| exposed.iter().any(|row| row["name"] == *tool)));
         let allowed = format!("--allowedTools={}", tools.map(|tool| format!("mcp__xdive__{tool}")).join(","));

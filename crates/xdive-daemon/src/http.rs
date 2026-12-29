@@ -65,16 +65,16 @@ impl HttpServer {
     }
 }
 
-struct HttpRequest {
-    method: String,
+pub(crate) struct HttpRequest {
+    pub(crate) method: String,
     raw_target: String,
-    path: String,
+    pub(crate) path: String,
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
-fn parse_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, String)> {
+pub(crate) fn parse_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, String)> {
     let mut raw = Vec::with_capacity(2048);
     let mut buf = [0u8; 4096];
     let header_end;
@@ -237,7 +237,7 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-fn write_json_response(stream: &mut TcpStream, status: u16, payload: &Value) {
+pub(crate) fn write_json_response(stream: &mut TcpStream, status: u16, payload: &Value) {
     let body = serde_json::to_vec(payload)
         .unwrap_or_else(|_| br#"{"ok":false,"error":"serialization failed"}"#.to_vec());
     let header = format!(
@@ -251,7 +251,7 @@ fn write_json_response(stream: &mut TcpStream, status: u16, payload: &Value) {
     let _ = stream.flush();
 }
 
-fn write_raw_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+pub(crate) fn write_raw_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
     let header = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         status,
@@ -402,6 +402,63 @@ fn answer_web_ai(state: &DaemonState, req: &HttpRequest) -> crate::screen_pages:
     }
 }
 
+fn chat_on_this_mac(state: &DaemonState, body: &[u8]) -> (u16, Value) {
+    use crate::voice::{fast_reply::sanitize_spoken_reply, thinks_with::{line, on_this_mac}};
+
+    let error = |status, code: &str, message: &str| {
+        (status, json!({ "error": { "type": "xdive_local_model", "code": code, "message": message } }))
+    };
+    let Ok(request) = serde_json::from_slice::<Value>(body) else {
+        return error(400, "bad_request", "Expected a JSON chat request.");
+    };
+    let info = on_this_mac();
+    let model = &info["model"];
+    if request["model"] != *model {
+        return error(404, "model_not_found", "This address only serves the model on this Mac.");
+    }
+    if request["stream"] == true {
+        return error(400, "bad_request", "This model returns one complete answer.");
+    }
+    let Some(messages) = request["messages"].as_array().filter(|messages| !messages.is_empty()) else {
+        return error(400, "bad_request", "Expected chat messages.");
+    };
+    let (mut system, mut talk) = (String::new(), String::new());
+    for message in messages {
+        let Some(words) = message["content"].as_str() else {
+            return error(400, "bad_request", "Each chat message must contain text.");
+        };
+        match message["role"].as_str() {
+            Some("system") => { system.push_str(words); system.push('\n'); }
+            Some("user") => { talk.push_str("User: "); talk.push_str(words); talk.push('\n'); }
+            Some("assistant") => { talk.push_str("Assistant: "); talk.push_str(words); talk.push('\n'); }
+            _ => return error(400, "bad_request", "Expected a system, user or assistant message."),
+        }
+    }
+    system.push_str(&talk);
+    system.push_str("Assistant:");
+
+    let handle = state.litert_coreai();
+    let unavailable = |cause| error(503, cause, line(cause));
+    if !handle.is_available() {
+        return unavailable(if handle.status().last_error.is_some() { "load" } else { "missing" });
+    }
+    let most = info["max_output_tokens"].as_i64().unwrap_or(160) as i32;
+    let Ok(text) = handle.generate_text(&system, most) else {
+        return unavailable(if handle.status().loaded { "local_answer" } else { "load" });
+    };
+    let text = sanitize_spoken_reply(&text);
+    if text.is_empty() {
+        return unavailable("empty");
+    }
+    (200, json!({
+        "id": format!("chatcmpl-xdive-{}", crate::state::now_epoch_ms()),
+        "object": "chat.completion",
+        "created": crate::state::now_epoch_ms() / 1000,
+        "model": model,
+        "choices": [{ "index": 0, "message": { "role": "assistant", "content": text }, "finish_reason": "stop" }],
+    }))
+}
+
 fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
@@ -435,6 +492,18 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
 
     if req.method == "OPTIONS" {
         write_raw_response(&mut stream, 204, "application/json; charset=utf-8", b"");
+        return;
+    }
+
+    if req.path == crate::voice::thinks_with::LOCAL_CHAT_PATH {
+        let (status, payload) = if !stream.peer_addr().is_ok_and(|peer| peer.ip().to_canonical().is_loopback()) {
+            (403, json!({ "error": "This model only answers on this computer." }))
+        } else if req.method != "POST" {
+            (405, json!({ "error": "Send a POST request." }))
+        } else {
+            chat_on_this_mac(&state, &req.body)
+        };
+        write_json_response(&mut stream, status, &payload);
         return;
     }
 

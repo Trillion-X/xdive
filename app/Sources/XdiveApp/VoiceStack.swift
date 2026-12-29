@@ -171,6 +171,7 @@ final class VoiceStackStore: ObservableObject {
     @Published private(set) var snapshot: VoiceStackSnapshot? {
         didSet {
             if let now = snapshot?.active.thinks_with { thinkers?.active = now }
+            if let oldValue, let snapshot, oldValue.active.thinks_with != snapshot.active.thinks_with { onThinker?() }
             if let now = snapshot, let goesTo = now.goes_to {
                 if let oldValue, oldValue.liveConnection != now.liveConnection, let onLiveChange {
                     onLiveChange(goesTo)
@@ -193,6 +194,8 @@ final class VoiceStackStore: ObservableObject {
     var onChangedByOther: ((VoiceStackSnapshot.ExternalChange?) -> Void)?
     /// Told the voices of the engine that is picked now.
     var onVoices: (([VoiceChoice]) -> Void)?
+    /// Somebody else answers for xdive now.
+    var onThinker: (() -> Void)?
     var onForgottenKeys: ([String]) -> Void = { _ in }
     private var lastChange: Task<String?, Never>?
     private var revision = 0

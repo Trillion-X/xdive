@@ -25,6 +25,24 @@ Running tests
 - As a library: `doing::answer(json)`, or `actor_discovery_doing_json` from C. About 3 ms an ask. Checked on 114,376 real
   steps of two days (Dec 23, 2026): 35 read as a plain "Working".
 
+## What stands in one chat's own record: `record::record` (Rust, `do-work/rust/src/record.rs`)
+
+Who said what, what the AI did, wrote and got to see, out of the record its program keeps anyway. For the chat's owner:
+these are the words themselves, so the command says only how many lines there are and how long it took.
+
+```rust
+let first = record(&DoingRequest::default(), "<thread or session id>", 54_000, None)?;   // the newest lines, up to so many letters
+let new = record(&DoingRequest::default(), "<the same id>", 54_000, Some(&first.mark))?;  // only what came since
+```
+
+- A line has `ms`, `whose` (`person`, `ai`, `did`, `wrote`, `saw` or `other`: another AI wrote it) and `text`. `cut`: something
+  older was left out. `anew`: these lines begin the record, so they take the place of the ones before.
+- `program` and `session` say where it was read. A T3 thread is read from the log of the program behind it; with no log
+  there, from T3's own messages.
+- Where the words are, whose they are and the limits stand in `read-data/chat-stores.json`, under `record`.
+- A log is read from its end, never whole. On logs of 1.3 to 1.8 GB (Dec 28, 2026): 5 to 21 ms, 1 ms when nothing is
+  new, and once in a new process 10 to 25 ms more to find the logs. `actor-discovery record <id> [letters]` measures it.
+
 ## Each thread's name, state and last words: `do-work/what-each-ai-thread-is-doing.mjs`
 
 Reads the chat programs' own stores: one row for each thread, with its name, its state and its last words.

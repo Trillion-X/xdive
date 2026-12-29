@@ -12,7 +12,7 @@ use crate::voice::own_voice_echo::TtsEchoTracker;
 use crate::voice::traits;
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 const PLAY: &str = "/usr/bin/afplay";
 /// How long a line waits for a server that starts again.
 const BACK_WITHIN: Duration = Duration::from_secs(25);
+/// So many sounds wait for their line. What nobody says after all makes room for the next.
+const MADE_AT_MOST: usize = 8;
 
 /// Somebody who can say a line.
 #[derive(Clone, Debug)]
@@ -133,6 +135,21 @@ pub(super) fn target_of(all: &Value, settings: &Value) -> (Option<Target>, bool)
 /// How fast the person wants it: 1 is the voice's own speed.
 pub fn speed(settings: &Value) -> f64 {
     settings["speech_rate"].as_f64().or(settings["tts_rate"].as_f64()).unwrap_or(1.0)
+}
+
+/// Per-actor speaking speed override (`speech_rate_by_actor[actor]`), falling back to global `speed(settings)`.
+pub fn speed_for_actor(settings: &Value, actor: Option<&str>) -> f64 {
+    if let Some(aid) = actor.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(r) = settings
+            .get("speech_rate_by_actor")
+            .and_then(|m| m.get(aid))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            return r;
+        }
+    }
+    speed(settings)
 }
 
 /// Puts the person's own servers beside the engines xdive knows. They never stand in for one of those.
@@ -298,7 +315,7 @@ impl Engine {
                 if line.while_listening && !self.is_own {
                     what["while_listening"] = json!(true);
                 }
-            } else {
+            } else if path == "/audio/speech" {
                 what["response_format"] = json!("wav");
             }
             let answer = request(&format!("{server}{path}"), "POST", Some(("application/json", what.to_string().as_bytes())), &[], most);
@@ -324,6 +341,11 @@ impl Engine {
         }
         Err(NoLine { status: 0, trouble: Trouble::NoSound, why: "it knows none of its own voices".to_string() })
     }
+
+    /// What makes this sound another one than all the others. Its usual voice is the same one whether somebody names it or not.
+    fn sound_of(&self, line: &Line) -> String {
+        format!("{self:?} {:?} {:?} {}", line.voice.borrow().as_deref().or(self.voice.as_deref()), line.speed, line.text)
+    }
 }
 
 /// Why a server didn't take a line: what it answered, and what that means.
@@ -346,7 +368,15 @@ pub struct Now {
     told: Mutex<Option<String>>,
     /// The servers on this Mac that have answered since they were last found away.
     were_there: Mutex<HashSet<String>>,
+    #[cfg(test)]
+    pub(super) mock_servers: std::sync::OnceLock<Vec<String>>,
+    /// What they turned out not to know since then.
+    unknown: Mutex<HashSet<(String, &'static str)>>,
+    /// The sounds of lines that come next, where this Mac plays them. Whoever makes one holds it until it is there.
+    made: Mutex<VecDeque<(String, Sound)>>,
 }
+
+type Sound = Arc<Mutex<Option<Vec<u8>>>>;
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|e| e.into_inner())
@@ -409,7 +439,7 @@ impl Speaker {
         Self {
             engines: picked.into_iter().chain(other).collect(),
             gone,
-            speed: Some(speed(settings)).filter(|speed| *speed > 0.25 && *speed <= 2.5 && *speed != 1.0),
+            speed: Some(speed(settings)).filter(|speed| *speed > 0.25 && *speed <= 3.0 && (*speed - 1.0).abs() > 1e-6),
             language: text(settings, "tts_language").or(traits::language_of_the_person().map(String::from)),
             is_muted: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
             echo,
@@ -417,6 +447,24 @@ impl Speaker {
             play: PathBuf::from(PLAY),
             patience: Duration::from_secs(30),
         }
+    }
+
+    /// Exercise the playback protocol only against explicit test doubles. Never
+    /// launch the system player or send a playback request to a fallback engine.
+    #[cfg(test)]
+    pub(super) fn with_mock_playback(mut self) -> Self {
+        if let Some(servers) = self.now.mock_servers.get() {
+            self.engines.retain(|engine| servers.contains(&engine.server));
+            self.play = PathBuf::from("/nowhere/play");
+            self.is_muted = false;
+        }
+        self
+    }
+
+    /// Override speaking speed for this line (e.g. per-actor `speech_rate_by_actor`).
+    pub fn with_speed(mut self, rate: f64) -> Self {
+        self.speed = Some(rate).filter(|s| s.is_finite() && *s > 0.25 && *s <= 3.0 && (*s - 1.0).abs() > 1e-6);
+        self
     }
 
     /// Names are learned on this Mac, without playback, from an engine that is on it.
@@ -434,15 +482,65 @@ impl Speaker {
         engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok()
     }
 
+    /// Makes the sound of a line that comes next, so nobody waits for it when it is its turn. As long as it isn't `sure` that it will be said,
+    /// nobody is asked who takes money for it.
+    pub fn makes_ready(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>, sure: bool) {
+        let words = words.trim();
+        let Some(engine) = self.engines.first().filter(|engine| !words.is_empty() && !self.is_muted && (sure || engine.company.is_none())) else { return };
+        let voice = RefCell::new(whose(&engine.id, engine.voice.as_deref()));
+        let line = Line { text: words, voice, volume: 1.0, speed: self.speed, while_listening: false, silently: true, stops: 0 };
+        if engine.company.is_none() && self.knows(engine, "/audio/say") {
+            // Who says its lines itself makes them ready itself, if it knows how.
+            if self.knows(engine, "/audio/ready") { let _ = self.ask_for(engine, "/audio/ready", &line, Duration::from_secs(2)); }
+            return;
+        }
+        let sound = Sound::default();
+        let mut its = locked(&sound);
+        {
+            let (mut made, this) = (locked(&self.now.made), engine.sound_of(&line));
+            if made.iter().any(|(other, _)| *other == this) { return; }
+            made.push_back((this, Arc::clone(&sound)));
+            if made.len() > MADE_AT_MOST { made.pop_front(); }
+        }
+        *its = engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok();
+    }
+
+    /// The sound of this line, if somebody made it ready. Whoever comes while it is being made waits for it.
+    fn made(&self, engine: &Engine, line: &Line) -> Option<Vec<u8>> {
+        let this = engine.sound_of(line);
+        let sound = {
+            let mut made = locked(&self.now.made);
+            let at = made.iter().position(|(other, _)| *other == this)?;
+            made.remove(at)?.1
+        };
+        let its = locked(&sound).take();
+        its
+    }
+
+    fn knows(&self, engine: &Engine, path: &'static str) -> bool {
+        !locked(&self.now.unknown).contains(&(engine.server.clone(), path))
+    }
+
+    /// Asks for something not every server knows, and keeps it when this one doesn't.
+    fn ask_for(&self, engine: &Engine, path: &'static str, line: &Line, most: Duration) -> Option<Result<Vec<u8>, NoLine>> {
+        match engine.ask(&engine.server, path, line, most) {
+            Err(NoLine { status: 404 | 405 | 501, .. }) => {
+                locked(&self.now.unknown).insert((engine.server.clone(), path));
+                None
+            }
+            answer => Some(answer),
+        }
+    }
+
     #[cfg(test)]
     pub fn say(&self, words: &str, voice: Option<&str>, volume: f64, silently: bool) -> Spoken {
-        self.say_as(words, &|_, usual| voice.map(str::trim).filter(|voice| !voice.is_empty()).or(usual).map(String::from), &|_, _| (), volume, silently)
+        self.say_as(words, &|_, usual| voice.map(str::trim).filter(|voice| !voice.is_empty()).or(usual).map(String::from), &|_, _| (), volume, silently, &|| true)
     }
 
     /// Says it, and comes back when it is over. `whose`: the voice for an engine, by its id and its usual voice, because each has
     /// voices of its own. `heard` is told which engine said it out loud with which voice, before the next one speaks. No words: with one
-    /// that nobody knows the name of. `silently`: only makes the sound.
-    pub fn say_as(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>, heard: &dyn Fn(&str, &str), volume: f64, silently: bool) -> Spoken {
+    /// that nobody knows the name of. `silently`: only makes the sound. `is_wanted` is asked when it is its turn.
+    pub fn say_as(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>, heard: &dyn Fn(&str, &str), volume: f64, silently: bool, is_wanted: &dyn Fn() -> bool) -> Spoken {
         let (began, words) = (Instant::now(), words.trim());
         let stops = self.now.stops.load(Ordering::Acquire);
         let silently = silently || self.is_muted;
@@ -454,6 +552,9 @@ impl Speaker {
         let _turn = (!silently).then(|| self.echo.takes_its_turn());
         if self.now.stops.load(Ordering::Acquire) != stops {
             return went(true, 0);
+        }
+        if !silently && !is_wanted() {
+            return Spoken { why: Some("They said something new before it was its turn".to_string()), ..went(false, 0) };
         }
         // The one that stands in may be gone too. Then nobody heard why, and what they knew before counts.
         let before = locked(&self.now.told).clone();
@@ -514,6 +615,8 @@ impl Speaker {
                 locked(&self.now.were_there).insert(server.clone());
                 return said;
             }
+            // It may come back as another one, which knows more.
+            locked(&self.now.unknown).retain(|(other, _)| other != server);
             if !locked(&self.now.were_there).contains(server) {
                 return said;
             }
@@ -540,21 +643,18 @@ impl Speaker {
             if self.is_stopped(line) { Trouble::Stopped } else { it.trouble }
         };
         // A server on this Mac may say it itself, as ours do, and answers when it is over. The others only make the sound.
-        if engine.company.is_none() && !line.silently {
+        if engine.company.is_none() && !line.silently && self.knows(engine, "/audio/say") {
             let _speaking = self.speaking(engine, line);
             let most = self.patience + 2 * line.takes();
-            match engine.ask(server, "/audio/say", line, most) {
-                Err(NoLine { status: 404 | 405 | 501, .. }) => {}
-                answer => {
-                    let said = answer.map_err(went_wrong)?;
-                    // One that answers before it is over says how long it takes.
-                    let left = serde_json::from_slice::<Value>(&said).ok().and_then(|said| said["duration_ms"].as_f64());
-                    self.hear_out(Duration::from_millis(left.unwrap_or(0.0) as u64).min(most), line)?;
-                    return Ok(said.len());
-                }
+            if let Some(answer) = self.ask_for(engine, "/audio/say", line, most) {
+                let said = answer.map_err(went_wrong)?;
+                // One that answers before it is over says how long it takes.
+                let left = serde_json::from_slice::<Value>(&said).ok().and_then(|said| said["duration_ms"].as_f64());
+                self.hear_out(Duration::from_millis(left.unwrap_or(0.0) as u64).min(most), line)?;
+                return Ok(said.len());
             }
         }
-        let sound = engine.ask(server, "/audio/speech", line, Duration::from_secs(20)).map_err(|it| match went_wrong(it) {
+        let sound = self.made(engine, line).map_or_else(|| engine.ask(server, "/audio/speech", line, Duration::from_secs(20)), Ok).map_err(|it| match went_wrong(it) {
             Trouble::MaybeHeard => Trouble::NoSound,
             trouble => trouble,
         })?;
@@ -869,6 +969,8 @@ mod tests {
     fn speaker(all: &Value, settings: Value, now: &Arc<Now>) -> Speaker {
         let mut speaker = Speaker::of(all, &settings, Arc::new(TtsEchoTracker::from_roots(&[])), Arc::clone(now));
         speaker.play = PathBuf::from("/nowhere/play");
+        // All servers here are fixtures. Test the fake player even on muted hosts.
+        speaker.is_muted = false;
         speaker
     }
 
@@ -1097,6 +1199,62 @@ mod tests {
     }
 
     #[test]
+    fn what_was_made_ready_begins_at_once_where_this_mac_plays_it() {
+        let (play, played) = program("ready", "head -c 4 \"$3\" >&3\necho >&3");
+        let only_makes = |it: &Question| if it.what.ends_with("/audio/speech") { std::thread::sleep(Duration::from_millis(300)); (200, SOUND.to_vec()) } else { (404, Vec::new()) };
+        let (one, asked) = server_at(HERE, only_makes);
+        let (engines, now) = (all(&[("one", &one)]), Arc::default());
+        let speaker = Speaker { play, ..speaker(&engines, json!({}), &now) };
+        let paths = || asked.lock().unwrap().iter().map(|it| it.what.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
+        speaker.makes_ready("First.", &|_, _| None, false);
+        assert_eq!(paths(), ["ready"], "nobody knows yet that it only makes sounds");
+        assert!(speaker.say("First.", None, 1.0, false).ok);
+        assert_eq!(paths(), ["ready", "say", "speech"]);
+        // Whoever says it while its sound is still being made waits for that one, and nobody makes it twice.
+        std::thread::scope(|all| {
+            all.spawn(|| speaker.makes_ready(" Second. ", &|_, _| None, false));
+            until(|| paths().len() == 4);
+            speaker.makes_ready("Second.", &|_, _| Some("one-voice".to_string()), true);
+            assert!(speaker.say("Second.", None, 0.5, false).ok);
+        });
+        assert_eq!((paths().len(), paths()[3].as_str(), played().lines().count()), (4, "speech", 4), "{}", played());
+        // Each sound is for one saying, and another voice is another sound.
+        assert!(speaker.say("Second.", None, 1.0, false).ok);
+        speaker.makes_ready("Third.", &|_, _| Some("one-ben".to_string()), false);
+        assert!(speaker.say("Third.", None, 1.0, false).ok);
+        assert_eq!(at("/audio/speech", &asked).iter().filter(|it| it["input"] == "Third.").map(|it| it["voice"].clone()).collect::<Vec<_>>(), ["one-ben", "one-voice"]);
+        for n in 0..20 { speaker.makes_ready(&format!("Line {n}."), &|_, _| None, false); }
+        assert_eq!(locked(&now.made).len(), MADE_AT_MOST);
+    }
+
+    #[test]
+    fn whoever_says_its_lines_itself_makes_them_ready_itself() {
+        let (one, to_one) = voice();
+        let (engines, now) = (all(&[("one", &one)]), Arc::default());
+        let its = speaker(&engines, json!({ "speech_rate": 1.5 }), &now);
+        its.makes_ready("Low Tide.", &|_, _| Some("one-ben".to_string()), false);
+        its.say("Low Tide.", Some("one-ben"), 1.0, false);
+        assert_eq!(at("/v1/audio/ready", &to_one), [json!({ "input": "Low Tide.", "voice": "one-ben", "speed": 1.5 })]);
+        assert_eq!(to_one.lock().unwrap().len(), 2);
+        // An older one doesn't know that. It is asked once, and says its lines as before.
+        let (older, to_older) = server_at(HERE, |it| if it.what.ends_with("/audio/say") { (200, b"{}".to_vec()) } else { (404, Vec::new()) });
+        let engines = all(&[("older", &older)]);
+        for n in 0..3 {
+            speaker(&engines, json!({}), &now).makes_ready(&format!("Line {n}."), &|_, _| None, true);
+            assert!(speaker(&engines, json!({}), &now).say(&format!("Line {n}."), None, 1.0, false).ok);
+        }
+        assert_eq!((at("/audio/ready", &to_older).len(), lines(&to_older).len(), at("/audio/speech", &to_older).len()), (1, 3, 0));
+        // Who takes money for a line is only asked for one that is surely said.
+        let Some(host) = elsewhere() else { return };
+        let (far, asked) = server_at(&host, |_| (200, SOUND.to_vec()));
+        let engines = with_own(all(&[("one", &nobody())]), &json!({ "tts_engines": [{ "id": "far", "default_base_url": far }] }));
+        for sure in [false, true] {
+            speaker(&engines, picked("far"), &now).makes_ready("Low Tide.", &|_, _| None, sure);
+            assert_eq!(at("/audio/speech", &asked).len(), usize::from(sure));
+        }
+    }
+
+    #[test]
     fn speak_kokoro_resolves_short_voice_id_on_http_400() {
         let (url, asked) = server_at(HERE, |request| {
             let body = request.json();
@@ -1126,7 +1284,7 @@ mod tests {
         });
         let engines = all(&[("one", &one)]);
         let (whose, heard) = (|_: &str, _: Option<&str>| Some("gone".to_string()), RefCell::new(Vec::new()));
-        let said = speaker(&engines, json!({}), &Arc::default()).say_as("Hello.", &whose, &|_, voice| heard.borrow_mut().push(voice.to_string()), 1.0, false);
+        let said = speaker(&engines, json!({}), &Arc::default()).say_as("Hello.", &whose, &|_, voice| heard.borrow_mut().push(voice.to_string()), 1.0, false, &|| true);
         assert_eq!((said.voice.as_deref(), heard.into_inner()), (Some("record:voice:clive"), vec!["record:voice:clive".to_string()]), "the one that was heard");
         for (asked, got) in [("af_heart", "record:voice:kokoro-af_heart"), ("KOKORO-af_heart", "record:voice:kokoro-af_heart"), ("heart", "record:voice:clive"), ("somebody", "record:voice:clive")] {
             assert!(speaker(&engines, json!({ "tts_voice": asked }), &Arc::default()).say("Hello.", None, 1.0, false).ok, "{asked}");

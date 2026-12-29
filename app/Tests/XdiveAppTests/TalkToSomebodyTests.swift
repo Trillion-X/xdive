@@ -315,6 +315,30 @@ import Testing
         #expect(talks.isListening && !talks.state.isMicMuted && talks.state.peerDispatchError == nil)
     }
 
+    /// A gesture closes the microphone, and the words they've set for it open it again: only this Mac listens for those. When they mute it
+    /// themselves, nothing listens, whatever a gesture does then.
+    @Test func afterAGestureTheirOwnWordsOpenTheMicrophoneAgain() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-pause-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (words, theyMute, closes) in [("wake up", false, "pause_mic"), ("wake up", false, "call_mic"), ("", false, "pause_mic"), ("wake up", true, "pause_mic")] {
+            let state = desk().state
+            state.profileTriggers = ProfileTriggersStore(fileURL: folder.appendingPathComponent("\(UUID().uuidString).json"))
+            if !words.isEmpty { state.profileTriggers.keep(ProfileTriggerBinding(label: words, modality: "voice_phrase", match_key: words, operation: "unmute_mic")) }
+            if theyMute { state.setMicMuted(true) }
+            state.runTrigger(closes)
+            let session = try #require(state.session)
+            // A paused session gives what the microphone hears only to whoever listens for those words. From a muted one it gets nothing.
+            #expect(session.micPaused && state.listeningOff && state.isMicMuted == (words.isEmpty || theyMute), "\(words) \(theyMute) \(closes)")
+            guard !state.isMicMuted else { continue }
+            session.spotter.onMatchPhrase?(words)
+            #expect(!session.micPaused && !state.listeningOff && !state.isMicMuted)
+            state.runTrigger(closes)
+            #expect(state.isMicOff)
+            state.toggleMicMute()
+            #expect(!session.micPaused && !state.isMicOff, "one press on the button opens it too")
+        }
+    }
+
     @Test func anAIsPressIsToldFromAPersonsOwn() throws {
         func press(isTagged: Bool = false) throws -> NSEvent {
             let event = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left))

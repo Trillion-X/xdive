@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -54,8 +54,35 @@ type Heard = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 pub struct Names {
     heard: Mutex<Option<Heard>>,
     listens: AtomicBool,
-    /// Somebody still finds out whether the last short word was a name. Nobody else gets in line behind that.
-    asks: Arc<AtomicBool>,
+    /// Since when somebody finds out whether the last short word was a name.
+    asks: Asks,
+}
+
+type Asks = Arc<Mutex<Option<Instant>>>;
+
+/// As long as this is there, somebody finds out about a name.
+struct Asking(Asks);
+
+impl Asking {
+    /// Once whoever asks now has the answer. Nobody gets in line behind one that takes too long.
+    fn begins(asks: &Asks) -> Option<Self> {
+        loop {
+            let mut since = asks.lock().unwrap_or_else(|held| held.into_inner());
+            match *since {
+                None => { *since = Some(Instant::now()); return Some(Self(Arc::clone(asks))) }
+                Some(since) if since.elapsed() >= AT_MOST => return None,
+                Some(_) => {}
+            }
+            drop(since);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|held| held.into_inner()) = None;
+    }
 }
 
 fn file() -> PathBuf {
@@ -110,23 +137,28 @@ impl DaemonState {
     /// nobody, they are asked how likely the names are that are here. If one is about as likely as what they wrote, it was that.
     pub(super) fn or_a_name(&self, heard: &str, pcm_16k: &[i16]) -> String {
         let heard = heard.trim();
-        if !(1..=2).contains(&heard.split_whitespace().count()) || self.voice_runtime().turn_profile().is_command(heard) { return heard.into(); }
+        if !(1..=2).contains(&heard.split_whitespace().count())
+            || !self.sound_gestures().bound_operations("voice_phrase", heard).is_empty()
+        {
+            return heard.into();
+        }
         let listed = self.list_actors(None);
         let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
         if self.spoken_route(rows, heard, None).is_none_or(|route| route["kind"] == "addressed" || route["kind"] == "broadcast") { return heard.into(); }
         let names: Vec<&str> = rows.iter().filter_map(|row| row["name"].as_str()).collect();
         let sign = heard.chars().last().filter(char::is_ascii_punctuation).map(String::from).unwrap_or_default();
         let Some(ears) = self.voice_runtime().listener().local_ears().cloned() else { return heard.into() };
-        if self.names.asks.swap(true, Ordering::AcqRel) { return heard.into(); }
-        let (asks, (answers, answer)) = (Arc::clone(&self.names.asks), mpsc::channel());
+        let until = Instant::now() + AT_MOST;
+        let Some(asking) = Asking::begins(&self.names.asks) else { return heard.into() };
+        let (answers, answer) = mpsc::channel();
         let (names, pcm): (Vec<String>, _) = (names.into_iter().map(String::from).collect(), pcm_16k.to_vec());
         let finds_out = move || {
             let name = ears.likeliest_name(&pcm, &names.iter().map(String::as_str).collect::<Vec<_>>(), AS_LIKELY);
-            asks.store(false, Ordering::Release);
+            drop(asking);
             let _ = answers.send(name);
         };
-        if std::thread::Builder::new().name("xdive-is-it-a-name".into()).spawn(finds_out).is_err() { self.names.asks.store(false, Ordering::Release); }
-        answer.recv_timeout(AT_MOST).ok().flatten().map_or_else(|| heard.into(), |name| name + &sign)
+        let _ = std::thread::Builder::new().name("xdive-is-it-a-name".into()).spawn(finds_out);
+        answer.recv_timeout(until.saturating_duration_since(Instant::now())).ok().flatten().map_or_else(|| heard.into(), |name| name + &sign)
     }
 
     /// Every name that is new to these ears gets said to them once, while nobody talks.
@@ -260,15 +292,37 @@ mod tests {
         assert_eq!(hears(" True? "), "True?", "nobody here is called Drew");
         state.register_present("bot-drew", json!({ "name": "Drew" }).as_object().unwrap()).unwrap();
         assert_eq!(["True?", "True.", "True", "Hey, true!"].map(hears), ["Drew?", "Drew.", "Drew", "Drew!"]);
+        // User-configured instant triggers in `~/.xdive/triggers.json` must never be rewritten to a name.
+        let tpath = crate::sound_gestures::triggers_path(&state.data_dir_resolved());
+        std::fs::write(
+            &tpath,
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "triggers": [
+                    { "id": "t1", "label": "Stop", "enabled": true, "modality": "voice_phrase", "match": { "value": "stop", "mode": "exact" }, "operations": [{ "op": "call_voice_control", "args": { "action": "stop_speaking" } }] },
+                    { "id": "t2", "label": "Mute", "enabled": true, "modality": "voice_phrase", "match": { "value": "mute", "mode": "exact" }, "operations": [{ "op": "call_mic", "args": { "state": "mute" } }] }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        state.room().set_group_call_names(vec!["Everybody".into()]);
         let before = asked.load(Ordering::Relaxed);
-        for words in ["Stop.", "No.", "Mute", "CANCEL!", "Stop listening.", "Hang up.", "Unmute", "Click it", "Wait!"] {
-            assert_eq!(hears(words), words, "a command must never call somebody");
+        for words in ["Stop.", "Mute"] {
+            assert_eq!(hears(words), words, "a configured trigger must never call somebody");
         }
         for words in ["Emma?", "Hey Emma.", "Drew!", "Everybody!", "That is true.", ""] {
             assert_eq!(hears(words), words, "it calls somebody already, or it is a whole sentence");
         }
         assert_eq!(asked.load(Ordering::Relaxed), before, "and then the ears aren't asked a second time");
 
+        // Two that ask at the same time both get to know.
+        state.voice_runtime().stt_registry().stand_in("parakeet-ultra", Arc::new(FindsDrew(Arc::clone(&asked), AT_MOST / 4)));
+        std::thread::scope(|scope| {
+            let both = [scope.spawn(|| hears("True?")), scope.spawn(|| hears("True?"))];
+            assert_eq!(both.map(|one| one.join().unwrap()), ["Drew?", "Drew?"]);
+        });
+        let before = asked.load(Ordering::Relaxed);
         // A "yes" never waits for ears that are busy or asleep, and nobody gets in line behind it.
         state.voice_runtime().stt_registry().stand_in("parakeet-ultra", Arc::new(FindsDrew(Arc::clone(&asked), AT_MOST * 3)));
         let began = std::time::Instant::now();

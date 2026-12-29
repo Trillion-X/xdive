@@ -25,6 +25,8 @@ enum MarkThing {
     case none
     /// The thing, and its frame when the table was made.
     case node(AXNode, listed: CGRect)
+    /// Something in a window of xdive's own.
+    case own(OwnThing, listed: CGRect)
     /// The table or the number names nothing.
     case missing
 }

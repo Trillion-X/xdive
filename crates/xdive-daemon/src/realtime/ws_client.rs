@@ -14,6 +14,7 @@ use super::transport::{
     AudioChunk, AudioRing, LatestFrameMailbox, RealtimeSessionMetrics, TransportError, TxWakeup,
     VideoFrame,
 };
+use crate::voice::clause_fsm::TurnCancelToken;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{self, Read, Write};
@@ -507,6 +508,54 @@ pub fn connect_ws(
     headers: &[(String, String)],
     connect_timeout: Duration,
 ) -> Result<ClientWsStream, TransportError> {
+    dial_ws(url_str, headers, connect_timeout, None)
+}
+
+/// DNS and connect_timeout are blocking std calls. Race the result against
+/// cancellation, interrupting even a TLS or HTTP upgrade waiting on the wire.
+/// A resolver that finishes late must recheck the token before opening TCP.
+pub(crate) fn connect_ws_cancellable(
+    url: &str,
+    headers: &[(String, String)],
+    timeout: Duration,
+    cancel: &TurnCancelToken,
+) -> Result<ClientWsStream, TransportError> {
+    if cancel.is_cancelled() {
+        return Err(TransportError::cancelled());
+    }
+    let socket = Arc::new(OnceLock::<TcpStream>::new());
+    let pending = Arc::clone(&socket);
+    let token = cancel.clone();
+    let url = url.to_owned();
+    let headers = headers.to_vec();
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new().name("xdive-ws-dial".into()).spawn(move || {
+        let _ = tx.send(dial_ws(&url, &headers, timeout, Some((&token, &pending))));
+    }).map_err(|e| TransportError::transient("E_WS_CONNECT", e.to_string(), "Retry"))?;
+    loop {
+        let result = rx.recv_timeout(Duration::from_millis(10));
+        if cancel.is_cancelled() {
+            if let Some(tcp) = socket.get() {
+                let _ = tcp.shutdown(std::net::Shutdown::Both);
+            }
+            return Err(TransportError::cancelled());
+        }
+        match result {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(TransportError::transient("E_WS_CONNECT", "Dial worker exited", "Retry"));
+            }
+        }
+    }
+}
+
+fn dial_ws(
+    url_str: &str,
+    headers: &[(String, String)],
+    connect_timeout: Duration,
+    attempt: Option<(&TurnCancelToken, &OnceLock<TcpStream>)>,
+) -> Result<ClientWsStream, TransportError> {
     let url = WsUrl::parse(url_str)?;
     let addrs: Vec<SocketAddr> = (url.host.as_str(), url.port)
         .to_socket_addrs()
@@ -525,6 +574,9 @@ pub fn connect_ws(
             "Check DNS resolution",
         )
     })?;
+    if attempt.is_some_and(|(cancel, _)| cancel.is_cancelled()) {
+        return Err(TransportError::cancelled());
+    }
     let tcp = TcpStream::connect_timeout(&addr, connect_timeout).map_err(|e| {
         TransportError::transient(
             "E_WS_CONNECT",
@@ -532,6 +584,14 @@ pub fn connect_ws(
             "Check server port/reachability",
         )
     })?;
+    if let Some((cancel, socket)) = attempt {
+        let _ = socket.set(tcp.try_clone().map_err(|e| {
+            TransportError::transient("E_WS_IO", format!("clone tcp stream: {e}"), "Retry")
+        })?);
+        if cancel.is_cancelled() {
+            return Err(TransportError::cancelled());
+        }
+    }
     let _ = tcp.set_nodelay(true);
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
@@ -570,6 +630,7 @@ pub fn connect_ws(
 
 pub enum ControlCmd {
     Text(String),
+    ReplayAudio(AudioChunk),
     Binary(Vec<u8>),
     Pong(Vec<u8>),
     Ping(Vec<u8>),
@@ -595,7 +656,6 @@ pub struct Pattern60Sender {
     control_tx: mpsc::SyncSender<ControlCmd>,
     pub audio_ring: Arc<AudioRing>,
     pub video_mailbox: Arc<LatestFrameMailbox>,
-    pub playback_gen: Arc<AtomicU64>,
     wakeup: Arc<TxWakeup>,
     stop: Arc<AtomicBool>,
     pub metrics: Arc<RealtimeSessionMetrics>,
@@ -616,12 +676,10 @@ impl Pattern60Sender {
             Arc::clone(&wakeup),
         ));
         let video_mailbox = Arc::new(LatestFrameMailbox::new(Arc::clone(&wakeup)));
-        let playback_gen = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
 
         let audio_bg = Arc::clone(&audio_ring);
         let video_bg = Arc::clone(&video_mailbox);
-        let gen_bg = Arc::clone(&playback_gen);
         let wake_bg = Arc::clone(&wakeup);
         let stop_bg = Arc::clone(&stop);
         let metrics_bg = Arc::clone(&metrics);
@@ -646,6 +704,10 @@ impl Pattern60Sender {
                         did_work = true;
                         let res = match cmd {
                             ControlCmd::Text(s) => write_client_ws_frame(&mut sock, 0x1, s.as_bytes()),
+                            ControlCmd::ReplayAudio(chunk) => {
+                                let Some(text) = audio_enc(&chunk).filter(|_| chunk.input_is_current()) else { continue; };
+                                write_client_ws_frame(&mut sock, 0x1, text.as_bytes())
+                            },
                             ControlCmd::Binary(b) => write_client_ws_frame(&mut sock, 0x2, &b),
                             ControlCmd::Pong(p) => write_client_ws_frame(&mut sock, 0xA, &p),
                             ControlCmd::Ping(p) => write_client_ws_frame(&mut sock, 0x9, &p),
@@ -668,9 +730,9 @@ impl Pattern60Sender {
                         last_keepalive = Instant::now();
                     }
 
-                    // Lane 2: Audio (bounded drop-oldest ring, fresh generation only)
-                    if let Some(chunk) = audio_bg.pop_fresh(gen_bg.load(Ordering::Acquire)) {
-                        if let Some(text) = audio_enc(&chunk) {
+                    // Lane 2: Audio (bounded drop-oldest ring)
+                    if let Some(chunk) = audio_bg.pop_front() {
+                        if let Some(text) = audio_enc(&chunk).filter(|_| chunk.input_is_current()) {
                             if write_client_ws_frame(&mut sock, 0x1, text.as_bytes()).is_err() {
                                 stop_bg.store(true, Ordering::Release);
                                 return;
@@ -734,7 +796,6 @@ impl Pattern60Sender {
             control_tx,
             audio_ring,
             video_mailbox,
-            playback_gen,
             wakeup,
             stop,
             metrics,
@@ -767,8 +828,7 @@ impl Pattern60Sender {
                 "Reconnect",
             ));
         }
-        let g = self.playback_gen.load(Ordering::Acquire);
-        let dropped = self.audio_ring.push_drop_oldest(chunk.with_generation(g));
+        let dropped = self.audio_ring.push_drop_oldest(chunk);
         if dropped {
             self.metrics.audio_dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -781,15 +841,6 @@ impl Pattern60Sender {
         }
         self.video_mailbox.publish(frame);
         true
-    }
-
-    pub fn bump_generation_and_flush_audio(&self) -> u64 {
-        let next = self.playback_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let removed = self.audio_ring.flush_below_gen(next) as u64;
-        if removed > 0 {
-            self.metrics.audio_dropped.fetch_add(removed, Ordering::Relaxed);
-        }
-        next
     }
 
     pub fn is_alive(&self) -> bool {
@@ -834,12 +885,10 @@ pub fn spawn_tls_io_actor(
         Arc::clone(&wakeup),
     ));
     let video_mailbox = Arc::new(LatestFrameMailbox::new(Arc::clone(&wakeup)));
-    let playback_gen = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
 
     let audio_bg = Arc::clone(&audio_ring);
     let video_bg = Arc::clone(&video_mailbox);
-    let gen_bg = Arc::clone(&playback_gen);
     let stop_bg = Arc::clone(&stop);
     let metrics_bg = Arc::clone(&metrics);
     let audio_enc = cfg.audio_encoder;
@@ -861,6 +910,10 @@ pub fn spawn_tls_io_actor(
                 while let Ok(cmd) = control_rx.try_recv() {
                     let res = match cmd {
                         ControlCmd::Text(s) => write_client_ws_frame(&mut *tls, 0x1, s.as_bytes()),
+                        ControlCmd::ReplayAudio(chunk) => {
+                            let Some(text) = audio_enc(&chunk).filter(|_| chunk.input_is_current()) else { continue; };
+                            write_client_ws_frame(&mut *tls, 0x1, text.as_bytes())
+                        },
                         ControlCmd::Binary(b) => write_client_ws_frame(&mut *tls, 0x2, &b),
                         ControlCmd::Pong(p) => write_client_ws_frame(&mut *tls, 0xA, &p),
                         ControlCmd::Ping(p) => write_client_ws_frame(&mut *tls, 0x9, &p),
@@ -887,8 +940,8 @@ pub fn spawn_tls_io_actor(
                 }
 
                 // 2. Audio lane (drop-oldest, fresh gen only)
-                if let Some(chunk) = audio_bg.pop_fresh(gen_bg.load(Ordering::Acquire)) {
-                    if let Some(text) = audio_enc(&chunk) {
+                if let Some(chunk) = audio_bg.pop_front() {
+                    if let Some(text) = audio_enc(&chunk).filter(|_| chunk.input_is_current()) {
                         if write_client_ws_frame(&mut *tls, 0x1, text.as_bytes()).is_err() {
                             stop_bg.store(true, Ordering::Release);
                             return;
@@ -958,7 +1011,6 @@ pub fn spawn_tls_io_actor(
         control_tx,
         audio_ring,
         video_mailbox,
-        playback_gen,
         wakeup,
         stop,
         metrics,

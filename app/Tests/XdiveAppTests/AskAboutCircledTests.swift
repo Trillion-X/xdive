@@ -25,6 +25,7 @@ import Testing
         /// What went to the service over the voice connection, and what an AI got.
         var sent: [Envelope] = []
         var told: [(actor: String, text: String)] = []
+        var ways: [String] = []
         var now = 10.0
         private let store: UserDefaults
         private let suite = "ai.xdive.test.ask-about-circled.\(UUID().uuidString)"
@@ -45,7 +46,10 @@ import Testing
             state.wire(session)
             session.connection.sentTap = { [weak self] in self?.sent.append($0) }
             state.controlSocketSend = { [weak self] _, payload, _ in
-                if payload["op"] as? String == "actor_steer" { self?.told.append((payload["actor_id"] as? String ?? "", payload["text"] as? String ?? "")) }
+                if payload["op"] as? String == "actor_steer" {
+                    self?.told.append((payload["actor_id"] as? String ?? "", payload["text"] as? String ?? ""))
+                    self?.ways.append(payload["modality"] as? String ?? "")
+                }
                 return ["ok": true]
             }
             session.events.connected(SessionCreated(session: UUID().uuidString))
@@ -106,6 +110,20 @@ import Testing
         await desk.settles { desk.told.count == 2 }
         #expect(desk.told.map(\.actor) == ["present:Kai", "present:Kai"])
         #expect(!desk.card.isPresented, "nothing had to be typed")
+        #expect(desk.ways == ["voice", "voice"], "said out loud, so it's answered out loud")
+    }
+
+    /// Whoever you wrote to before: in the middle of a talk you mean the one you talk with.
+    @Test func inATalkItGoesToTheOneYouTalkWith() async throws {
+        let desk = Desk(Self.always), (juno, kai) = (desk.state.actors[0], desk.state.actors[1])
+        #expect(await desk.state.steerActor(kai, text: "Hello") && desk.ways == ["text"])
+        desk.state.aiList.hears([try #require(AIList.keyed([juno]).first).key])
+        desk.state.talk(.keyDown)
+        desk.circle()
+        desk.state.talk(.keyUp)
+        desk.hears("Make this bigger.")
+        await desk.settles { desk.told.count == 2 }
+        #expect(desk.told.last?.actor == juno.id && desk.ways.last == "voice")
     }
 
     /// You are quicker than their answer: it ends only the question it belongs to.

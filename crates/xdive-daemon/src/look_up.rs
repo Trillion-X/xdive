@@ -9,6 +9,8 @@ use crate::element_store::{AxElementRecord, AxSnapshotTable};
 use crate::target_resolver::{Kind, TargetResolverPolicy};
 use std::cmp::Reverse;
 
+/// What xDive is called where AIs read the names of programs.
+pub const XDIVE: &str = "xDive";
 /// Longest part of a name an answer repeats.
 const NAME_SHOWN: usize = 60;
 /// How many things one answer lists.
@@ -680,6 +682,10 @@ pub fn line(el: &AxElementRecord, policy: &TargetResolverPolicy) -> String {
         out += &format!(", in the {place}");
     } else if let Some(place) = el.inside.as_deref().filter(|place| *place != el.display_name()) {
         out += &format!(", in {}", quoted(place));
+    }
+    // What xDive says about its own buttons. Other programs mostly say the name again.
+    if let Some(help) = el.help.as_deref().filter(|_| el.app.as_deref() == Some(XDIVE)) {
+        out += &format!(": {help}");
     }
     out
 }

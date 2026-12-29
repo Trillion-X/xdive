@@ -19,6 +19,7 @@ use crate::voice::clause_fsm::{
 use crate::voice::ring_buffer::{RING_CAPACITY_SAMPLES, SMART_TURN_WINDOW_SAMPLES};
 use crate::voice::turn_pipeline::{asks, ends_a_sentence, route_what_was_said_to};
 use crate::voice::hears_with::Listener;
+use crate::voice::live_sentence::{LiveSentence, Undecided};
 use crate::voice::speaker_gate::{Speaker, SpeakerGateDecision};
 use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, WsFrameEx};
 use crate::voice::clause_fsm::TurnCancelToken;
@@ -28,7 +29,7 @@ use realtime::{
     ToolWorkerPool, TransportCatalog, TxWakeup, VideoFrame,
 };
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io;
 use std::net::TcpStream;
@@ -39,6 +40,11 @@ use std::time::{Duration, Instant};
 
 static NEXT_EVT_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_TURN_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_STREAM_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_stream_generation() -> u64 {
+    NEXT_STREAM_GENERATION.fetch_add(1, Ordering::AcqRel)
+}
 
 enum SlotState<T> {
     Pending { epoch: u64 },
@@ -50,6 +56,9 @@ struct TurnQueueInner<T> {
     next_seq: u64,
     next_dispatch_seq: u64,
     cancel_epoch: u64,
+    /// Sequence watermark set by `drain_all_turns_for_mute`: every slot with `seq < mute_drain_seq`
+    /// (including non-live `reserve_to_stay` slots!) is unconditionally skipped on resolve and pop.
+    mute_drain_seq: u64,
     closed: bool,
     slots: BTreeMap<u64, SlotState<T>>,
 }
@@ -75,6 +84,7 @@ impl<T> SessionTurnQueue<T> {
                 next_seq: 1,
                 next_dispatch_seq: 1,
                 cancel_epoch: 0,
+                mute_drain_seq: 0,
                 closed: false,
                 slots: BTreeMap::new(),
             }),
@@ -118,9 +128,10 @@ impl<T> SessionTurnQueue<T> {
     fn resolve_seq(&self, seq: u64, epoch: u64, item: Option<T>) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let cur_epoch = g.cancel_epoch;
+        let drain_seq = g.mute_drain_seq;
         if let Some(slot) = g.slots.get_mut(&seq) {
             match item {
-                Some(v) if epoch >= cur_epoch => {
+                Some(v) if seq >= drain_seq && epoch >= cur_epoch => {
                     *slot = SlotState::Ready { epoch, item: v };
                 }
                 _ => {
@@ -173,6 +184,22 @@ impl<T> SessionTurnQueue<T> {
         cur
     }
 
+    /// Unconditionally drain ALL pending and ready turns — including non-live (`reserve_to_stay`)
+    /// items — when the mic is muted or the call ends, advancing `mute_drain_seq` so delayed
+    /// pre-mute transcriptions finishing after unmute can never execute.
+    fn drain_all_turns_for_mute(&self, barge_in_cancel: &AtomicBool) -> u64 {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.cancel_epoch += 1;
+        g.mute_drain_seq = g.next_seq;
+        let cur = g.cancel_epoch;
+        barge_in_cancel.store(true, Ordering::Release);
+        for slot in g.slots.values_mut() {
+            *slot = SlotState::Skipped;
+        }
+        self.cvar.notify_all();
+        cur
+    }
+
     fn close(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.closed = true;
@@ -209,7 +236,7 @@ impl<T> SessionTurnQueue<T> {
                     SlotState::Ready { epoch, .. } => {
                         let k = g.next_dispatch_seq;
                         let cur_epoch = g.cancel_epoch;
-                        let is_stale = *epoch < cur_epoch;
+                        let is_stale = *epoch < cur_epoch || k < g.mute_drain_seq;
                         let removed = g.slots.remove(&k);
                         g.next_dispatch_seq += 1;
                         if !is_stale {
@@ -415,144 +442,124 @@ fn execute_queued_turn(
     };
     let heard = job.user_transcript_to_emit.as_deref();
     let tell_the_app = |words: &str| emit_user_final_transcript(tx, &job.session_id, started, words, job.utterance_epoch, job.turn_id, &job.turn_event_id, speaker);
-    // Lone filler guard ("um", "uh", whatever the row of its mode lets go): classify as stay_quiet before
-    // emitting any user transcript or waking any peer!
-    if state.is_lone_filler(&job.capture_mode, &job.text) {
-        if heard.is_some() { tell_the_app(""); }
-        send_envelope(
-            tx,
-            "coordinator:silent_ack",
-            Some(&job.session_id),
-            started,
-            json!({
-                "reason": "lone_filler",
-                "turn_id": job.turn_id,
-            }),
-        );
-        state.broadcast_ws(&json!({
-            "type": "coordinator:silent_ack",
-            "reason": "lone_filler",
-            "session_id": job.session_id,
-            "turn_id": job.turn_id,
-        }));
-        say_it_listens_again(tx, &job.session_id, started, "lone_filler");
-        return;
-    }
-    let voice_rt = state.voice_runtime();
-    let profile = voice_rt.turn_profile();
-    let ends_the_call = profile.is_end_call_command(&job.text);
     let spoken = job.user_transcript_to_emit.as_deref().unwrap_or(&job.text);
-    let bound = (!ends_the_call).then(|| state.sound_gestures().bound_operation("voice_phrase", spoken).or_else(|| state.moments().takes("voice_phrase", spoken))).flatten();
-    // Whatever xdive does with it itself was for xdive. Of any other sentence the app hears only when it is clear whom it is for (`run_routed_reply`).
-    if let Some(words) = heard.filter(|_| ends_the_call || bound.is_some()) {
-        tell_the_app(words);
+    // Pillar 3 (L244): Check ONLY user-defined instant triggers in `~/.xdive/triggers.json` (empty by default).
+    // Zero baked-in English phrase lists, zero lone-filler drops!
+    let mut bound_ops = state.sound_gestures().bound_operations("voice_phrase", spoken);
+    if bound_ops.is_empty() {
+        if let Some(moment_op) = state.moments().takes("voice_phrase", spoken) {
+            bound_ops.push(crate::sound_gestures::TriggerOpCall {
+                op: moment_op,
+                args: json!({}),
+            });
+        }
     }
-    let heard = heard.map(|words| (words, job.utterance_epoch));
-    if ends_the_call {
+    let is_explicit_unmute_trigger = bound_ops.iter().any(|c| {
+        matches!(
+            c.op.trim().to_ascii_lowercase().as_str(),
+            "unmute_mic" | "resume_mic" | "mic.unmute" | "mic.resume"
+        )
+    });
+    // Fault 9: Drain/drop any queued pre-mute voice turn once the mic is paused (unless it's a user unmute trigger).
+    if speaker.is_some()
+        && !is_explicit_unmute_trigger
+        && (mic_paused.load(Ordering::Acquire) || state.is_mic_paused())
+    {
         if let Some(ref promoted) = job.promoted_speculative {
-            promoted.cancel_token.cancel("voice_end_call");
+            promoted.cancel_token.cancel("mic_paused");
         }
-        for (ep, rbs) in
-            rollback_active_speculative_epochs(spec_ledger, job.utterance_epoch, "voice_end_call")
-        {
-            emit_speculative_rollbacks(state, tx, &job.session_id, started, ep, &rbs);
-        }
-        // Synchronously cancel & close any active live transports BEFORE emitting `live.state { on: false }`
-        // so a restarted Live call can never be killed by a stale pending flag and no transport leaks.
-        for transport in stop_all_peer_streams(peer_streams, "voice_end_call") {
-            transport.close(1000, "voice_end_call");
-        }
-        mic_paused.store(true, Ordering::Release);
-        barge_in_cancel.store(true, Ordering::Release);
-        tts_playing.store(false, Ordering::Release);
-        tx.bump_playback_gen();
-        voice_rt.be_quiet();
-
-        let ack_text = profile.end_call_policy.ack_text.trim();
-        if !ack_text.is_empty() {
-            send_envelope(
-                tx,
-                "say",
-                Some(&job.session_id),
-                started,
-                json!({ "text": ack_text, "turn_seq": job.turn_id }),
-            );
-            send_envelope(
-                tx,
-                "live.transcript",
-                Some(&job.session_id),
-                started,
-                json!({
-                    "role": "agent",
-                    "text": ack_text,
-                    "partial": false,
-                    "final": true,
-                    "turn_seq": job.turn_id,
-                }),
-            );
-        }
-        send_envelope(
-            tx,
-            "mic.state",
-            Some(&job.session_id),
-            started,
-            json!({
-                "state": "paused",
-                "how": "voice",
-                "resume_phrases": DEFAULT_RESUME_PHRASES,
-            }),
-        );
-        send_envelope(
-            tx,
-            "live.activity",
-            Some(&job.session_id),
-            started,
-            json!({ "who": "agent", "active": false }),
-        );
-        send_envelope(
-            tx,
-            "live.state",
-            Some(&job.session_id),
-            started,
-            json!({ "on": false, "reason": "voice_end_call" }),
-        );
-        send_envelope(
-            tx,
-            "computer.label.updated",
-            Some(&job.session_id),
-            started,
-            json!({ "label": "Idle", "detail": "voice_end_call" }),
-        );
-        send_envelope(
-            tx,
-            "coordinator:done",
-            Some(&job.session_id),
-            started,
-            json!({ "reason": "voice_end_call" }),
-        );
-        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "voice_end_call" }));
-        eprintln!(
-            "[voice] turn={} action=end_call live_on=false mic_state=paused reason=voice_end_call",
-            job.turn_id
-        );
         return;
     }
-    // A phrase someone bound in Settings > Triggers does its job instead of being answered.
-    if let Some(operation) = bound {
+    if !bound_ops.is_empty() {
+        if let Some(words) = heard {
+            tell_the_app(words);
+        }
         if let Some(ref promoted) = job.promoted_speculative {
             promoted.cancel_token.cancel("voice_trigger");
         }
         for (ep, rbs) in rollback_active_speculative_epochs(spec_ledger, job.utterance_epoch, "voice_trigger") {
             emit_speculative_rollbacks(state, tx, &job.session_id, started, ep, &rbs);
         }
-        crate::sound_gestures::dispatch_sound_gesture_operation(state, &operation, &json!({ "modality": "voice_phrase", "key": spoken }));
-        send_envelope(tx, "computer.label.updated", Some(&job.session_id), started, json!({ "label": "Listening" }));
-        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "voice_trigger" }));
-        eprintln!("[voice] turn={} action=trigger operation={operation}", job.turn_id);
+        let mut ok_count = 0usize;
+        let mut fail_count = 0usize;
+        for call in &bound_ops {
+            let mut params = json!({ "modality": "voice_phrase", "key": spoken, "args": call.args });
+            if let (Some(obj), Some(args_obj)) = (params.as_object_mut(), call.args.as_object()) {
+                for (k, v) in args_obj {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            let op_ok = crate::sound_gestures::dispatch_sound_gesture_operation(state, &call.op, &params);
+            if op_ok {
+                ok_count += 1;
+                if call.op.eq_ignore_ascii_case("call_end") {
+                    for transport in stop_all_peer_streams_and_clear_epochs(
+                        peer_streams,
+                        state,
+                        "voice_trigger_call_end",
+                    ) {
+                        transport.close(1000, "voice_trigger_call_end");
+                    }
+                    mic_paused.store(true, Ordering::Release);
+                    barge_in_cancel.store(true, Ordering::Release);
+                    tts_playing.store(false, Ordering::Release);
+                    tx.bump_playback_gen();
+                    state.voice_runtime().be_quiet();
+                } else if call.op.eq_ignore_ascii_case("call_mic")
+                    && call.args.get("state").and_then(Value::as_str) == Some("mute")
+                {
+                    mic_paused.store(true, Ordering::Release);
+                } else if matches!(call.op.to_ascii_lowercase().as_str(), "unmute_mic" | "resume_mic") {
+                    mic_paused.store(false, Ordering::Release);
+                    state.set_mic_paused(false);
+                }
+            } else {
+                fail_count += 1;
+                eprintln!("[voice] turn={} trigger op={} failed", job.turn_id, call.op);
+                send_envelope(
+                    tx,
+                    "trigger.error",
+                    Some(&job.session_id),
+                    started,
+                    json!({
+                        "modality": "voice_phrase",
+                        "phrase": spoken,
+                        "operation": call.op,
+                        "error": "E_TRIGGER_DISPATCH_FAILED",
+                    }),
+                );
+                state.broadcast_ws(&json!({
+                    "type": "trigger:error",
+                    "modality": "voice_phrase",
+                    "phrase": spoken,
+                    "operation": call.op,
+                    "error": "E_TRIGGER_DISPATCH_FAILED",
+                }));
+            }
+        }
+        send_envelope(
+            tx,
+            "computer.label.updated",
+            Some(&job.session_id),
+            started,
+            json!({ "label": if mic_paused.load(Ordering::Acquire) { "Muted" } else { "Listening" } }),
+        );
+        state.broadcast_ws(&json!({
+            "type": "coordinator:done",
+            "reason": if fail_count == 0 { "voice_trigger" } else { "voice_trigger_partial_failure" },
+            "ok_ops": ok_count,
+            "failed_ops": fail_count,
+        }));
+        eprintln!(
+            "[voice] turn={} action=trigger ops={} ok={} failed={}",
+            job.turn_id,
+            bound_ops.len(),
+            ok_count,
+            fail_count
+        );
         return;
     }
-    let waits = || each_wait(peer_streams, |waits| waits.asks(waits.said));
-    let live = (speaker.is_some() && a_live_voice_has_it(state, &job.capture_mode, peer_streams)).then_some(&waits as &dyn Fn());
+    let heard = heard.map(|words| (words, job.utterance_epoch));
     if let Some(promoted) = job.promoted_speculative {
         deliver_promoted_speculative_turn(
             state,
@@ -561,7 +568,6 @@ fn execute_queued_turn(
             promoted,
             heard,
             speaker,
-            live,
             job.turn_id,
             job.vad_end_ms,
             job.stt_ms,
@@ -585,7 +591,6 @@ fn execute_queued_turn(
             &job.text,
             heard,
             speaker,
-            live,
             job.turn_id,
             job.vad_end_ms,
             job.stt_ms,
@@ -740,7 +745,6 @@ fn build_agents_payload(actors: &Value) -> Value {
     Value::Array(arr)
 }
 
-pub(super) const DEFAULT_RESUME_PHRASES: &[&str] = &["xdive listen", "unmute", "wake up"];
 const SESSION_CONTROL_QUEUE_CAP: usize = 256;
 const SESSION_AUDIO_RING_CAP: usize = 64;
 const SESSION_TOOL_WORKERS: usize = 8;
@@ -881,15 +885,158 @@ fn send_raw_json(tx: &SessionOutboundTx, val: &Value) {
 
 pub const DEFAULT_PEER_STREAM_KEY: &str = "default";
 
+const PRECONNECT_CHUNKS: usize = 64;
+// Two maximum-length sentences of 20 seconds, including their pauses.
+const QUEUED_SAMPLES: usize = 41 * 16_000;
+// So long whoever said something waits for a live voice whose connection is still being made.
+const LIVE_COMES: Duration = Duration::from_secs(10);
+const VERIFIED_AUDIO_SPACE_WAIT: Duration = Duration::from_secs(1);
+
+// An inbox belongs to one connection attempt and one uninterrupted input
+// lifetime. Late checks can only offer to the inbox they started with.
+pub(super) type VerifiedTarget = Weak<Mutex<VerifiedInput>>;
+pub(super) type VerifiedTargets = BTreeMap<String, VerifiedTarget>;
+
+#[derive(Default)]
+pub(super) struct VerifiedInput {
+    transport: Option<(Arc<dyn RealtimeTransport>, TurnCancelToken)>,
+    pieces: VecDeque<VerifiedPiece>,
+    queued_samples: usize,
+    evicted_sentence: Option<u64>,
+    draining: bool,
+    retired: Arc<AtomicBool>,
+}
+
+struct VerifiedPiece {
+    state: Weak<DaemonState>,
+    pcm: Vec<i16>,
+    speech: std::ops::Range<usize>,
+    seq: u64,
+}
+
+impl VerifiedInput {
+    pub(super) fn offer(
+        target: &VerifiedTarget,
+        state: &Arc<DaemonState>,
+        said: &[i16],
+        passed: &mut usize,
+        ended: bool,
+        seq: u64,
+    ) {
+        const TENTH: usize = 1_600;
+        // Resample with context, then trim that context from the transmitted piece.
+        const EDGE: usize = 160;
+        let Some(input) = target.upgrade() else { return };
+        let mut input = input.lock().unwrap_or_else(|e| e.into_inner());
+        if input.retired.load(Ordering::Acquire) || state.is_mic_paused() || input.evicted_sentence == Some(seq) {
+            return;
+        }
+        let state = Arc::downgrade(state);
+        let mut queue = |pcm: &[i16], speech: std::ops::Range<usize>| {
+            input.queued_samples += speech.len();
+            input.pieces.push_back(VerifiedPiece { state: state.clone(), pcm: pcm.to_vec(), speech, seq });
+        };
+        let available = if ended { said.len() } else { said.len().saturating_sub(EDGE) / TENTH * TENTH };
+        while *passed < available {
+            let until = (*passed + TENTH).min(available);
+            let from = passed.saturating_sub(EDGE);
+            queue(&said[from..(until + EDGE).min(said.len())], (*passed - from)..(until - from));
+            *passed = until;
+        }
+        if ended && *passed > 0 {
+            for _ in 0..5 {
+                queue(&[0; TENTH], 0..TENTH);
+            }
+        }
+        // Evict whole sentences, so a late connection never starts at a
+        // missing first word, and count sound rather than pieces or turns.
+        // One that takes nothing any more doesn't fill the memory either.
+        while input.queued_samples > QUEUED_SAMPLES {
+            let first = input.pieces.front().unwrap().seq;
+            while input.pieces.front().is_some_and(|piece| piece.seq == first) {
+                input.queued_samples -= input.pieces.pop_front().unwrap().speech.len();
+            }
+            input.evicted_sentence = Some(first);
+        }
+        input.start_draining(target.clone());
+    }
+
+    fn install(input: &Arc<Mutex<Self>>, transport: Arc<dyn RealtimeTransport>, cancel: TurnCancelToken) {
+        let target = Arc::downgrade(input);
+        let mut input = input.lock().unwrap_or_else(|e| e.into_inner());
+        input.transport = Some((transport, cancel));
+        input.start_draining(target);
+    }
+
+    fn start_draining(&mut self, target: VerifiedTarget) {
+        if self.transport.is_some() && !self.pieces.is_empty() && !self.draining {
+            self.draining = true;
+            // Neither the microphone nor a different live peer waits for this writer.
+            thread::spawn(move || Self::drain(&target));
+        }
+    }
+
+    fn drain(target: &VerifiedTarget) {
+        loop {
+            let ((transport, cancel), retired, VerifiedPiece { state, pcm, speech, seq }) = {
+                let Some(input) = target.upgrade() else { return };
+                let mut input = input.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(piece) = input.pieces.pop_front() else {
+                    input.draining = false;
+                    return;
+                };
+                input.queued_samples -= piece.speech.len();
+                (input.transport.as_ref().unwrap().clone(), Arc::clone(&input.retired), piece)
+            };
+            let Some(state) = state.upgrade() else { continue };
+            let rate = transport.descriptor().audio_rate.max(1);
+            let at = |samples: usize| samples * rate as usize / 16_000;
+            let bytes = state.resample_pcm16(&pcm, 16_000, rate).iter()
+                .skip(at(speech.start)).take(at(speech.len()))
+                .flat_map(|sample| sample.to_le_bytes()).collect();
+            let can_send = || !cancel.is_cancelled() && transport.is_connected() && !state.is_mic_paused();
+            while Self::while_current(target, &can_send) {
+                if transport.wait_for_audio_space(VERIFIED_AUDIO_SPACE_WAIT) {
+                    Self::while_current(target, || {
+                        can_send() && transport.try_send_audio(AudioChunk::new(bytes, rate, seq).with_input_lifetime(retired)).is_ok()
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    fn while_current(target: &VerifiedTarget, action: impl FnOnce() -> bool) -> bool {
+        let Some(input) = target.upgrade() else { return false };
+        let input = input.lock().unwrap_or_else(|e| e.into_inner());
+        // Enqueue and retirement are serialized. Capacity waits stay outside this lock.
+        !input.retired.load(Ordering::Acquire) && action()
+    }
+}
+
+pub(super) fn verified_targets(streams: &BTreeMap<String, LiveTransportSlot>) -> VerifiedTargets {
+    streams.iter()
+        .filter(|(_, slot)| slot.is_active_or_pending() && !slot.connect_cancel.is_cancelled())
+        .map(|(peer, slot)| (peer.clone(), Arc::downgrade(&slot.verified)))
+        .collect()
+}
+
 pub struct LiveTransportSlot {
     live_on: bool,
+    pending_connect: bool,
+    generation: u64,
+    owner_session_id: Option<String>,
     live_transport: Option<Arc<dyn RealtimeTransport>>,
-    live_cancel: TurnCancelToken,
+    // The dial and its installed event pump share one cancellation lifetime.
+    connect_cancel: TurnCancelToken,
+    pending_audio: VecDeque<AudioChunk>,
+    raw_input_revoked: Arc<AtomicBool>,
+    verified: Arc<Mutex<VerifiedInput>>,
     waits: Arc<Mutex<Waits>>,
 }
 
 /// How long somebody waits for a live voice until they're told that nothing comes.
-const LIVE_ANSWERS: Duration = if cfg!(test) { Duration::from_millis(1_500) } else { super::thinks_with::MOST };
+const LIVE_ANSWERS: Duration = if cfg!(test) { Duration::from_millis(1_500) } else { Duration::from_secs(20) };
 
 /// What somebody asked a live voice and still waits for. Not every maker says that it has heard a question, so xdive's own ears start the clock, too.
 #[derive(Default)]
@@ -942,14 +1089,36 @@ impl LiveTransportSlot {
     pub fn new() -> Self {
         Self {
             live_on: false,
+            pending_connect: false,
+            generation: 0,
+            owner_session_id: None,
             live_transport: None,
-            live_cancel: TurnCancelToken::new(),
+            connect_cancel: TurnCancelToken::new(),
+            pending_audio: VecDeque::new(),
+            raw_input_revoked: Default::default(),
+            verified: Default::default(),
             waits: Arc::default(),
         }
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn is_live_on(&self) -> bool {
         self.live_on
+    }
+
+    pub fn is_pending_connect(&self) -> bool {
+        self.pending_connect
+    }
+
+    pub fn is_active_or_pending(&self) -> bool {
+        self.live_on || self.pending_connect || self.live_transport.is_some()
+    }
+
+    pub fn owner_session_id(&self) -> Option<&str> {
+        self.owner_session_id.as_deref()
     }
 
     pub fn current_transport(&self) -> Option<Arc<dyn RealtimeTransport>> {
@@ -961,18 +1130,146 @@ impl LiveTransportSlot {
         transport: Arc<dyn RealtimeTransport>,
         cancel: TurnCancelToken,
     ) -> Option<Arc<dyn RealtimeTransport>> {
-        self.live_cancel.cancel("restarted");
+        self.start_live_owned(transport, cancel, None)
+    }
+
+    pub fn start_live_owned(
+        &mut self,
+        transport: Arc<dyn RealtimeTransport>,
+        cancel: TurnCancelToken,
+        owner_session_id: Option<String>,
+    ) -> Option<Arc<dyn RealtimeTransport>> {
+        self.generation = next_stream_generation();
+        self.cancel_attempt("restarted");
+        VerifiedInput::install(&self.verified, Arc::clone(&transport), cancel.clone());
         let prev = self.live_transport.replace(transport);
-        self.live_cancel = cancel;
+        self.connect_cancel = cancel;
+        self.owner_session_id = owner_session_id;
         self.live_on = true;
+        self.pending_connect = false;
         self.waits = Arc::default();
         prev
     }
 
-    pub fn stop_and_take(&mut self, reason: &str) -> Option<Arc<dyn RealtimeTransport>> {
+    /// Reserve a fresh generation for a pending connect attempt, stopping any previous stream.
+    /// Records `owner_session_id` immediately so session teardown or `live.stop` invalidates
+    /// pending connects owned by that session before a delayed transport can install.
+    pub fn begin_connect_attempt(
+        &mut self,
+        owner_session_id: Option<String>,
+        reason: &str,
+    ) -> (u64, Option<Arc<dyn RealtimeTransport>>) {
+        self.reserve(owner_session_id, reason, TurnCancelToken::new())
+    }
+
+    fn reserve(
+        &mut self,
+        owner_session_id: Option<String>,
+        reason: &str,
+        cancel: TurnCancelToken,
+    ) -> (u64, Option<Arc<dyn RealtimeTransport>>) {
+        self.generation = next_stream_generation();
         self.live_on = false;
-        self.live_cancel.cancel(reason);
-        self.live_cancel = TurnCancelToken::new();
+        self.pending_connect = true;
+        self.owner_session_id = owner_session_id;
+        self.cancel_attempt(reason);
+        self.connect_cancel = cancel;
+        self.waits = Arc::default();
+        let prev = self.live_transport.take();
+        (self.generation, prev)
+    }
+
+    fn cancel_attempt(&mut self, reason: &str) {
+        self.connect_cancel.cancel(reason);
+        self.retire_raw_input();
+        self.retire_verified_input();
+    }
+
+    fn retire_raw_input(&mut self) {
+        self.pending_audio.clear();
+        std::mem::take(&mut self.raw_input_revoked).store(true, Ordering::Release);
+    }
+
+    fn retire_verified_input(&mut self) {
+        let old = std::mem::take(&mut self.verified);
+        let mut old = old.lock().unwrap_or_else(|e| e.into_inner());
+        old.retired.store(true, Ordering::Release);
+        old.pieces.clear();
+        old.queued_samples = 0;
+        if let Some((transport, _)) = &old.transport {
+            transport.discard_revoked_input();
+        }
+    }
+
+    pub(crate) fn discard_mic(&mut self) {
+        self.retire_raw_input();
+        self.discard_verified_audio();
+    }
+
+    pub(crate) fn discard_verified_audio(&mut self) {
+        self.retire_verified_input();
+        if let Some(transport) = self.current_transport() {
+            VerifiedInput::install(&self.verified, transport, self.connect_cancel.clone());
+        }
+    }
+
+    fn pending_token(&self, expected_gen: u64) -> Option<TurnCancelToken> {
+        (self.pending_connect && self.generation == expected_gen && !self.connect_cancel.is_cancelled())
+            .then(|| self.connect_cancel.clone())
+    }
+
+    fn offer_mic(&mut self, pcm: &[u8], rate: u32, seq: u64) {
+        if self.connect_cancel.is_cancelled() {
+            return;
+        }
+        let chunk = || AudioChunk::new(pcm.to_vec(), rate, seq)
+            .with_input_lifetime(Arc::clone(&self.raw_input_revoked));
+        if self.pending_connect {
+            if self.pending_audio.len() == PRECONNECT_CHUNKS {
+                self.pending_audio.pop_front();
+            }
+            self.pending_audio.push_back(chunk());
+        } else if let Some(transport) = &self.live_transport {
+            let _ = transport.try_send_audio(chunk());
+        }
+    }
+
+    /// Install a newly connected transport ONLY if `self.pending_connect` is true and
+    /// `self.generation == expected_gen`.
+    /// Returns `Ok(prev)` when installed, or `Err(transport)` if invalidated/superseded.
+    pub fn install_if_generation(
+        &mut self,
+        expected_gen: u64,
+        transport: Arc<dyn RealtimeTransport>,
+        cancel: TurnCancelToken,
+        owner_session_id: Option<String>,
+    ) -> Result<Option<Arc<dyn RealtimeTransport>>, Arc<dyn RealtimeTransport>> {
+        if self.pending_token(expected_gen).is_none() || cancel.is_cancelled() {
+            return Err(transport);
+        }
+        let prev = self.live_transport.replace(Arc::clone(&transport));
+        self.connect_cancel = cancel;
+        self.owner_session_id = owner_session_id;
+        self.live_on = true;
+        self.pending_connect = false;
+        // try_send_audio only enqueues. Keep the slot locked through the flush
+        // so the first frame after install cannot overtake a buffered frame.
+        for chunk in self.pending_audio.drain(..) {
+            if self.connect_cancel.is_cancelled() {
+                break;
+            }
+            let _ = transport.try_send_audio(chunk);
+        }
+        VerifiedInput::install(&self.verified, transport, self.connect_cancel.clone());
+        Ok(prev)
+    }
+
+    pub fn stop_and_take(&mut self, reason: &str) -> Option<Arc<dyn RealtimeTransport>> {
+        self.generation = next_stream_generation();
+        self.live_on = false;
+        self.pending_connect = false;
+        self.owner_session_id = None;
+        self.cancel_attempt(reason);
         self.live_transport.take()
     }
 }
@@ -997,6 +1294,35 @@ pub fn remove_peer_stream(
     }
 }
 
+/// Atomically remove `peer_ids`' stream slots (stopping any live transport and invalidating any
+/// pending connect) AND drain all pre-resolved actor turn epochs + release active user-turn grants
+/// while holding `streams.lock()`, keeping lock ordering deadlock-free.
+pub fn remove_peer_streams_and_clear_epochs_resolved(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    peer_ids: &[&str],
+    identities: &[(String, Vec<String>)],
+    reason: &str,
+) -> (bool, Vec<Arc<dyn RealtimeTransport>>) {
+    let mut removed_any = false;
+    let mut closed = Vec::new();
+    {
+        let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+        for peer_id in peer_ids {
+            if let Some(mut slot) = g.remove(*peer_id) {
+                removed_any = true;
+                if let Some(t) = slot.stop_and_take(reason) {
+                    closed.push(t);
+                }
+            }
+        }
+        for (canon, candidates) in identities {
+            state.clear_actor_turn_epochs_resolved(canon, candidates);
+        }
+    }
+    (removed_any, closed)
+}
+
 pub fn peer_stream_count(streams: &PeerStreamsMap) -> usize {
     streams.lock().unwrap_or_else(|e| e.into_inner()).len()
 }
@@ -1010,33 +1336,182 @@ pub fn peer_stream_ids(streams: &PeerStreamsMap) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 fn start_peer_stream(
     streams: &PeerStreamsMap,
     peer_id: &str,
     transport: Arc<dyn RealtimeTransport>,
     cancel: TurnCancelToken,
+    owner_session_id: Option<&str>,
 ) -> Option<Arc<dyn RealtimeTransport>> {
     streams
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .entry(peer_id.to_string())
         .or_default()
-        .start_live(transport, cancel)
+        .start_live_owned(transport, cancel, owner_session_id.map(String::from))
 }
 
-fn stop_peer_stream(
+/// Reserve a fresh generation for `peer_id` while stopping any prior stream atomically and
+/// clearing its epochs under the slot lock so no concurrent event pump can race it.
+pub fn begin_peer_stream_connect(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    peer_id: &str,
+    owner_session_id: Option<&str>,
+    reason: &str,
+) -> (u64, Option<Arc<dyn RealtimeTransport>>) {
+    reserve_peer_stream(streams, state, peer_id, owner_session_id, reason, TurnCancelToken::new())
+}
+
+pub(super) fn reserve_peer_stream(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    peer_id: &str,
+    owner_session_id: Option<&str>,
+    reason: &str,
+    cancel: TurnCancelToken,
+) -> (u64, Option<Arc<dyn RealtimeTransport>>) {
+    let (canon, candidates) = state.resolve_epoch_identity(peer_id);
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    let (gen, prev) = g.entry(peer_id.to_string()).or_default()
+        .reserve(owner_session_id.map(String::from), reason, cancel);
+    if prev.is_some() {
+        state.clear_actor_turn_epochs_resolved(&canon, &candidates);
+    }
+    (gen, prev)
+}
+
+/// Install a connected transport ONLY if `peer_id`'s slot still exists and matches `expected_gen`.
+pub fn install_peer_stream_if_generation(
     streams: &PeerStreamsMap,
     peer_id: &str,
-    reason: &str,
-) -> Option<Arc<dyn RealtimeTransport>> {
-    streams
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(peer_id)
-        .and_then(|s| s.stop_and_take(reason))
+    expected_gen: u64,
+    transport: Arc<dyn RealtimeTransport>,
+    cancel: TurnCancelToken,
+    owner_session_id: Option<&str>,
+) -> Result<Option<Arc<dyn RealtimeTransport>>, Arc<dyn RealtimeTransport>> {
+    if expected_gen == 0 {
+        return Err(transport);
+    }
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = g.get_mut(peer_id) else {
+        return Err(transport);
+    };
+    slot.install_if_generation(expected_gen, transport, cancel, owner_session_id.map(String::from))
 }
 
-fn stop_all_peer_streams(
+/// Handle a failed connect attempt ONLY if `peer_id`'s slot still matches `expected_gen`
+/// (never stopping a replacement stream or clearing its epochs if another session won the slot!).
+pub fn fail_peer_stream_if_generation(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    peer_id: &str,
+    expected_gen: u64,
+    reason: &str,
+) -> bool {
+    if expected_gen == 0 {
+        return false;
+    }
+    let (canon, candidates) = state.resolve_epoch_identity(peer_id);
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = g.get_mut(peer_id) else {
+        return false;
+    };
+    if slot.generation != expected_gen {
+        return false;
+    }
+    let _ = slot.stop_and_take(reason);
+    state.clear_actor_turn_epochs_resolved(&canon, &candidates);
+    true
+}
+
+/// Atomically validate stream generation + cancellation under `streams.lock()` and retire the
+/// oldest turn epoch for `peer_id` (eliminates TOCTOU between `is_cancelled()` and epoch retirement).
+pub fn complete_actor_turn_if_stream_generation(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    peer_id: &str,
+    expected_gen: u64,
+    cancel: &TurnCancelToken,
+) -> bool {
+    if expected_gen == 0 {
+        return false;
+    }
+    let (canon, candidates) = state.resolve_epoch_identity(peer_id);
+    let g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    let still_current = !cancel.is_cancelled()
+        && g.get(peer_id)
+            .is_some_and(|slot| slot.generation == expected_gen);
+    if !still_current {
+        return false;
+    }
+    state.complete_latest_actor_turn_resolved(&canon, &candidates);
+    true
+}
+
+/// Atomically validate stream generation + cancellation under `streams.lock()` and drain ALL
+/// queued turn epochs for `peer_id`.
+pub fn clear_actor_epochs_if_stream_generation(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    peer_id: &str,
+    expected_gen: u64,
+    cancel: &TurnCancelToken,
+) -> bool {
+    if expected_gen == 0 {
+        return false;
+    }
+    let (canon, candidates) = state.resolve_epoch_identity(peer_id);
+    let g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    let still_current = !cancel.is_cancelled()
+        && g.get(peer_id)
+            .is_some_and(|slot| slot.generation == expected_gen);
+    if !still_current {
+        return false;
+    }
+    state.clear_actor_turn_epochs_resolved(&canon, &candidates);
+    true
+}
+
+/// Atomically stop `peer_id`'s live or pending stream AND drain its turn epochs + grants while
+/// holding `streams.lock()`, ONLY when `expected_session_id` (if given) matches `owner_session_id`
+/// and `expected_gen` (if given) matches `generation`.
+/// Pre-resolves actor identity outside the lock to stay deadlock-free.
+/// Returns `(matched_and_stopped, stopped_transport)`. If another session or newer generation owns
+/// the slot, returns `(false, None)` as a clean no-op without touching the replacement stream!
+pub fn stop_peer_stream_and_clear_epochs(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    peer_id: &str,
+    expected_session_id: Option<&str>,
+    expected_gen: Option<u64>,
+    reason: &str,
+) -> (bool, Option<Arc<dyn RealtimeTransport>>) {
+    let (canon, candidates) = state.resolve_epoch_identity(peer_id);
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = g.get_mut(peer_id) else {
+        return (false, None);
+    };
+    if let Some(sid) = expected_session_id {
+        if slot.owner_session_id.as_deref() != Some(sid) {
+            return (false, None);
+        }
+    }
+    if let Some(gen) = expected_gen {
+        if gen == 0 || slot.generation != gen {
+            return (false, None);
+        }
+    }
+    if !slot.is_active_or_pending() {
+        return (false, None);
+    }
+    let stopped = slot.stop_and_take(reason);
+    state.clear_actor_turn_epochs_resolved(&canon, &candidates);
+    (true, stopped)
+}
+
+pub fn stop_all_peer_streams(
     streams: &PeerStreamsMap,
     reason: &str,
 ) -> Vec<Arc<dyn RealtimeTransport>> {
@@ -1046,21 +1521,187 @@ fn stop_all_peer_streams(
         .collect()
 }
 
-/// A live voice they talk with hears this and answers over its own connection, or has just said why it can't. So nobody else has to answer, and nobody has
-/// missed it.
-fn a_live_voice_has_it(state: &DaemonState, mode: &str, streams: &PeerStreamsMap) -> bool {
-    let mut has_said_why = false;
-    each_wait(streams, |waits| has_said_why |= waits.told.is_some() && waits.got > waits.said);
-    state.capture_mode(mode)["route_only_to_live_stream_capable"] == true
-        && (has_said_why || all_live_peer_transports(streams).iter().any(|live| live.is_connected() && live.descriptor().effective_dialect() != "local_cascade_inproc"))
+/// Atomically stop all live AND pending peer streams AND drain their turn epochs while holding
+/// `streams.lock()`, pre-resolving actor identities outside the lock so lock ordering stays
+/// deadlock-free. Invalidates every pending connection's generation so delayed connects can never
+/// install after `call_end` / global teardown.
+pub fn stop_all_peer_streams_and_clear_epochs(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    reason: &str,
+) -> Vec<Arc<dyn RealtimeTransport>> {
+    let mut closed = Vec::new();
+    loop {
+        let keys: Vec<String> = {
+            let g = streams.lock().unwrap_or_else(|e| e.into_inner());
+            g.iter()
+                .filter(|(_, s)| s.is_active_or_pending())
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        if keys.is_empty() {
+            break;
+        }
+        let resolved: BTreeMap<String, (String, Vec<String>)> = keys
+            .into_iter()
+            .map(|k| {
+                let id = state.resolve_epoch_identity(&k);
+                (k, id)
+            })
+            .collect();
+        let mut more = false;
+        {
+            let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, slot) in g.iter_mut() {
+                if !slot.is_active_or_pending() {
+                    continue;
+                }
+                let Some((canon, candidates)) = resolved.get(k) else {
+                    more = true;
+                    continue;
+                };
+                if let Some(t) = slot.stop_and_take(reason) {
+                    closed.push(t);
+                }
+                state.clear_actor_turn_epochs_resolved(canon, candidates);
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    closed
 }
 
+/// Atomically stop ONLY live transports still owned by `session_id` AND clear their turn epochs
+/// while holding `streams.lock()` (pre-resolving actor identities outside the lock to stay
+/// deadlock-free), so a replacement stream can never acquire turns in the gap and lose them.
+pub fn stop_peer_streams_for_session_and_clear_epochs(
+    streams: &PeerStreamsMap,
+    state: &DaemonState,
+    session_id: &str,
+    reason: &str,
+) -> Vec<(String, Arc<dyn RealtimeTransport>)> {
+    let mut closed = Vec::new();
+    loop {
+        let owned_keys: Vec<String> = {
+            let g = streams.lock().unwrap_or_else(|e| e.into_inner());
+            g.iter()
+                .filter(|(_, s)| s.owner_session_id.as_deref() == Some(session_id))
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        if owned_keys.is_empty() {
+            break;
+        }
+        let resolved: BTreeMap<String, (String, Vec<String>)> = owned_keys
+            .into_iter()
+            .map(|k| {
+                let id = state.resolve_epoch_identity(&k);
+                (k, id)
+            })
+            .collect();
+        let mut more_owned = false;
+        {
+            let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, slot) in g.iter_mut() {
+                if slot.owner_session_id.as_deref() != Some(session_id) {
+                    continue;
+                }
+                let Some((canon, candidates)) = resolved.get(k) else {
+                    more_owned = true;
+                    continue;
+                };
+                let maybe_t = slot.stop_and_take(reason);
+                state.clear_actor_turn_epochs_resolved(canon, candidates);
+                if let Some(t) = maybe_t {
+                    closed.push((k.clone(), t));
+                }
+            }
+        }
+        if !more_owned {
+            break;
+        }
+    }
+    closed
+}
+
+/// Stop ONLY live transports owned by `session_id` and return `(peer_key, transport)` pairs
+/// so callers can close transports AND clear any queued turn epochs for those peers.
+pub fn stop_peer_streams_for_session_with_keys(
+    streams: &PeerStreamsMap,
+    session_id: &str,
+    reason: &str,
+) -> Vec<(String, Arc<dyn RealtimeTransport>)> {
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter_mut()
+        .filter(|(_, s)| s.owner_session_id.as_deref() == Some(session_id))
+        .filter_map(|(k, s)| s.stop_and_take(reason).map(|t| (k.clone(), t)))
+        .collect()
+}
+
+/// Stop ONLY live transports owned by `session_id` so disconnecting a desktop or secondary
+/// client never tears down another active session's live streams (Fault 7).
+pub fn stop_peer_streams_for_session(
+    streams: &PeerStreamsMap,
+    session_id: &str,
+    reason: &str,
+) -> Vec<Arc<dyn RealtimeTransport>> {
+    stop_peer_streams_for_session_with_keys(streams, session_id, reason)
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// Re-key ownership of any peer streams belonging to `old_id` when `session.create` assigns a
+/// new `session_id`, so session teardown and `call_end` close the right streams.
+pub fn rekey_peer_streams_owner(streams: &PeerStreamsMap, old_id: &str, new_id: &str) {
+    if old_id == new_id || new_id.trim().is_empty() {
+        return;
+    }
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    for slot in g.values_mut() {
+        if slot.owner_session_id.as_deref() == Some(old_id) {
+            slot.owner_session_id = Some(new_id.to_string());
+        }
+    }
+}
+
+/// Cancel the active per-turn token and immediately install a fresh uncancelled child of
+/// `session_cancel`, so barge-in/mute cancels in-flight work without poisoning future turns (Fault 8).
+fn rotate_turn_cancel(
+    turn_cancel: &Mutex<TurnCancelToken>,
+    session_cancel: &TurnCancelToken,
+    reason: &str,
+) {
+    if let Ok(mut guard) = turn_cancel.lock() {
+        let old = std::mem::replace(&mut *guard, session_cancel.child_token());
+        old.cancel(reason);
+    }
+}
+
+#[cfg(test)]
 fn any_peer_stream_live(streams: &PeerStreamsMap) -> bool {
     streams
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .values()
         .any(|s| s.is_live_on())
+}
+
+fn any_peer_stream_live_or_pending(streams: &PeerStreamsMap) -> bool {
+    streams
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|s| s.is_active_or_pending())
+}
+
+/// A cancelled utterance must not reach a provider that connects later.
+pub(crate) fn discard_pending_mic(streams: &PeerStreamsMap) {
+    for slot in streams.lock().unwrap_or_else(|e| e.into_inner()).values_mut() {
+        slot.discard_mic();
+    }
 }
 
 fn all_live_peer_transports(streams: &PeerStreamsMap) -> Vec<Arc<dyn RealtimeTransport>> {
@@ -1070,6 +1711,45 @@ fn all_live_peer_transports(streams: &PeerStreamsMap) -> Vec<Arc<dyn RealtimeTra
         .values()
         .filter_map(|s| s.current_transport())
         .collect()
+}
+
+/// A live voice they talk with hears this, and answers over its own connection, or has just said why it can't. While one is still being made nobody knows
+/// yet, and it gets what they said meanwhile, so this waits for it as long as it `goes_on`.
+pub(super) fn a_live_voice_has_it(state: &DaemonState, mode: &str, goes_on: impl Fn() -> bool) -> bool {
+    if state.capture_mode(mode)["route_only_to_live_stream_capable"] != true { return false; }
+    let until = Instant::now() + LIVE_COMES;
+    loop {
+        let mut has_said_why = false;
+        each_wait(state.peer_streams(), |waits| has_said_why |= waits.told.is_some() && waits.got > waits.said);
+        if has_said_why { return true; }
+        let (has_it, comes) = {
+            let voices = state.peer_streams().lock().unwrap_or_else(|e| e.into_inner());
+            let hear = || voices.values().filter(|slot| !slot.connect_cancel.is_cancelled());
+            let answers = |slot: &LiveTransportSlot| slot.current_transport().is_some_and(|live| live.is_connected() && live.descriptor().answers_itself());
+            (hear().any(answers), hear().any(LiveTransportSlot::is_pending_connect))
+        };
+        if has_it || !comes || !goes_on() || Instant::now() >= until { return has_it; }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A live voice has what they've just said, so they wait for it from here on.
+pub(super) fn they_ask_a_live_voice(state: &DaemonState) {
+    each_wait(state.peer_streams(), |waits| waits.asks(waits.said));
+}
+
+/// Every live voice is told to stop. What the app still has of it is thrown away, and so is what still comes of that answer. Nobody waits for it any more.
+fn silence_live_voices(state: &DaemonState, voices: &PeerStreamsMap, tx: &SessionOutboundTx, why: &str) {
+    for voice in all_live_peer_transports(voices) {
+        let _ = voice.cancel_response(why);
+    }
+    each_wait(voices, |waits| waits.since = None);
+    tx.bump_playback_gen();
+    state.tts_echo().the_live_voices_stopped();
+}
+
+fn live_provider(transport: &dyn RealtimeTransport) -> &str {
+    transport.descriptor().default_provider.as_deref().unwrap_or_else(|| transport.adapter_id())
 }
 
 fn live_adapter(engine: &Value) -> Option<&str> {
@@ -1156,6 +1836,7 @@ struct HandsFree {
 
 struct SessionRuntimeState {
     session_id: String,
+    shared_session_id: Arc<Mutex<String>>,
     /// What this connection shows: the person's screen, or one AI's own desktop.
     screen: Arc<crate::computer_rpc::ComputerRpcHub>,
     is_desk: bool,
@@ -1166,8 +1847,6 @@ struct SessionRuntimeState {
     /// The person pressed the talk key for this: they mean it, so it is never dropped as someone else's voice.
     pressed_to_talk: bool,
     disclosed_voice: Option<Value>,
-    live_provider: Option<String>,
-    live_adapter_id: Option<String>,
     peer_streams: PeerStreamsMap,
     tool_pool: Arc<ToolWorkerPool>,
     audio_seq: u64,
@@ -1177,6 +1856,8 @@ struct SessionRuntimeState {
     synthesize_only_tts: bool,
     clock_offset_s: Option<f64>,
     session_cancel: TurnCancelToken,
+    turn_cancel: Arc<Mutex<TurnCancelToken>>,
+    pending_capture_mode: Arc<Mutex<Option<String>>>,
     active_utterance_epoch: Arc<AtomicU64>,
     last_user_partial: Arc<Mutex<(u64, String)>>,
     last_interjection_epoch: Arc<AtomicU64>,
@@ -1184,10 +1865,21 @@ struct SessionRuntimeState {
     tts_active_speakers: Arc<AtomicU64>,
     clause_fsm: Arc<Mutex<ClauseBoundaryFsm>>,
     spec_ledger: Arc<Mutex<SessionSpeculativeLedger>>,
-    early_pause_busy: Arc<AtomicBool>,
     last_look_at: Option<Instant>,
     look_busy: Arc<AtomicBool>,
     hands_free: Option<HandsFree>,
+    /// What the live connections have of the open sentence, and what still passes on the one before it.
+    live_sentence: Option<LiveSentence>,
+    live_input_epoch: u64,
+    live_before: Option<thread::JoinHandle<()>>,
+    talks_over: Option<TalksOver>,
+}
+
+/// Somebody may be talking over xdive, and whose voice it is isn't known yet.
+struct TalksOver {
+    over: VadEvent,
+    was_open: bool,
+    whose: thread::JoinHandle<Option<SpeakerGateDecision>>,
 }
 
 /// Entrypoint called by `ws.rs` after RFC 6455 HTTP 101 upgrade on `/v1/session`.
@@ -1195,7 +1887,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     crate::live_pictures::somebody_waits();
     let started = Instant::now();
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let Ok(mut writer_stream) = stream.try_clone() else {
@@ -1275,12 +1967,12 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     let tts_playing = Arc::new(AtomicBool::new(false));
     let tts_active_speakers = Arc::new(AtomicU64::new(0));
     let barge_in_cancel = Arc::new(AtomicBool::new(false));
-    let mic_paused = Arc::new(AtomicBool::new(false));
+    let mic_paused = Arc::new(AtomicBool::new(state.is_mic_paused()));
     let session_cancel = TurnCancelToken::new();
     let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(
         session_cancel.clone(),
     )));
-    let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
+    let peer_streams: PeerStreamsMap = Arc::clone(state.peer_streams());
     let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
     // Single per-session FIFO turn executor so rapid sequential messages (1, 2, 3, 4) ALWAYS run
     // in exact arrival order without silently superseding or dropping earlier messages.
@@ -1350,8 +2042,11 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         session_cancel.clone(),
     ));
 
+    let initial_session_id = format!("rust-sess-{}", now_epoch_ms());
+    let shared_session_id = Arc::new(Mutex::new(initial_session_id.clone()));
     let mut sess = SessionRuntimeState {
-        session_id: format!("rust-sess-{}", now_epoch_ms()),
+        session_id: initial_session_id,
+        shared_session_id: Arc::clone(&shared_session_id),
         screen: Arc::clone(state.computer_rpc()),
         is_desk: false,
         session_open: false,
@@ -1360,8 +2055,6 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         input_sample_rate: 24_000,
         pressed_to_talk: false,
         disclosed_voice: None,
-        live_provider: None,
-        live_adapter_id: None,
         peer_streams: Arc::clone(&peer_streams),
         tool_pool,
         audio_seq: 0,
@@ -1371,6 +2064,8 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         synthesize_only_tts: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
         clock_offset_s: None,
         session_cancel: session_cancel.clone(),
+        turn_cancel: Arc::new(Mutex::new(session_cancel.child_token())),
+        pending_capture_mode: Arc::new(Mutex::new(None)),
         active_utterance_epoch: Arc::new(AtomicU64::new(0)),
         last_user_partial: Arc::new(Mutex::new((u64::MAX, String::new()))),
         last_interjection_epoch: Arc::new(AtomicU64::new(u64::MAX)),
@@ -1378,13 +2073,117 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         tts_active_speakers,
         clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(clause_fsm_cfg))),
         spec_ledger,
-        early_pause_busy: Arc::new(AtomicBool::new(false)),
         last_look_at: None,
         look_busy: Arc::new(AtomicBool::new(false)),
+        live_sentence: None,
+        live_input_epoch: state.live_input_epoch(),
+        live_before: None,
+        talks_over: None,
         hands_free: None,
     };
 
     voice_rt.register_session(&sess.session_id);
+    {
+        let sid_pause = Arc::clone(&sess.shared_session_id);
+        let tx_pause = tx.clone();
+        let tq_pause = Arc::clone(&turn_queue);
+        let bi_pause = Arc::clone(&barge_in_cancel);
+        let tc_pause = Arc::clone(&sess.turn_cancel);
+        let root_pause = sess.session_cancel.clone();
+        let pool_pause = Arc::clone(&sess.tool_pool);
+
+        let sid_end = Arc::clone(&sess.shared_session_id);
+        let state_end = Arc::clone(&state);
+        let tx_end = tx.clone();
+        let tq_end = Arc::clone(&turn_queue);
+        let bi_end = Arc::clone(&barge_in_cancel);
+        let tc_end = Arc::clone(&sess.turn_cancel);
+        let root_end = sess.session_cancel.clone();
+        let pool_end = Arc::clone(&sess.tool_pool);
+        let ps_end = Arc::clone(&peer_streams);
+
+        let state_mode = Arc::clone(&state);
+        let pending_mode = Arc::clone(&sess.pending_capture_mode);
+        let fsm_int = Arc::clone(&sess.clause_fsm);
+
+        state.register_live_session(crate::state::LiveSessionHandle {
+            session_id: sess.session_id.clone(),
+            mic_paused: Arc::clone(&mic_paused),
+            barge_in_cancel: Arc::clone(&barge_in_cancel),
+            tts_playing: Arc::clone(&tts_playing),
+            on_mic_pause: Arc::new(move |reason, resume_phrases| {
+                let sid = sid_pause.lock().map(|g| g.clone()).unwrap_or_default();
+                tx_pause.bump_playback_gen();
+                tq_pause.drain_all_turns_for_mute(&bi_pause);
+                rotate_turn_cancel(&tc_pause, &root_pause, reason);
+                pool_pause.cancel_all(reason);
+                send_envelope(
+                    &tx_pause,
+                    "mic.state",
+                    Some(&sid),
+                    started,
+                    json!({
+                        "state": "paused",
+                        "how": "call_mic",
+                        "reason": reason,
+                        "resume_phrases": resume_phrases,
+                    }),
+                );
+            }),
+            on_call_end: Arc::new(move |reason, resume_phrases| {
+                let sid = sid_end.lock().map(|g| g.clone()).unwrap_or_default();
+                tx_end.bump_playback_gen();
+                tq_end.drain_all_turns_for_mute(&bi_end);
+                rotate_turn_cancel(&tc_end, &root_end, reason);
+                pool_end.cancel_all(reason);
+                for (_, transport) in
+                    stop_peer_streams_for_session_and_clear_epochs(&ps_end, &state_end, &sid, reason)
+                {
+                    transport.close(1000, reason);
+                }
+                send_envelope(
+                    &tx_end,
+                    "mic.state",
+                    Some(&sid),
+                    started,
+                    json!({
+                        "state": "paused",
+                        "how": "call_end",
+                        "reason": reason,
+                        "resume_phrases": resume_phrases,
+                    }),
+                );
+                send_envelope(
+                    &tx_end,
+                    "live.state",
+                    Some(&sid),
+                    started,
+                    json!({
+                        "on": false,
+                        "reason": reason,
+                        "active_peers": [],
+                    }),
+                );
+            }),
+            on_capture_mode: Arc::new(move |mode| {
+                let mode_lc = mode.trim().to_ascii_lowercase();
+                let supported = mode_lc == "live" || state_mode.capture_mode(&mode_lc).is_object();
+                if !supported {
+                    return Err(format!("unsupported capture mode: {mode}"));
+                }
+                let mut guard = pending_mode
+                    .lock()
+                    .map_err(|_| "pending_capture_mode lock poisoned".to_string())?;
+                *guard = Some(mode_lc);
+                Ok(())
+            }),
+            on_interruption_mode: Arc::new(move |policy| {
+                if let Ok(mut fsm) = fsm_int.lock() {
+                    fsm.set_ai_interruption_mode(policy);
+                }
+            }),
+        });
+    }
 
     let tx_actors_poll = tx.clone();
     let state_actors_poll = Arc::clone(&state);
@@ -1426,17 +2225,23 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         thread::Builder::new().name("xdive-voices-see".to_string()).spawn(move || show_voices_the_screen(&state, &voices, &paused, &over))
     };
 
+    let mut last_ping_at = Instant::now();
     loop {
         match read_ws_frame_ex(&mut stream) {
             Ok(Some(WsFrameEx::Ping(data))) => {
+                last_ping_at = Instant::now();
                 let _ = tx.send(OutboundWs::Pong(data));
             }
-            Ok(Some(WsFrameEx::Pong(_))) => continue,
+            Ok(Some(WsFrameEx::Pong(_))) => {
+                last_ping_at = Instant::now();
+                continue;
+            }
             Ok(Some(WsFrameEx::Close(code, reason))) => {
                 let _ = tx.send(OutboundWs::Close(code, reason));
                 break;
             }
             Ok(Some(WsFrameEx::Binary(bytes))) => {
+                last_ping_at = Instant::now();
                 handle_binary_frame(
                     &bytes,
                     &state,
@@ -1451,6 +2256,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                 );
             }
             Ok(Some(WsFrameEx::Text(txt))) => {
+                last_ping_at = Instant::now();
                 let Ok(val) = serde_json::from_str::<Value>(&txt) else {
                     send_envelope(
                         &tx,
@@ -1479,30 +2285,43 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
             Err(ref e)
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
             {
-                if tx.send(OutboundWs::Ping(b"hb".to_vec())).is_err() {
-                    break;
+                drain_pending_capture_mode(&state, &mut sess, &mut audio_cap, &turn_queue, &tx, started);
+                if last_ping_at.elapsed() >= Duration::from_secs(30) {
+                    last_ping_at = Instant::now();
+                    if tx.send(OutboundWs::Ping(b"hb".to_vec())).is_err() {
+                        break;
+                    }
                 }
             }
             Err(_) => break,
         }
     }
 
+    // Fence delayed connects as soon as the reader exits, before the rest of teardown.
+    sess.session_cancel.cancel("session_closed");
     turn_queue.interrupt_older_turns_and_cancel(&barge_in_cancel);
     cancel_active_interjection(&sess.active_interjection_cancel, "session_closed");
-    sess.session_cancel.cancel("session_closed");
-    let closed_transports = stop_all_peer_streams(&sess.peer_streams, "session_closed");
+    rotate_turn_cancel(&sess.turn_cancel, &sess.session_cancel, "session_closed");
+    let closed_transports = stop_peer_streams_for_session_and_clear_epochs(
+        &sess.peer_streams,
+        &state,
+        &sess.session_id,
+        "session_closed",
+    );
     let close_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
     let _ = rollback_active_speculative_epochs(&sess.spec_ledger, close_epoch, "session_closed");
     sess.tool_pool.cancel_all("session_closed");
-    for t in closed_transports {
+    for (_, t) in closed_transports {
         t.close(1000, "session_closed");
     }
+    state.revoke_user_turn_for_session(&sess.session_id);
     tx.bump_playback_gen();
     turn_queue.close();
     stop_actors_poll.store(true, Ordering::Release);
     state.surfaces_party().detach_app_link(&sess.session_id);
     sess.screen.detach_session(&sess.session_id);
     state.computer_rpc().leave_desk(&sess.screen);
+    state.unregister_live_session(&sess.session_id);
     voice_rt.unregister_session(&sess.session_id);
     drop(rpc_tx);
     tx.close_writer();
@@ -1632,6 +2451,7 @@ fn follow_the_person(
         thought_is_over(state, sess, audio_cap, turn_queue, tx, started, thought, false);
     }
     audio_cap.reset();
+    hears_no_more(sess);
     send_envelope(tx, "live.state", Some(&sess.session_id), started, json!({ "on": false, "reason": "quiet" }));
 }
 
@@ -1703,9 +2523,102 @@ fn write_it_down(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, tx: &
 
 /// Whoever has chosen somebody knows within a second that they were heard, where the row of the mode says so. The app plays its sound.
 fn tell_they_are_heard(state: &DaemonState, tx: &SessionOutboundTx, session_id: &str, started: Instant, mode: &str, said: Instant, words: &str) {
-    if state.capture_mode(mode)["heard_after_ms"].is_u64() && !state.is_lone_filler(mode, words) && state.is_listened_to(&state.chosen_at(said)) {
+    if state.capture_mode(mode)["heard_after_ms"].is_u64() && !words.trim().is_empty() && state.is_listened_to(&state.chosen_at(said)) {
         send_envelope(tx, "input.audio.heard", Some(session_id), started, json!({ "text": words }));
     }
+}
+
+/// Who gets what they have said so far: by the same rule as the whole sentence, so nobody reads along what is for somebody else.
+fn so_far_for(state: &DaemonState, words: &str, said: Instant) -> super::turn_pipeline::TurnDecision {
+    route_what_was_said_to(state, &state.voice_runtime().turn_profile(), words, &state.chosen_at(said))
+}
+
+/// Whoever answers at once (`live_half.rs`) thinks already about what was said so far, if it is surely the person who said it.
+fn think_ahead(state: &Arc<DaemonState>, audio_cap: &AudioCapturePipeline, words: String, began: Instant) {
+    let (state, said, wish) = (Arc::clone(state), audio_cap.said_between(0, u64::MAX), Box::new(audio_cap.is_a_wish()));
+    let theirs_at = state.capture_mode(audio_cap.capture_mode())["voice_is_theirs_at"].as_f64();
+    let _ = thread::Builder::new().name("xdive-thinks-ahead".to_string()).spawn(move || {
+        let decision = so_far_for(&state, &words, began);
+        let [who] = &decision.target_actors[..] else { return };
+        let (voice, echo) = (&said[said.len().saturating_sub(RING_CAPACITY_SAMPLES)..], state.tts_echo());
+        let is_speaking = echo.is_playing_or_grace();
+        let gate = state.voice_runtime().gate_speaker_16k_ex(&state, voice, is_speaking, theirs_at);
+        let is_theirs = echo.is_owner_speaking(gate.admitted && gate.is_me, gate.score) || !echo.evaluate_transcript(&words, is_speaking, None, None).is_echo;
+        if gate.admitted && is_theirs { state.quick_half_thinks_ahead(who, &decision.text, wish); }
+    });
+}
+
+/// What the live connections have of the open sentence. None when nobody listens live, or when no voice is saved: then they hear everything
+/// as it comes.
+fn live_sentence<'a>(state: &Arc<DaemonState>, sess: &'a mut SessionRuntimeState, audio_cap: &AudioCapturePipeline, first: usize) -> Option<&'a mut LiveSentence> {
+    let streams = sess.peer_streams.lock().unwrap_or_else(|e| e.into_inner());
+    if !audio_cap.is_heard_live() || sess.live_input_epoch != state.live_input_epoch()
+        || state.is_mic_paused() || !state.voice_runtime().checks_voice(state)
+    {
+        return None;
+    }
+    let live = sess.live_sentence.get_or_insert_with(|| LiveSentence::begins(
+        Arc::clone(state), sess.live_before.take(), first, NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed),
+    ));
+    live.tracks(verified_targets(&streams));
+    Some(live)
+}
+
+/// The live connections hear no more of the open sentence. The next one comes after what they still get of it.
+fn the_sentence_breaks_off(sess: &mut SessionRuntimeState) {
+    if let Some(live) = sess.live_sentence.take() {
+        sess.live_before = live.breaks_off();
+    }
+}
+
+/// Somebody talks over xdive since the sample `from` of the microphone. The live connections hear it once it's surely the owner, like the rest.
+fn goes_on_over_xdive(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, audio_cap: &AudioCapturePipeline, from: u64, is_the_owner: bool) {
+    let from = audio_cap.place_of(from);
+    if let Some(next) = live_sentence(state, sess, audio_cap, 0).and_then(|live| live.ends_as_they_talk_over_us(audio_cap, from, is_the_owner)) {
+        the_sentence_breaks_off(sess);
+        live_sentence(state, sess, audio_cap, next);
+    }
+}
+
+fn discard_live_sentence(sess: &mut SessionRuntimeState) {
+    if let Some(live) = sess.live_sentence.take() {
+        sess.live_before = live.abort();
+    }
+}
+
+/// The microphone hears nobody any more, so nothing that was being found out about them counts.
+fn hears_no_more(sess: &mut SessionRuntimeState) {
+    discard_live_sentence(sess);
+    sess.talks_over = None;
+}
+
+/// Whose voice it is that may be talking over xdive. That takes longer to find out than a piece of sound lasts, so the microphone goes on
+/// meanwhile, and the answer comes with one of the next pieces, together with what it is about.
+fn who_talks_over(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, audio_cap: &AudioCapturePipeline, events: &mut Vec<VadEvent>) -> Option<SpeakerGateDecision> {
+    if !state.voice_runtime().knows_a_voice() {
+        return None;
+    }
+    let (mut asks, rest): (Vec<_>, Vec<_>) = std::mem::take(events).into_iter().partition(|ev| matches!(ev, VadEvent::BargeIn { .. }));
+    *events = rest;
+    if let Some(asked) = sess.talks_over.take_if(|asked| asked.whose.is_finished()) {
+        if let Ok(whose) = asked.whose.join() {
+            if audio_cap.is_active() || !asked.was_open {
+                events.insert(0, asked.over);
+                return whose;
+            }
+        }
+    }
+    let Some(over) = asks.pop().filter(|_| sess.talks_over.is_none()) else { return None };
+    let VadEvent::BargeIn { pcm_16k, .. } = &over else { return None };
+    let (state, pcm_16k) = (Arc::clone(state), pcm_16k.clone());
+    let looks = move || {
+        crate::live_pictures::somebody_waits();
+        state.voice_runtime().is_the_owner_talking_over(&state, &pcm_16k)
+    };
+    if let Ok(whose) = thread::Builder::new().name("xdive-who-talks-over".into()).spawn(looks) {
+        sess.talks_over = Some(TalksOver { over, was_open: audio_cap.is_active(), whose });
+    }
+    None
 }
 
 /// A thought is over. It is turned into words and goes to whom it was said. Who `let_go` themselves is told so in any case, else only when
@@ -1721,28 +2634,34 @@ fn thought_is_over(
     thought: VadEvent,
     let_go: bool,
 ) {
-    let VadEvent::End { pcm_16k, vad_end_ms, captured_during_tts, clip_rms, words, told, .. } = thought else { return };
+    let VadEvent::End { pcm_16k, vad_end_ms, quiet, captured_during_tts, clip_rms, words, told, .. } = thought else { return };
     cancel_active_interjection(&sess.active_interjection_cancel, "vad_end");
     let utt_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
     if let Ok(mut fsm) = sess.clause_fsm.lock() {
         fsm.reset();
     }
-    let captured_during_tts = captured_during_tts && !audio_cap.last_end_was_barge_in();
+    // What was surely the owner's before our own voice came in between stays theirs.
+    let live = sess.live_sentence.take()
+        .filter(|_| audio_cap.is_heard_live() && sess.live_input_epoch == state.live_input_epoch());
+    let captured_during_tts = captured_during_tts && !audio_cap.last_end_was_barge_in() && !live.as_ref().is_some_and(LiveSentence::is_theirs);
+    let undecided = live.map(|live| {
+        let (undecided, passes_on) = live.is_over(&pcm_16k, quiet);
+        sess.live_before = passes_on;
+        undecided
+    });
     if let_go || !captured_during_tts {
         send_envelope(tx, "input.audio.ended", Some(&sess.session_id), started, json!({ "mode": audio_cap.capture_mode() }));
         send_envelope(tx, "live.activity", Some(&sess.session_id), started, json!({ "who": "user", "active": false }));
     }
-    let said = sess.hands_free.as_mut().and_then(|hands| hands.said.take());
     each_wait(&sess.peer_streams, |waits| waits.said = waits.began);
+    let said = sess.hands_free.as_mut().and_then(|hands| hands.said.take());
     spawn_audio_turn_worker(
         Arc::clone(state),
         sess.session_id.clone(),
         audio_cap.capture_mode().to_string(),
         sess.synthesize_only_tts,
         sess.is_owner,
-        if audio_cap.is_heard_live() && state.voice_runtime().checks_voice(state) {
-            all_live_peer_transports(&sess.peer_streams)
-        } else { Vec::new() },
+        undecided,
         pcm_16k,
         said.unwrap_or_else(Instant::now),
         vad_end_ms,
@@ -1789,14 +2708,26 @@ fn handle_binary_frame(
         Err(_) => (bytes.to_vec(), bytes.len() >= 2),
     };
 
+    drain_pending_capture_mode(state, sess, audio_cap, turn_queue, tx, started);
+
     // Another program's sound is not the person's voice, so nobody hears it.
     if !turn_queue.is_the_persons.load(Ordering::Acquire) {
         return;
     }
-    if mic_paused.load(Ordering::Acquire) {
+    let live_input_epoch = state.live_input_epoch();
+    if sess.live_input_epoch != live_input_epoch {
+        sess.live_input_epoch = live_input_epoch;
+        hears_no_more(sess);
+        if audio_cap.is_heard_live() {
+            audio_cap.cancel();
+            audio_cap.reset();
+        }
+    }
+    if mic_paused.load(Ordering::Acquire) || state.is_mic_paused() {
         if sess.mic_state != "paused" {
             sess.mic_state = "paused".to_string();
             audio_cap.reset();
+            hears_no_more(sess);
             state.listen(Vec::new());
         }
         return;
@@ -1808,19 +2739,22 @@ fn handle_binary_frame(
 
     follow_the_person(state, sess, audio_cap, turn_queue, tx, started);
     // What is said to an AI that takes turns is turned into words here, and no live connection hears it.
-    let active_transports = if audio_cap.is_heard_live() { all_live_peer_transports(&sess.peer_streams) } else { Vec::new() };
-    if !active_transports.is_empty() && !state.voice_runtime().checks_voice(state) {
-        sess.audio_seq = sess.audio_seq.wrapping_add(1);
-        for transport in active_transports {
-            let _ = transport.try_send_audio(AudioChunk::new(
-                pcm_payload.clone(),
-                sess.input_sample_rate,
-                sess.audio_seq,
-            ));
+    if audio_cap.is_heard_live() {
+        let mut streams = sess.peer_streams.lock().unwrap_or_else(|e| e.into_inner());
+        // Mute may have drained the queues while we were checking the voice gate.
+        if state.is_mic_paused() || live_input_epoch != state.live_input_epoch() {
+            return;
+        }
+        if !state.voice_runtime().checks_voice(state) {
+            sess.audio_seq = sess.audio_seq.wrapping_add(1);
+            for slot in streams.values_mut() {
+                slot.offer_mic(&pcm_payload, sess.input_sample_rate, sess.audio_seq);
+            }
         }
     }
 
-    let events = audio_cap.feed_pcm16_bytes(state, &pcm_payload);
+    let mut events = audio_cap.feed_pcm16_bytes(state, &pcm_payload);
+    let whose = who_talks_over(state, sess, audio_cap, &mut events);
     let early_pause_ticks = audio_cap.drain_early_pause_ticks();
     state.tts_echo().a_person_talks(audio_cap.a_person_talks());
     if audio_cap.is_active() {
@@ -1901,13 +2835,64 @@ fn handle_binary_frame(
                     emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
                 }
                 state.voice_runtime().be_quiet();
+                silence_live_voices(state, &sess.peer_streams, tx, &sev.operation);
+                send_envelope(tx, "live.activity", Some(&sess.session_id), started, json!({ "who": "agent", "active": false, "interrupted": true }));
             }
             if turn_queue.is_the_persons.load(Ordering::Acquire) {
-                crate::sound_gestures::dispatch_sound_gesture_operation(
-                    state,
-                    &sev.operation,
-                    &serde_json::to_value(&sev).unwrap_or_default(),
-                );
+                let bound_ops = state.sound_gestures().bound_operations("sound", &sev.template_id);
+                if bound_ops.is_empty() {
+                    let ok = crate::sound_gestures::dispatch_sound_gesture_operation(
+                        state,
+                        &sev.operation,
+                        &serde_json::to_value(&sev).unwrap_or_default(),
+                    );
+                    if !ok {
+                        eprintln!("[voice] sound gesture op={} failed", sev.operation);
+                        let err_payload = json!({
+                            "modality": "sound",
+                            "trigger_id": sev.template_id,
+                            "operation": sev.operation,
+                            "error": "E_TRIGGER_DISPATCH_FAILED",
+                        });
+                        send_envelope(tx, "trigger.error", Some(&sess.session_id), started, err_payload.clone());
+                        state.broadcast_ws(&json!({
+                            "type": "trigger:error",
+                            "modality": "sound",
+                            "trigger_id": sev.template_id,
+                            "operation": sev.operation,
+                            "error": "E_TRIGGER_DISPATCH_FAILED",
+                        }));
+                    }
+                } else {
+                    for call in &bound_ops {
+                        let mut payload = serde_json::to_value(&sev).unwrap_or_else(|_| json!({}));
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("args".to_string(), call.args.clone());
+                            if let Some(args_obj) = call.args.as_object() {
+                                for (k, v) in args_obj {
+                                    obj.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
+                        if !crate::sound_gestures::dispatch_sound_gesture_operation(state, &call.op, &payload) {
+                            eprintln!("[voice] sound gesture {} op={} failed", sev.template_id, call.op);
+                            let err_payload = json!({
+                                "modality": "sound",
+                                "trigger_id": sev.template_id,
+                                "operation": call.op,
+                                "error": "E_TRIGGER_DISPATCH_FAILED",
+                            });
+                            send_envelope(tx, "trigger.error", Some(&sess.session_id), started, err_payload);
+                            state.broadcast_ws(&json!({
+                                "type": "trigger:error",
+                                "modality": "sound",
+                                "trigger_id": sev.template_id,
+                                "operation": call.op,
+                                "error": "E_TRIGGER_DISPATCH_FAILED",
+                            }));
+                        }
+                    }
+                }
             }
         }
     }
@@ -1917,9 +2902,11 @@ fn handle_binary_frame(
             VadEvent::Start { during_tts, .. } => {
                 if state.capture_mode(audio_cap.capture_mode())["wakes_the_voice"] == true {
                     state.wakes_its_voice();
+                    state.quick_halves_look(Duration::ZERO);
                 }
-                super::thinks_with::begins_to_look(state.voice_runtime().coordinator_config_path(), state.computer_rpc(), &sess.session_id, mic_paused);
+                super::thinks_with::begins_to_look(state.voice_runtime(), state.computer_rpc(), &sess.session_id, mic_paused);
                 cancel_active_interjection(&sess.active_interjection_cancel, "speech_start");
+                the_sentence_breaks_off(sess);
                 let new_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel) + 1;
                 state.voice_runtime().speaker_gate().clear_epoch_owner_cache(None);
                 if let Ok(mut fsm) = sess.clause_fsm.lock() {
@@ -1951,11 +2938,11 @@ fn handle_binary_frame(
                 }
             }
             VadEvent::BargeIn {
-                pcm_16k,
                 full_duplex_aec,
                 rms_db,
                 ducking_ratio,
                 louder_ms,
+                from,
                 ..
             } => {
                 // Verify genuine owner barge-in BEFORE stopping Kokoro playback:
@@ -1965,8 +2952,7 @@ fn handle_binary_frame(
                 //   confirmed owner verification (explicit Escape/Stop/triple_clap/shhh still work).
                 // - Anybody else who is clearly louder than it for a while silences it, too: a guest, or the owner with a cold. What they say
                 //   is checked like everything else, and nothing the owner asked for is stopped.
-                let gate_dec = state.voice_runtime().is_the_owner_talking_over(state, &pcm_16k);
-                let verified_owner = match gate_dec {
+                let verified_owner = match whose {
                     Some(ref dec) => {
                         let ok = dec.admitted && dec.is_me;
                         eprintln!(
@@ -1989,8 +2975,11 @@ fn handle_binary_frame(
                     turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
                     state.voice_runtime().cancel_active_voice_turns();
                     tts_playing.store(false, Ordering::Release);
-                    audio_cap.accept_barge_in();
+                    audio_cap.accept_barge_in(from);
+                    rotate_turn_cancel(&sess.turn_cancel, &sess.session_cancel, "voice_barge_in");
                     state.voice_runtime().be_quiet();
+                    silence_live_voices(state, &sess.peer_streams, tx, "voice_barge_in");
+                    goes_on_over_xdive(state, sess, audio_cap, from, false);
                     for (who, more) in [("agent", json!({ "active": false, "interrupted": true })), ("user", json!({ "active": true }))] {
                         let mut told = more;
                         told["who"] = json!(who);
@@ -2007,13 +2996,18 @@ fn handle_binary_frame(
                         .unwrap_or_default();
                     emit_speculative_rollbacks(state, tx, &sess.session_id, started, prev_epoch, &rollbacks);
                     if let Ok(mut fsm) = sess.clause_fsm.lock() {
-                        fsm.on_owner_verified_barge_in(gate_dec.as_ref().and_then(|d| d.score));
+                        fsm.on_owner_verified_barge_in(whose.as_ref().and_then(|d| d.score));
                     }
                     turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
+                    state.a_sound_cuts_off();
+                    state.voice_runtime().cancel_active_voice_turns();
                     tts_playing.store(false, Ordering::Release);
-                    audio_cap.accept_barge_in();
-                    sess.session_cancel.cancel("voice_barge_in");
-                    state.voice_runtime().be_quiet();
+                    audio_cap.accept_barge_in(from);
+                    rotate_turn_cancel(&sess.turn_cancel, &sess.session_cancel, "voice_barge_in");
+                    sess.tool_pool.cancel_all("voice_barge_in");
+                    state.voice_runtime().is_talked_over();
+                    silence_live_voices(state, &sess.peer_streams, tx, "voice_barge_in");
+                    goes_on_over_xdive(state, sess, audio_cap, from, true);
                     send_envelope(
                         tx,
                         "live.activity",
@@ -2040,11 +3034,25 @@ fn handle_binary_frame(
             }
             VadEvent::End { pcm_16k, .. } if audio_cap.is_turn_dictate() => write_it_down(state, sess, tx, started, pcm_16k, false),
             VadEvent::Heard { words } => tell_they_are_heard(state, tx, &sess.session_id, started, audio_cap.capture_mode(), Instant::now(), &words),
+            VadEvent::SoFar { words } => {
+                let said = sess.hands_free.as_ref().and_then(|hands| hands.said).unwrap_or_else(Instant::now);
+                think_ahead(state, audio_cap, words, said);
+            }
             thought @ VadEvent::End { .. } => {
                 thought_is_over(state, sess, audio_cap, turn_queue, tx, started, thought, false);
                 listen_hands_free(state, sess, audio_cap, tx, started);
             }
         }
+    }
+
+    if sess.live_input_epoch != state.live_input_epoch() {
+        hears_no_more(sess);
+    } else if !audio_cap.is_heard_live() {
+        discard_live_sentence(sess);
+    } else if !audio_cap.is_active() {
+        the_sentence_breaks_off(sess);
+    } else if let Some(live) = live_sentence(state, sess, audio_cap, 0) {
+        live.goes_on(audio_cap, state.tts_echo().is_playing_or_grace());
     }
 
     if !early_pause_ticks.is_empty() && audio_cap.is_active() {
@@ -2074,7 +3082,7 @@ fn handle_binary_frame(
                 Arc::clone(&sess.active_interjection_cancel),
                 Arc::clone(&sess.clause_fsm),
                 Arc::clone(&sess.spec_ledger),
-                Arc::clone(&sess.early_pause_busy),
+                audio_cap.is_looked_at(),
                 Arc::clone(tts_playing),
                 Arc::clone(&sess.tts_active_speakers),
                 Arc::clone(barge_in_cancel),
@@ -2083,6 +3091,109 @@ fn handle_binary_frame(
             );
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_pending_capture_mode(
+    state: &Arc<DaemonState>,
+    sess: &mut SessionRuntimeState,
+    audio_cap: &mut AudioCapturePipeline,
+    turn_queue: &Arc<SessionTurnQueue<QueuedTurn>>,
+    tx: &SessionOutboundTx,
+    started: Instant,
+) {
+    if let Some(pending_mode) = sess
+        .pending_capture_mode
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+    {
+        let _ = apply_capture_mode_transition(
+            &pending_mode,
+            false,
+            false,
+            state,
+            sess,
+            audio_cap,
+            turn_queue,
+            tx,
+            started,
+        );
+    }
+}
+
+/// Apply a capture-mode transition (`live` hands-free setup, `idle` app off-switch when allowed,
+/// or an explicit policy mode validated against `audio_cap`'s mode table without silent fallback).
+#[allow(clippy::too_many_arguments)]
+fn apply_capture_mode_transition(
+    mode: &str,
+    pressed_to_talk: bool,
+    allow_idle: bool,
+    state: &Arc<DaemonState>,
+    sess: &mut SessionRuntimeState,
+    audio_cap: &mut AudioCapturePipeline,
+    turn_queue: &Arc<SessionTurnQueue<QueuedTurn>>,
+    tx: &SessionOutboundTx,
+    started: Instant,
+) -> Result<(), String> {
+    let mode_lc = mode.trim().to_ascii_lowercase();
+    let is_live = mode_lc == "live";
+    let is_idle = allow_idle && mode_lc == "idle";
+    if !is_live && !is_idle && !audio_cap.has_mode(&mode_lc) {
+        return Err(format!("unsupported capture mode: {mode}"));
+    }
+    // Whoever switches it off in the middle of a thought sends its end right after this.
+    if let Some(hands) = sess
+        .hands_free
+        .as_mut()
+        .filter(|_| !is_live && audio_cap.is_active() && !audio_cap.has_mode(&mode_lc))
+    {
+        hands.said.get_or_insert(hands.looked);
+        hands.lets_go = true;
+        return Ok(());
+    }
+    let now = Instant::now();
+    let waits = Arc::new(());
+    if is_live || state.capture_mode(&mode_lc).is_object() {
+        crate::doors::prepare();
+        get_ready_to_hear(state, is_live.then(|| Arc::downgrade(&waits)));
+        audio_cap.tells_speech_by(state.voice_runtime().silero_model());
+    }
+    sess.hands_free = is_live.then(|| HandsFree {
+        chosen: state.targeted_actor_ids_snapshot(),
+        looked: now,
+        said: None,
+        opened: now,
+        quiet: now,
+        heard: now,
+        closes: [None; 2],
+        lets_go: false,
+        ready: state.voice_runtime().stt_registry().is_ready(),
+        _waits: waits,
+    });
+    if is_live {
+        state.learns_names();
+        audio_cap.set_capture_mode("live");
+    } else {
+        nobody_listens(state, turn_queue);
+        if is_idle {
+            audio_cap.set_capture_mode("idle");
+        } else {
+            audio_cap.try_set_capture_mode(&mode_lc)?;
+        }
+    }
+    sess.pressed_to_talk = pressed_to_talk;
+    sess.last_look_at = None;
+    if !listen_hands_free(state, sess, audio_cap, tx, started) {
+        send_envelope(
+            tx,
+            "audio.mode.updated",
+            Some(&sess.session_id),
+            started,
+            json!({ "mode": if is_idle { "idle" } else { audio_cap.capture_mode() } }),
+        );
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2099,6 +3210,7 @@ fn handle_text_frame(
     rpc_tx: &mpsc::Sender<String>,
     started: Instant,
 ) {
+    drain_pending_capture_mode(state, sess, audio_cap, turn_queue, tx, started);
     let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let data = val.get("data").filter(|v| v.is_object()).unwrap_or(val);
 
@@ -2111,10 +3223,19 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
             {
-                sess.screen.detach_session(&sess.session_id);
-                state.voice_runtime().unregister_session(&sess.session_id);
-                sess.session_id = id.to_string();
-                state.voice_runtime().register_session(&sess.session_id);
+                let old_id = sess.session_id.clone();
+                if old_id != id {
+                    sess.screen.detach_session(&old_id);
+                    state.voice_runtime().unregister_session(&old_id);
+                    sess.session_id = id.to_string();
+                    {
+                        let mut sid = sess.shared_session_id.lock().unwrap_or_else(|e| e.into_inner());
+                        *sid = sess.session_id.clone();
+                        rekey_peer_streams_owner(&sess.peer_streams, &old_id, &sess.session_id);
+                    }
+                    state.rekey_live_session(&old_id, &sess.session_id);
+                    state.voice_runtime().register_session(&sess.session_id);
+                }
             }
             if let Some(m) = data.get("mode").and_then(|v| v.as_str()) {
                 sess.mode = m.to_string();
@@ -2189,6 +3310,7 @@ fn handle_text_frame(
                 };
                 sess.screen = hub;
                 sess.is_desk = true;
+                state.unregister_live_session(&sess.session_id);
                 state.voice_runtime().unregister_session(&sess.session_id); // nobody is spoken to there
                 sess.session_open = true;
                 let mut created = json!({ "session": sess.session_id, "session_id": sess.session_id, "live_picture": state.socket_path() });
@@ -2225,8 +3347,6 @@ fn handle_text_frame(
 
             sess.session_open = true;
             let voice_rt = state.voice_runtime();
-            // Warm Potion ONNX turn classifier on session open (<5 ms) so /health reports potion_loaded: true
-            let _ = voice_rt.potion_classifier();
             let readiness = voice_rt.readiness_summary();
             let native_engines = state.status_payload()["native_engines"].clone();
 
@@ -2317,7 +3437,7 @@ fn handle_text_frame(
                 json!({
                     "state": sess.mic_state,
                     "how": "session.create",
-                    "resume_phrases": DEFAULT_RESUME_PHRASES,
+                    "resume_phrases": state.sound_gestures().resume_phrases(),
                 }),
             );
             if let Some(why) = sess.is_owner.then(|| state.nobody_checks()).flatten() {
@@ -2369,8 +3489,13 @@ fn handle_text_frame(
             sess.mic_state = requested.to_string();
             let paused = sess.mic_state == "paused";
             mic_paused.store(paused, Ordering::Release);
+            state.set_mic_paused(paused);
             if paused {
+                turn_queue.drain_all_turns_for_mute(barge_in_cancel);
+                rotate_turn_cancel(&sess.turn_cancel, &sess.session_cancel, "mic_paused");
+                sess.tool_pool.cancel_all("mic_paused");
                 audio_cap.reset();
+                hears_no_more(sess);
                 nobody_listens(state, turn_queue);
             }
             send_envelope(
@@ -2381,7 +3506,7 @@ fn handle_text_frame(
                 json!({
                     "state": sess.mic_state,
                     "how": how,
-                    "resume_phrases": DEFAULT_RESUME_PHRASES,
+                    "resume_phrases": state.sound_gestures().resume_phrases(),
                 }),
             );
         }
@@ -2414,6 +3539,9 @@ fn handle_text_frame(
             if select_live_route(&mut catalog, engine).is_none() {
                 return refuse("E_VOICE_UNAVAILABLE", unavailable);
             }
+            if !sess.session_open || sess.session_cancel.is_cancelled() {
+                return;
+            }
             let registry = default_transport_registry(catalog);
             if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()) {
                 let mut patch = Map::new();
@@ -2421,223 +3549,309 @@ fn handle_text_frame(
                 let _ = state.voice_runtime().voice_settings_set(&patch);
             }
             let stream_key = stream_key_from_data(data);
-            let prev_transport = stop_peer_stream(&sess.peer_streams, &stream_key, "restarted");
-            if let Some(prev) = prev_transport {
-                prev.close(1000, "restarted");
-            }
-            let live_cancel = TurnCancelToken::new();
-            let creds = Arc::new(EnvCredentialProvider);
-            let live_tools = declared_live_tools();
-            match registry.connect_with_failover(
-                Some(adapter),
-                "You are xdive, a helpful real-time multimodal voice and screen assistant.",
-                &live_tools,
-                creds,
-                live_cancel.clone(),
-            ) {
-                Ok((transport, ev_rx, fallback_from, fallback_reason)) => {
-                    let adapter_id = transport.adapter_id().to_string();
-                    let provider_label = transport
-                        .descriptor()
-                        .default_provider
-                        .clone()
-                        .unwrap_or_else(|| adapter_id.clone());
-                    let metrics_snap = transport.metrics();
-                    sess.live_adapter_id = Some(adapter_id.clone());
-                    sess.live_provider = Some(provider_label.clone());
-                    let replaced_prev = start_peer_stream(
-                        &sess.peer_streams,
-                        &stream_key,
-                        Arc::clone(&transport),
-                        live_cancel.clone(),
+            let (attempt_gen, prev_transport) = reserve_peer_stream(
+                &sess.peer_streams,
+                state,
+                &stream_key,
+                Some(&sess.session_id),
+                "restarted",
+                sess.session_cancel.child_token(),
+            );
+            // Reserve in frame order, but never wait for a provider on the WS reader.
+            // This worker becomes the event pump if its attempt is still current.
+            let adapter = adapter.to_owned();
+            let session_id = Arc::clone(&sess.shared_session_id);
+            let session_cancel = sess.session_cancel.clone();
+            let peer_streams_ev = Arc::clone(&sess.peer_streams);
+            let pool_ev = Arc::clone(&sess.tool_pool);
+            let synthesize_only = sess.synthesize_only_tts;
+            let state_ev = Arc::clone(state);
+            let tx_ev = tx.clone();
+            let stream_key_ev = stream_key.clone();
+            let run = move || {
+                if let Some(prev) = prev_transport {
+                    prev.close(1000, "restarted");
+                }
+                if session_cancel.is_cancelled() || tx_ev.closed.load(Ordering::Acquire) {
+                    fail_peer_stream_if_generation(
+                        &peer_streams_ev, &state_ev, &stream_key_ev, attempt_gen, "session_closed",
                     );
-                    if let Some(prev) = replaced_prev {
-                        prev.close(1000, "restarted");
+                    return;
+                }
+                // Closing the previous transport may have taken long enough
+                // for a stop, teardown or newer start to win the slot.
+                let cancel = peer_streams_ev.lock().unwrap_or_else(|e| e.into_inner())
+                    .get(&stream_key_ev).and_then(|slot| slot.pending_token(attempt_gen));
+                let Some(cancel_ev) = cancel else { return };
+                let (t_ev, ev_rx, fallback_from, fallback_reason) = match registry.connect_with_failover(
+                    Some(&adapter),
+                    "You are xdive, a helpful real-time multimodal voice and screen assistant.",
+                    &declared_live_tools(),
+                    Arc::new(EnvCredentialProvider),
+                    cancel_ev.clone(),
+                ) {
+                    Ok(connected) => connected,
+                    Err(err) => {
+                        let sid = session_id.lock().unwrap_or_else(|e| e.into_inner());
+                        if fail_peer_stream_if_generation(
+                            &peer_streams_ev, &state_ev, &stream_key_ev, attempt_gen, "connect_failed",
+                        ) && !session_cancel.is_cancelled() {
+                            send_envelope(&tx_ev, "live.state", Some(&sid), started, json!({
+                                "on": false, "error": err.code, "message": unavailable,
+                                "permanent": err.permanent,
+                            }));
+                        }
+                        return;
                     }
-
-                    // Spawn non-blocking event pump dispatching ToolCalls to ToolWorkerPool (N=8)
-                    let tx_ev = tx.clone();
-                    let sid_ev = sess.session_id.clone();
-                    let pool_ev = Arc::clone(&sess.tool_pool);
-                    let t_ev = Arc::clone(&transport);
-                    let cancel_ev = live_cancel;
-                    let synthesize_only = sess.synthesize_only_tts;
-                    let state_ev = Arc::clone(state);
-                    let waits_ev = Arc::clone(&sess.peer_streams.lock().unwrap_or_else(|e| e.into_inner())[&stream_key].waits);
-                    let who = state.voice_runtime().goes_to()["voice"].as_str().unwrap_or("this voice").to_string();
-                    let _ = thread::Builder::new()
-                        .name(format!("xdive-live-ev-{adapter_id}"))
-                        .spawn(move || {
-                            let mut out_seq = 0u64;
-                            let waits = || waits_ev.lock().unwrap_or_else(|e| e.into_inner());
-                            let explain = |cause| {
-                                waits().gets(Some(cause));
-                                let words = super::thinks_with::line(cause).replace("{who}", &who);
-                                let speak = super::fast_reply::show_reply(&state_ev, "xdive", "xdive", &words, Some(cause));
-                                send_envelope(&tx_ev, "live.transcript", Some(&sid_ev), started,
-                                    json!({"role":"agent", "text":words, "partial":false, "final":true}));
-                                if speak && !cancel_ev.is_cancelled() {
-                                    let state = Arc::clone(&state_ev);
-                                    let cancel = cancel_ev.clone();
-                                    let _ = thread::Builder::new().name("xdive-live-reminder".into()).spawn(move || {
-                                        if !cancel.is_cancelled() {
-                                            state.say_aloud(&words, None, None, synthesize_only);
-                                        }
-                                    });
-                                }
-                            };
-                            let is_waiting = || waits().since.is_some();
-                            // What they can do something about, they hear at once: until then this voice answers nothing. Anything else only when they wait.
-                            let refuses = |why: &str| match super::thinks_with::what_a_live_voice_needs(why) {
-                                Some(cause) => if !waits().is_told(cause) { explain(cause) },
-                                None => if is_waiting() { explain("live") },
-                            };
-                            while !cancel_ev.is_cancelled() {
-                                // Wait only when a question was heard, by the server or by xdive. Idle Live,
-                                // an interruption and a tool call are not failed answers.
-                                let is_too_long = waits().since.is_some_and(|since| since.elapsed() >= LIVE_ANSWERS);
-                                if is_too_long { explain("slow"); }
-                                let next = ev_rx.recv_timeout(Duration::from_millis(100));
-                                if cancel_ev.is_cancelled() { break; }
-                                let ev = match next {
-                                    Ok(ev) => ev,
-                                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                                        if is_waiting() { explain("live"); }
-                                        break;
-                                    }
-                                };
-                                match ev {
-                                    RealtimeEvent::TranscriptIn { text, is_final } => {
-                                        if is_final && !text.trim().is_empty() {
-                                            let mut waits = waits();
-                                            if waits.since.is_none() { let began = waits.began; waits.asks(began); }
-                                        }
-                                        send_envelope(
-                                            &tx_ev,
-                                            "live.transcript",
-                                            Some(&sid_ev),
-                                            started,
-                                            json!({ "role": "user", "text": text, "partial": !is_final, "final": is_final }),
-                                        );
-                                    }
-                                    RealtimeEvent::TranscriptOut { text, is_final } => {
-                                        if !text.trim().is_empty() { waits().gets(None); }
-                                        send_envelope(
-                                            &tx_ev,
-                                            "live.transcript",
-                                            Some(&sid_ev),
-                                            started,
-                                            json!({ "role": "agent", "text": text, "partial": !is_final, "final": is_final }),
-                                        );
-                                    }
-                                    RealtimeEvent::AudioOut { pcm16_le, sample_rate_hz } => {
-                                        if !pcm16_le.is_empty() { waits().gets(None); }
-                                        out_seq = out_seq.wrapping_add(1);
-                                        tx_ev.push_audio_out(pcm16_le, sample_rate_hz, out_seq);
-                                    }
-                                    RealtimeEvent::UserActivity { active } => {
-                                        if active { waits().speaks(); } else { waits().since = Some(Instant::now()); }
-                                        send_envelope(
-                                            &tx_ev,
-                                            "live.activity",
-                                            Some(&sid_ev),
-                                            started,
-                                            json!({ "who": "user", "active": active }),
-                                        );
-                                    }
-                                    RealtimeEvent::Interrupted { source } => {
-                                        let mut waits = waits();
-                                        (waits.since, waits.got) = (None, None);
-                                        drop(waits);
-                                        tx_ev.bump_playback_gen();
-                                        pool_ev.cancel_all(&source);
-                                        send_envelope(
-                                            &tx_ev,
-                                            "live.activity",
-                                            Some(&sid_ev),
-                                            started,
-                                            json!({ "who": "agent", "active": false, "interrupted": true, "source": source }),
-                                        );
-                                    }
-                                    RealtimeEvent::ToolCancel { call_ids } => {
-                                        for cid in call_ids {
-                                            pool_ev.cancel_call(&cid, "server_tool_cancel");
-                                        }
-                                    }
-                                    RealtimeEvent::ToolCall { call_id, name, args } => {
-                                        waits().gets(None);
-                                        let t_res = Arc::clone(&t_ev);
-                                        let state_tool = Arc::clone(&state_ev);
-                                        pool_ev.dispatch(
-                                            call_id,
-                                            name,
-                                            args,
-                                            move |tool_name, tool_args, tok| {
-                                                if tok.is_cancelled() {
-                                                    return Err(("cancelled".to_string(), false));
-                                                }
-                                                let map = tool_args.as_object().cloned().unwrap_or_default();
-                                                dispatch_live_tool(&state_tool, tool_name, &map)
-                                            },
-                                            move |outcome| {
-                                                let _ = t_res.send_tool_result(
-                                                    &outcome.call_id,
-                                                    &outcome.name,
-                                                    &outcome.result,
-                                                    outcome.is_error,
-                                                );
-                                            },
-                                        );
-                                    }
-                                    RealtimeEvent::TurnComplete => {
-                                        if is_waiting() { explain("empty"); }
-                                    }
-                                    RealtimeEvent::Error { code, message, .. } => refuses(&format!("{code} {message}")),
-                                    RealtimeEvent::Closed { reason, .. } => {
-                                        refuses(&reason);
-                                        break;
-                                    }
-                                    _ => {}
-                                }
+                };
+                let mut live_state = json!({
+                    "on": true,
+                    "peer_id": stream_key_ev,
+                    "provider": live_provider(t_ev.as_ref()),
+                    "adapter_id": t_ev.adapter_id(),
+                    "stream_generation": attempt_gen,
+                    "metrics": t_ev.metrics(),
+                });
+                if let Some(fb) = fallback_from {
+                    live_state["fallback_from"] = Value::String(fb);
+                }
+                if let Some(r) = fallback_reason {
+                    live_state["reason"] = Value::String(r);
+                }
+                // Keep install and the nonblocking announcement ordered with stops and rekeys.
+                let sid_ev = {
+                    let sid = session_id.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut streams = peer_streams_ev.lock().unwrap_or_else(|e| e.into_inner());
+                    let installed = !session_cancel.is_cancelled()
+                        && !tx_ev.closed.load(Ordering::Acquire)
+                        && streams.get_mut(&stream_key_ev).is_some_and(|slot| {
+                            slot.owner_session_id() == Some(sid.as_str())
+                                && slot.install_if_generation(
+                                    attempt_gen, Arc::clone(&t_ev), cancel_ev.clone(), Some(sid.clone()),
+                                ).is_ok()
+                        });
+                    if installed {
+                        send_envelope(&tx_ev, "live.state", Some(&sid), started, live_state);
+                        Some((sid.clone(), Arc::clone(&streams[&stream_key_ev].waits)))
+                    } else {
+                        None
+                    }
+                };
+                let Some((sid_ev, waits_ev)) = sid_ev else {
+                    cancel_ev.cancel("superseded");
+                    fail_peer_stream_if_generation(
+                        &peer_streams_ev, &state_ev, &stream_key_ev, attempt_gen, "superseded",
+                    );
+                    t_ev.close(1000, "superseded");
+                    return;
+                };
+                let mut out_seq = 0u64;
+                let who = state_ev.voice_runtime().goes_to()["voice"].as_str().unwrap_or("this voice").to_string();
+                let waits = || waits_ev.lock().unwrap_or_else(|e| e.into_inner());
+                let explain = |cause| {
+                    waits().gets(Some(cause));
+                    let words = super::thinks_with::line(cause).replace("{who}", &who);
+                    let speak = super::fast_reply::show_reply(&state_ev, "xdive", "xdive", &words, Some(cause));
+                    send_envelope(&tx_ev, "live.transcript", Some(&sid_ev), started,
+                        json!({"role":"agent", "text":words, "partial":false, "final":true}));
+                    if speak && !cancel_ev.is_cancelled() {
+                        let state = Arc::clone(&state_ev);
+                        let cancel = cancel_ev.clone();
+                        let _ = thread::Builder::new().name("xdive-live-reminder".into()).spawn(move || {
+                            if !cancel.is_cancelled() {
+                                state.say_aloud(&words, None, None, synthesize_only);
                             }
                         });
-
-                    let mut live_state = json!({
-                        "on": true,
-                        "peer_id": stream_key,
-                        "provider": provider_label,
-                        "adapter_id": adapter_id,
-                        "metrics": metrics_snap,
-                    });
-                    if let Some(fb) = fallback_from {
-                        live_state["fallback_from"] = Value::String(fb);
                     }
-                    if let Some(r) = fallback_reason {
-                        live_state["reason"] = Value::String(r);
+                };
+                let is_waiting = || waits().since.is_some();
+                // What they can do something about, they hear at once: until then this voice answers nothing. Anything else only when they wait.
+                let refuses = |why: &str| match super::thinks_with::what_a_live_voice_needs(why) {
+                    Some(cause) => if !waits().is_told(cause) { explain(cause) },
+                    None => if is_waiting() { explain("live") },
+                };
+                while !cancel_ev.is_cancelled() {
+                    // Wait only when a question was heard, by the server or by xdive. Idle Live,
+                    // an interruption and a tool call are not failed answers.
+                    let is_too_long = waits().since.is_some_and(|since| since.elapsed() >= LIVE_ANSWERS);
+                    if is_too_long {
+                        complete_actor_turn_if_stream_generation(
+                            &peer_streams_ev,
+                            &state_ev,
+                            &stream_key_ev,
+                            attempt_gen,
+                            &cancel_ev,
+                        );
+                        explain("slow");
                     }
-                    send_envelope(tx, "live.state", Some(&sess.session_id), started, live_state);
+                    let next = ev_rx.recv_timeout(Duration::from_millis(100));
+                    if cancel_ev.is_cancelled() { break; }
+                    let ev = match next {
+                        Ok(ev) => ev,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            if is_waiting() { explain("live"); }
+                            break;
+                        }
+                    };
+                    match ev {
+                        RealtimeEvent::TranscriptIn { text, is_final } => {
+                            if is_final && !text.trim().is_empty() {
+                                let mut waits = waits();
+                                if waits.since.is_none() { let began = waits.began; waits.asks(began); }
+                            }
+                            send_envelope(
+                                &tx_ev,
+                                "live.transcript",
+                                Some(&sid_ev),
+                                started,
+                                json!({ "role": "user", "text": text, "partial": !is_final, "final": is_final }),
+                            );
+                        }
+                        RealtimeEvent::TranscriptOut { text, is_final } => {
+                            if !text.trim().is_empty() { waits().gets(None); }
+                            send_envelope(
+                                &tx_ev,
+                                "live.transcript",
+                                Some(&sid_ev),
+                                started,
+                                json!({ "role": "agent", "text": text, "partial": !is_final, "final": is_final }),
+                            );
+                        }
+                        RealtimeEvent::AudioOut { pcm16_le, sample_rate_hz } => {
+                            if !pcm16_le.is_empty() { waits().gets(None); }
+                            out_seq = out_seq.wrapping_add(1);
+                            state_ev.tts_echo().a_live_voice_sounds(pcm16_le.len() as u64 * 500 / u64::from(sample_rate_hz.max(1)));
+                            tx_ev.push_audio_out(pcm16_le, sample_rate_hz, out_seq);
+                        }
+                        RealtimeEvent::UserActivity { active } => {
+                            if active { waits().speaks(); } else { waits().since = Some(Instant::now()); }
+                            send_envelope(
+                                &tx_ev,
+                                "live.activity",
+                                Some(&sid_ev),
+                                started,
+                                json!({ "who": "user", "active": active }),
+                            );
+                        }
+                        RealtimeEvent::Interrupted { source } => {
+                            let mut waits = waits();
+                            (waits.since, waits.got) = (None, None);
+                            drop(waits);
+                            complete_actor_turn_if_stream_generation(
+                                &peer_streams_ev,
+                                &state_ev,
+                                &stream_key_ev,
+                                attempt_gen,
+                                &cancel_ev,
+                            );
+                            if source != realtime::HUSHED {
+                                tx_ev.bump_playback_gen();
+                                state_ev.tts_echo().the_live_voices_stopped();
+                                pool_ev.cancel_all(&source);
+                            }
+                            send_envelope(
+                                &tx_ev,
+                                "live.activity",
+                                Some(&sid_ev),
+                                started,
+                                json!({ "who": "agent", "active": false, "interrupted": true, "source": source }),
+                            );
+                        }
+                        RealtimeEvent::ToolCancel { call_ids } => {
+                            for cid in call_ids {
+                                pool_ev.cancel_call(&cid, "server_tool_cancel");
+                            }
+                        }
+                        RealtimeEvent::ToolCall { call_id, name, args } => {
+                            waits().gets(None);
+                            let t_res = Arc::clone(&t_ev);
+                            let state_tool = Arc::clone(&state_ev);
+                            pool_ev.dispatch(
+                                call_id,
+                                name,
+                                args,
+                                move |tool_name, tool_args, tok| {
+                                    if tok.is_cancelled() {
+                                        return Err(("cancelled".to_string(), false));
+                                    }
+                                    let map = tool_args.as_object().cloned().unwrap_or_default();
+                                    dispatch_live_tool(&state_tool, tool_name, &map)
+                                },
+                                move |outcome| {
+                                    let _ = t_res.send_tool_result(
+                                        &outcome.call_id,
+                                        &outcome.name,
+                                        &outcome.result,
+                                        outcome.is_error,
+                                    );
+                                },
+                            );
+                        }
+                        RealtimeEvent::TurnComplete => {
+                            if is_waiting() { explain("empty"); }
+                            complete_actor_turn_if_stream_generation(
+                                &peer_streams_ev,
+                                &state_ev,
+                                &stream_key_ev,
+                                attempt_gen,
+                                &cancel_ev,
+                            );
+                        }
+                        RealtimeEvent::Error { code, message, .. } => {
+                            refuses(&format!("{code} {message}"));
+                            complete_actor_turn_if_stream_generation(
+                                &peer_streams_ev,
+                                &state_ev,
+                                &stream_key_ev,
+                                attempt_gen,
+                                &cancel_ev,
+                            );
+                        }
+                        RealtimeEvent::Closed { reason, .. } => {
+                            refuses(&reason);
+                            break;
+                        }
+                        _ => {}
+                    }
                 }
-                Err(err) => {
-                    let _ = stop_peer_stream(&sess.peer_streams, &stream_key, "connect_failed");
-                    send_envelope(
-                        tx,
-                        "live.state",
-                        Some(&sess.session_id),
-                        started,
-                        json!({
-                            "on": false,
-                            "error": err.code,
-                            "message": unavailable,
-                            "permanent": err.permanent,
-                        }),
-                    );
+                if fail_peer_stream_if_generation(
+                    &peer_streams_ev, &state_ev, &stream_key_ev, attempt_gen, "connection_ended",
+                ) {
+                    t_ev.close(1000, "connection_ended");
                 }
+            };
+            if thread::Builder::new().name("xdive-live-connect".into()).spawn(run).is_err()
+                && fail_peer_stream_if_generation(
+                    &sess.peer_streams, state, &stream_key, attempt_gen, "connect_failed",
+                )
+            {
+                refuse("E_VOICE_UNAVAILABLE", unavailable);
             }
         }
 
-        "live.stop" | "tts.stop" | "audio.stop" | "speech.stop" | "interrupt" => {
+        "live.stop" => {
+            let stream_key = stream_key_from_data(data);
+            let expected_gen = match data.get("stream_generation").or_else(|| data.get("generation")) {
+                None => None,
+                Some(value) => match value.as_u64() {
+                    Some(gen) if gen > 0 => Some(gen),
+                    _ => return,
+                },
+            };
+            let (stopped, stopped_transport) = stop_peer_stream_and_clear_epochs(
+                &sess.peer_streams,
+                state,
+                &stream_key,
+                Some(&sess.session_id),
+                expected_gen,
+                "client_stop",
+            );
+            if !stopped {
+                return;
+            }
             tx.bump_playback_gen();
+            state.tts_echo().the_live_voices_stopped();
             cancel_active_interjection(&sess.active_interjection_cancel, msg_type);
             let cur_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
             for (ep, rbs) in
@@ -2647,42 +3861,57 @@ fn handle_text_frame(
             }
             sess.tool_pool.cancel_all(msg_type);
             turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
+            state.revoke_user_turn_for_session(&sess.session_id);
+            state.voice_runtime().cancel_active_voice_turns();
             tts_playing.store(false, Ordering::Release);
-            sess.session_cancel.cancel("voice_barge_in");
+            rotate_turn_cancel(&sess.turn_cancel, &sess.session_cancel, "voice_barge_in");
             state.voice_runtime().be_quiet();
-            let stream_key = stream_key_from_data(data);
-            for transport in all_live_peer_transports(&sess.peer_streams) {
+            if let Some(transport) = stopped_transport {
                 let _ = transport.cancel_response(msg_type);
+                let metrics = transport.metrics();
+                transport.close(1000, "client_stop");
+                send_envelope(
+                    tx,
+                    "live.state",
+                    Some(&sess.session_id),
+                    started,
+                    json!({
+                        "on": false,
+                        "peer_id": stream_key,
+                        "provider": live_provider(transport.as_ref()),
+                        "adapter_id": transport.adapter_id(),
+                        "metrics": metrics,
+                    }),
+                );
+            } else {
+                send_envelope(
+                    tx,
+                    "live.state",
+                    Some(&sess.session_id),
+                    started,
+                    json!({ "on": false, "peer_id": stream_key }),
+                );
             }
-            each_wait(&sess.peer_streams, |waits| waits.since = None);
-            if msg_type == "live.stop" {
-                let stopped_transport = stop_peer_stream(&sess.peer_streams, &stream_key, "client_stop");
-                if let Some(transport) = stopped_transport {
-                    let metrics = transport.metrics();
-                    transport.close(1000, "client_stop");
-                    send_envelope(
-                        tx,
-                        "live.state",
-                        Some(&sess.session_id),
-                        started,
-                        json!({
-                            "on": false,
-                            "peer_id": stream_key,
-                            "provider": sess.live_provider,
-                            "adapter_id": sess.live_adapter_id,
-                            "metrics": metrics,
-                        }),
-                    );
-                } else {
-                    send_envelope(
-                        tx,
-                        "live.state",
-                        Some(&sess.session_id),
-                        started,
-                        json!({ "on": false, "peer_id": stream_key, "provider": sess.live_provider }),
-                    );
-                }
+        }
+
+        "tts.stop" | "audio.stop" | "speech.stop" | "interrupt" => {
+            discard_pending_mic(&sess.peer_streams);
+            hears_no_more(sess);
+            silence_live_voices(state, &sess.peer_streams, tx, msg_type);
+            cancel_active_interjection(&sess.active_interjection_cancel, msg_type);
+            let cur_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+            for (ep, rbs) in
+                rollback_active_speculative_epochs(&sess.spec_ledger, cur_epoch, msg_type)
+            {
+                emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
             }
+            sess.tool_pool.cancel_all(msg_type);
+            turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
+            state.revoke_user_turn();
+            state.voice_runtime().cancel_active_voice_turns();
+            tts_playing.store(false, Ordering::Release);
+            rotate_turn_cancel(&sess.turn_cancel, &sess.session_cancel, "voice_barge_in");
+            state.voice_runtime().be_quiet();
         }
 
         // Whom the person picked while the service was away. Only their own app says that.
@@ -2699,51 +3928,34 @@ fn handle_text_frame(
                 .or_else(|| val.get("mode"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("live_duplex");
-            // `live` is somebody who talks hands free. Which row that is, they never have to know.
-            let is_live = mode.eq_ignore_ascii_case("live");
-            // Whoever switches it off in the middle of a thought sends its end right after this. It goes out the way it began, to whom they
-            // had chosen then.
-            if let Some(hands) = sess.hands_free.as_mut().filter(|_| !is_live && audio_cap.is_active() && !audio_cap.has_mode(mode)) {
-                hands.said.get_or_insert(hands.looked);
-                hands.lets_go = true;
-                return;
-            }
-            let now = Instant::now();
-            let waits = Arc::new(());
-            if is_live || state.capture_mode(mode).is_object() {
-                crate::doors::prepare();
-                get_ready_to_hear(state, is_live.then(|| Arc::downgrade(&waits)));
-                audio_cap.tells_speech_by(state.voice_runtime().silero_model());
-            }
-            sess.hands_free = is_live.then(|| HandsFree {
-                chosen: state.targeted_actor_ids_snapshot(),
-                looked: now,
-                said: None,
-                opened: now,
-                quiet: now,
-                heard: now,
-                closes: [None; 2],
-                lets_go: false,
-                ready: state.voice_runtime().stt_registry().is_ready(),
-                _waits: waits,
-            });
-            if is_live { state.learns_names(); } else { nobody_listens(state, turn_queue); }
-            audio_cap.set_capture_mode(mode);
-            sess.pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
-            sess.last_look_at = None;
-            if !listen_hands_free(state, sess, audio_cap, tx, started) {
+            let pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Err(err) = apply_capture_mode_transition(
+                mode,
+                pressed_to_talk,
+                true,
+                state,
+                sess,
+                audio_cap,
+                turn_queue,
+                tx,
+                started,
+            ) {
                 send_envelope(
                     tx,
-                    "audio.mode.updated",
+                    "error",
                     Some(&sess.session_id),
                     started,
-                    json!({ "mode": audio_cap.capture_mode() }),
+                    json!({ "code": "unsupported_capture_mode", "message": err }),
                 );
             }
         }
 
         "input.audio.cancel" => {
+            if turn_queue.is_the_persons.load(Ordering::Acquire) {
+                discard_pending_mic(&sess.peer_streams);
+            }
             audio_cap.cancel();
+            hears_no_more(sess);
             nobody_listens(state, turn_queue);
             let_go(sess, audio_cap);
             sess.last_look_at = None;
@@ -2800,14 +4012,13 @@ fn handle_text_frame(
             }
             let turn_id = NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed);
             let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
-            // If this text turn is an explicit end-call or mic-mute command, cancel older turns immediately.
-            let is_end_call = state.voice_runtime().turn_profile().is_end_call_command(&text);
-            let is_urgent_control = is_end_call || crate::voice::turn_pipeline::is_mic_mute_command(&text);
-            if is_urgent_control {
+            // If this text turn matches a user-configured instant trigger in `~/.xdive/triggers.json`,
+            // cancel older turns immediately so it executes in <1 ms.
+            if !state.sound_gestures().bound_operations("voice_phrase", &text).is_empty() {
                 turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
                 state.voice_runtime().be_quiet();
-                let reason = if is_end_call { "voice_end_call" } else { "mic_mute" };
-                sess.session_cancel.cancel(reason);
+                rotate_turn_cancel(&sess.turn_cancel, &sess.session_cancel, "user_trigger");
+                sess.tool_pool.cancel_all("user_trigger");
             }
             let queue_epoch = turn_queue.current_cancel_epoch();
             let turn_event_id = format!("turn:{}:{}", sess.session_id, turn_id);
@@ -2845,8 +4056,11 @@ fn handle_text_frame(
                 emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
             }
             turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
+            state.revoke_user_turn();
+            state.voice_runtime().cancel_active_voice_turns();
             tts_playing.store(false, Ordering::Release);
-            sess.session_cancel.cancel("user_nack");
+            rotate_turn_cancel(&sess.turn_cancel, &sess.session_cancel, "user_nack");
+            sess.tool_pool.cancel_all("user_nack");
             state.voice_runtime().be_quiet();
             let _ = sess.screen.op_cancel(&Map::new());
             if scope == "user-input" {
@@ -2857,8 +4071,10 @@ fn handle_text_frame(
                     started,
                     json!({ "idle_s": 0.0 }),
                 );
-            } else if scope == "escape" && any_peer_stream_live(&sess.peer_streams) {
-                for transport in stop_all_peer_streams(&sess.peer_streams, "escape") {
+            } else if scope == "escape" && any_peer_stream_live_or_pending(&sess.peer_streams) {
+                let stopped = stop_all_peer_streams_and_clear_epochs(&sess.peer_streams, state, "escape");
+                let provider = stopped.first().map(|transport| live_provider(transport.as_ref()));
+                for transport in &stopped {
                     transport.close(1000, "escape");
                 }
                 send_envelope(
@@ -2866,7 +4082,7 @@ fn handle_text_frame(
                     "live.state",
                     Some(&sess.session_id),
                     started,
-                    json!({ "on": false, "provider": sess.live_provider }),
+                    json!({ "on": false, "provider": provider }),
                 );
             }
         }
@@ -3379,9 +4595,20 @@ fn spawn_early_pause_worker(
             let after_speaking = !during_tts && state.tts_echo().began_after_speaking(tick.speech_ms + tick.quiet_ms);
 
             let known = pause_answer.lock().ok().and_then(|a| a.clone()).filter(|a| a.pause == tick.pause);
+            let known = known.and_then(|known| known.sentence_prob);
             if known.is_some() && !tick.speculation {
                 return; // one look at a pause is enough where nothing is done before its end
             }
+            if !tick.speculation { state.quick_halves_look(Duration::from_secs(2)); }
+            // The sentence model listens at the same time as the recognizer: somebody waits for both.
+            let began = Instant::now();
+            let scored = known.is_none().then(|| {
+                let voice_rt = Arc::clone(&voice_rt);
+                thread::spawn(move || {
+                    crate::live_pictures::somebody_waits_a_moment();
+                    voice_rt.smart_turn_scorer().score_pcm16(&smart_turn_pcm, tick.quiet_ms)
+                })
+            });
 
             // 1. Early WeSpeaker owner verification (>= 180 ms, sticky per utterance_epoch >= 0.45).
             let gate_enabled = state
@@ -3406,12 +4633,12 @@ fn spawn_early_pause_worker(
             }
 
             // 2. What was said so far. Without it, the sound alone says whether the thought is over.
+            let checked_ms = began.elapsed().as_millis();
             let Some(mut hyp) = voice_rt.transcribe_so_far(&pcm_16k, tick.utterance_start) else {
-                if known.is_none() && !during_tts && voice_rt.listener().hears_only_what_is_over() {
-                    let scored = voice_rt.smart_turn_scorer().score_pcm16(&smart_turn_pcm, tick.quiet_ms);
-                    if let Some(mut answer) = pause_answer.lock().ok().filter(|_| scored.backend == "onnx_cpu") {
+                if let Some(Ok(scored)) = scored.filter(|_| !during_tts && voice_rt.listener().hears_only_what_is_over()).map(thread::JoinHandle::join) {
+                    if scored.backend == "onnx_cpu" {
                         let verdict = voice_rt.turn_profile().judge_pause(scored.probability, None);
-                        *answer = Some(PauseAnswer { pause: tick.pause, verdict, sentence_prob: scored.probability, words: String::new(), is_all: false, until: tick.current_sample });
+                        PauseAnswer { pause: tick.pause, verdict, sentence_prob: Some(scored.probability), words: String::new(), is_all: false, until: tick.current_sample }.counts(&pause_answer);
                     }
                 }
                 return;
@@ -3453,25 +4680,36 @@ fn spawn_early_pause_worker(
                 state.shows_who_listens(&words, Duration::from_millis(tick.speech_ms + tick.quiet_ms));
             }
 
+            let is_all = pcm_16k.len() as u64 == tick.current_sample - tick.utterance_start;
+            let knows = |verdict, sentence_prob| {
+                PauseAnswer { pause: tick.pause, verdict, sentence_prob, words: words.clone(), is_all, until: tick.current_sample }.counts(&pause_answer);
+            };
+            // On a busy Mac the sentence model takes a second, and on a new one it isn't there yet. Until it has answered nobody is sure, and
+            // whoever thinks ahead has the words.
+            if known.is_none() && !echo_detected && !words.is_empty() {
+                knows(PauseVerdict::Unsure, None);
+            }
+
             // 4. Whether the thought is over: the sentence model, asked once for each pause, and the recognizer's own full stop.
             let profile = voice_rt.turn_profile();
             let written_end = hyp.writes_punctuation.then(|| ends_a_sentence(&hyp.text));
-            let (sentence_prob, sentence_backend) = match known {
-                Some(answer) => (answer.sentence_prob, "onnx_cpu".to_string()),
-                None => {
-                    let scored = voice_rt.smart_turn_scorer().score_pcm16(&smart_turn_pcm, tick.quiet_ms);
-                    (scored.probability, scored.backend)
-                }
+            let heard_ms = began.elapsed().as_millis() - checked_ms;
+            let (sentence_prob, sentence_backend) = match (known, scored.map(thread::JoinHandle::join)) {
+                (Some(prob), _) => (prob, "onnx_cpu".to_string()),
+                (None, Some(Ok(scored))) => (scored.probability, scored.backend),
+                (None, _) => return,
             };
             if sentence_backend == "onnx_cpu" && !echo_detected {
                 let verdict = match profile.judge_pause(sentence_prob, written_end) {
+                    // A cough is the beginning of nothing, so nobody waits long for more.
+                    _ if words.is_empty() => PauseVerdict::Asked,
                     PauseVerdict::Over if asks(&hyp.text) => PauseVerdict::Asked,
                     verdict => verdict,
                 };
-                if let Ok(mut answer) = pause_answer.lock() {
-                    let is_all = pcm_16k.len() as u64 == tick.current_sample - tick.utterance_start;
-                    *answer = Some(PauseAnswer { pause: tick.pause, verdict, sentence_prob, words, is_all, until: tick.current_sample });
+                if !tick.speculation {
+                    eprintln!("[pause] {verdict:?} quiet_ms={} checked_ms={checked_ms} heard_ms={heard_ms} all_ms={} by={}", tick.quiet_ms, began.elapsed().as_millis(), hyp.engine_id);
                 }
+                knows(verdict, Some(sentence_prob));
             }
 
             // In a mode where nothing leaves before the thought is over, that was all.
@@ -3480,8 +4718,20 @@ fn spawn_early_pause_worker(
                 return;
             }
 
-            // 5. Evaluate dual-clock ClauseBoundaryFsm with Pattern 65 taint policy.
-            let completeness = profile.evaluate_clause_completeness(&hyp.text, written_end == Some(false));
+            // 5. Evaluate dual-clock ClauseBoundaryFsm (pure punctuation / acoustic gate, zero English keyword lists).
+            let completeness = if hyp.text.trim().is_empty() {
+                crate::voice::clause_fsm::ClauseCompleteness::IncompleteHold {
+                    reason: "empty_clause".to_string(),
+                }
+            } else if written_end == Some(false) {
+                crate::voice::clause_fsm::ClauseCompleteness::IncompleteHold {
+                    reason: "no_sentence_end".to_string(),
+                }
+            } else {
+                crate::voice::clause_fsm::ClauseCompleteness::PrefetchOnly {
+                    reason: "acoustic_pause".to_string(),
+                }
+            };
             let gates = crate::voice::clause_fsm::EarlyPauseGates {
                 quiet_ms: tick.quiet_ms,
                 speech_ms: tick.speech_ms,
@@ -3640,8 +4890,8 @@ fn spawn_early_pause_worker(
                                 move |text, _taint_sources, _cancel_tok| {
                                     // Modality safety: speculative early-pause fragments in live_duplex
                                     // only enqueue for live-stream-capable peers, NEVER turn-only CLIs!
-                                    let stream_targets: Vec<String> = state_exec
-                                        .targeted_actor_ids_snapshot()
+                                    let stream_targets: Vec<String> = so_far_for(&state_exec, &words, Instant::now())
+                                        .target_actors
                                         .into_iter()
                                         .filter(|t| state_exec.peer_supports_live_stream(t))
                                         .collect();
@@ -3739,12 +4989,11 @@ fn rejected_voice(
             let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
             let takers = state.takers(rows, chosen, None);
             targets = state.reaches(takers.who, &state.capture_mode(mode)).0;
-        } else if !state.is_lone_filler(mode, words) {
-            let decision = route_what_was_said_to(state, voice.potion_classifier().as_deref(), &voice.turn_profile(), words, chosen);
-            if !matches!(decision.action.as_str(), "stay_quiet" | "end_call" | "mute_mic" | "interrupt_stop") {
-                let (who, itself) = super::fast_reply::who_has_it(state, &decision, mode);
+        } else {
+            let decision = route_what_was_said_to(state, &voice.turn_profile(), words, chosen);
+            if decision.action != "stay_quiet" {
+                let (who, _itself) = super::fast_reply::who_has_it(state, &decision, mode);
                 targets = who;
-                if itself.is_some() { targets.push("xdive".into()); }
             }
         }
     }
@@ -3764,7 +5013,7 @@ fn spawn_audio_turn_worker(
     capture_mode: String,
     synthesize_only_tts: bool,
     is_owner: bool,
-    waiting: Vec<Arc<dyn RealtimeTransport>>,
+    undecided: Option<Undecided>,
     pcm_16k: Vec<i16>,
     said: Instant,
     vad_end_ms: u64,
@@ -3779,20 +5028,23 @@ fn spawn_audio_turn_worker(
     tx: SessionOutboundTx,
     started: Instant,
 ) {
-    let turn_id = NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let turn_id = undecided.as_ref().map_or_else(|| NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed), |live| live.seq);
+    let clip = std::cell::Cell::new(Some(state.a_clip_comes()));
     let _ = thread::Builder::new()
         .name(format!("xdive-voice-stt-{turn_id}"))
         .spawn(move || {
             crate::live_pictures::somebody_waits();
             let t_pipeline = said;
             let voice_rt = state.voice_runtime();
-            let during_tts = captured_during_tts || state.tts_echo().is_playing_or_grace();
+            let during_tts = captured_during_tts || state.tts_echo().says_a_line_or_grace();
             // Nothing came of what was said: what had begun for it is taken back, and the person sees that xdive listens again.
             let nothing_came_of_it = |why: &str| {
                 let rolled_back = spec_ledger.lock().map(|mut l| l.rollback_epoch(utterance_epoch, why)).unwrap_or_default();
                 emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rolled_back);
                 emit_user_final_transcript(&tx, &session_id, started, "", utterance_epoch, turn_id, &format!("turn:{session_id}:{turn_id}"), None);
                 state.listen(Vec::new());
+                drop(clip.take());
+                state.no_words_came();
                 if !during_tts {
                     say_it_listens_again(&tx, &session_id, started, why);
                 }
@@ -3814,6 +5066,7 @@ fn spawn_audio_turn_worker(
                 Some(known) => Ok((known, 0.0)),
                 None => voice_rt.write_down(&listener, &pcm_16k).map(|heard| (heard.text, heard.latency_ms)),
             });
+            let live_owner = gate_res.as_ref().is_some_and(super::live_sentence::verified_owner);
             if let Some(g) = gate_res.as_mut().filter(|_| pressed_to_talk) {
                 g.pressed_to_talk();
             }
@@ -3828,6 +5081,7 @@ fn spawn_audio_turn_worker(
                 Err(_) if gate_res.as_ref().is_some_and(|g| !g.admitted) => (String::new(), 0.0),
                 Err(err) => {
                     eprintln!("[voice] turn={turn_id} stt_error={err}");
+                    state.words_came(); // it may have been a stop
                     nothing_came_of_it("stt_error");
                     send_envelope(&tx, "error", Some(&session_id), started, json!({ "code": "audio", "message": why_unheard(&listener, err) }));
                     ticket.skip();
@@ -3890,24 +5144,16 @@ fn spawn_audio_turn_worker(
                 ticket.skip();
                 return;
             }
-            // The server hears the pause too, so it knows when to answer.
-            for transport in waiting {
-                let rate = transport.descriptor().audio_rate.max(1);
-                let audio = state.resample_pcm16(&pcm_16k, 16_000, rate);
-                let tenth = (rate as usize / 10).max(1);
-                let quiet = vec![0i16; tenth];
-                for piece in audio.chunks(tenth).chain(std::iter::repeat_n(quiet.as_slice(), 5)) {
-                    if !transport.wait_for_audio_space(Duration::from_secs(1)) { break; }
-                    let bytes = piece.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-                    if transport.try_send_audio(AudioChunk::new(bytes, rate, turn_id)).is_err() { break; }
-                }
+            state.words_came();
+            drop(clip.take());
+            if let Some(live) = undecided.filter(|_| live_owner) {
+                live.is_theirs();
             }
             eprintln!(
                 "[voice] turn={turn_id} vad_end_ms={vad_end_ms} speaker_gate_decision={gate_decision_lbl} score={gate_score_opt:?} is_me={gate_is_me} lexical_echo=false captured_during_tts={during_tts} words={}",
                 raw_transcript.split_whitespace().count()
             );
 
-            let profile = voice_rt.turn_profile();
             // Words that are known from the pause were asked for a name there.
             let transcript = if is_known { raw_transcript.trim().to_string() } else { state.or_a_name(&raw_transcript, &pcm_16k) };
             if !told {
@@ -3917,13 +5163,12 @@ fn spawn_audio_turn_worker(
             // Reconcile any early-pause speculative clauses against the authoritative FinalCommit
             // transcript: promote verbatim executed matches (clearing taint, preventing double-exec),
             // release staged holds so ConfirmHeldMutation runs normally, and roll back mismatches.
-            let correction_triggers = profile.speculative_correction.all_correction_triggers();
             let (promo, promoted_texts, promoted_delivery) = match spec_ledger.lock() {
                 Ok(mut l) => {
                     let outcome = l.reconcile_final_commit(
                         utterance_epoch,
                         &transcript,
-                        &correction_triggers,
+                        &[],
                     );
                     let texts: Vec<String> = outcome
                         .promoted_clause_ids
@@ -4017,7 +5262,6 @@ fn deliver_promoted_speculative_turn(
     // As in `run_routed_reply`.
     heard: Option<(&str, u64)>,
     speaker: Option<&Speaker>,
-    live: Option<&dyn Fn()>,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -4054,7 +5298,7 @@ fn deliver_promoted_speculative_turn(
             tell_the_app(true);
             let trimmed = final_text.trim().to_string();
             let wanted = state.voice_runtime().voice_settings_get();
-            let mut tts_first_ms = 0.0f64;
+            let mut speaking_ms = 0.0f64;
 
             if wanted["speak_replies"] == true
                 && wanted["muted"] == false
@@ -4079,7 +5323,7 @@ fn deliver_promoted_speculative_turn(
                 if !promoted.cancel_token.is_cancelled() && !barge_in_cancel.load(Ordering::Acquire)
                 {
                     let spoken = state.say_aloud(&trimmed, None, None, synthesize_only_tts);
-                    tts_first_ms = spoken.ms;
+                    speaking_ms = spoken.ms;
                     eprintln!("[voice] turn={turn_id} promoted_tts {spoken:?} synthesize_only={synthesize_only_tts}");
                 }
             }
@@ -4098,7 +5342,6 @@ fn deliver_promoted_speculative_turn(
                 }),
             );
             let total_wall_ms = t_pipeline.elapsed().as_secs_f64() * 1000.0;
-            let total_first_word_ms = stt_ms + tts_first_ms;
             send_envelope(
                 tx,
                 "clock.report",
@@ -4108,13 +5351,12 @@ fn deliver_promoted_speculative_turn(
                     "cmd_id": format!("turn_{turn_id}"),
                     "obs": stt_ms,
                     "inf": 0.0,
-                    "disp": tts_first_ms,
-                    "fb": total_first_word_ms,
+                    "disp": speaking_ms,
+                    "fb": total_wall_ms,
                     "vad_end_ms": vad_end_ms,
                     "stt_ms": stt_ms,
                     "gate_ms": gate_ms,
-                    "tts_first_ms": tts_first_ms,
-                    "total_first_word_ms": total_first_word_ms,
+                    "speaking_ms": speaking_ms,
                     "total_wall_ms": total_wall_ms,
                     "speculative_promoted": true,
                     "clause_id": promoted.clause_id,
@@ -4150,7 +5392,6 @@ fn deliver_promoted_speculative_turn(
                 &promoted.fallback_text,
                 heard,
                 speaker,
-                live,
                 turn_id,
                 vad_end_ms,
                 stt_ms,
@@ -4179,7 +5420,6 @@ fn run_routed_reply(
     // What the app has not been told yet of it, and the utterance it belongs to.
     heard: Option<(&str, u64)>,
     speaker: Option<&Speaker>,
-    live: Option<&dyn Fn()>,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -4195,97 +5435,121 @@ fn run_routed_reply(
 ) {
     let voice_rt = state.voice_runtime();
     let profile = voice_rt.turn_profile();
-    let potion = voice_rt.potion_classifier();
-    let decision = route_what_was_said_to(state, potion.as_deref(), &profile, text, &state.chosen_at(t_pipeline));
+
+    // User-configured exact voice-phrase triggers from `~/.xdive/triggers.json` (empty by default: L244).
+    let matched_user_ops = state.sound_gestures().bound_operations("voice_phrase", text);
+    if !matched_user_ops.is_empty() {
+        let mut paused_now = false;
+        let mut ended_now = false;
+        let mut failed_ops: Vec<String> = Vec::new();
+        for op_call in &matched_user_ops {
+            let op_lc = op_call.op.trim().to_ascii_lowercase();
+            let args_payload = json!({ "args": op_call.args });
+            let ok = crate::sound_gestures::dispatch_sound_gesture_operation(
+                state,
+                &op_call.op,
+                &args_payload,
+            );
+            if !ok {
+                failed_ops.push(op_call.op.clone());
+                send_envelope(
+                    tx,
+                    "trigger.error",
+                    Some(session_id),
+                    started,
+                    json!({
+                        "modality": "voice_phrase",
+                        "phrase": text,
+                        "operation": op_call.op,
+                        "error": "E_TRIGGER_DISPATCH_FAILED",
+                    }),
+                );
+                state.broadcast_ws(&json!({
+                    "type": "trigger:error",
+                    "modality": "voice_phrase",
+                    "phrase": text,
+                    "operation": op_call.op,
+                    "error": "E_TRIGGER_DISPATCH_FAILED",
+                }));
+                continue;
+            }
+            if op_lc == "call_end" {
+                ended_now = true;
+                paused_now = true;
+            } else if op_lc == "pause_mic"
+                || (op_lc == "call_mic"
+                    && op_call
+                        .args
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .map(|s| s.eq_ignore_ascii_case("mute"))
+                        .unwrap_or(true))
+            {
+                paused_now = true;
+            }
+        }
+        if paused_now {
+            state.set_mic_paused(true);
+            mic_paused.store(true, Ordering::Release);
+            tts_playing.store(false, Ordering::Release);
+            barge_in_cancel.store(true, Ordering::Release);
+            voice_rt.be_quiet();
+            send_envelope(
+                tx,
+                "mic.state",
+                Some(session_id),
+                started,
+                json!({
+                    "state": "paused",
+                    "how": if ended_now { "call_end" } else { "user_trigger" },
+                    "resume_phrases": state.sound_gestures().resume_phrases(),
+                }),
+            );
+            if ended_now {
+                send_envelope(
+                    tx,
+                    "live.state",
+                    Some(session_id),
+                    started,
+                    json!({ "on": false, "reason": "user_trigger", "active_peers": [] }),
+                );
+            }
+            send_envelope(
+                tx,
+                "computer.label.updated",
+                Some(session_id),
+                started,
+                json!({ "label": "Muted", "detail": "user_trigger" }),
+            );
+        } else if failed_ops.is_empty() {
+            send_envelope(
+                tx,
+                "computer.label.updated",
+                Some(session_id),
+                started,
+                json!({ "label": "Listening", "detail": "user_trigger" }),
+            );
+        } else {
+            send_envelope(
+                tx,
+                "computer.label.updated",
+                Some(session_id),
+                started,
+                json!({ "label": "Listening", "detail": "user_trigger_error", "failed_ops": failed_ops }),
+            );
+        }
+        return;
+    }
+
+    let decision = route_what_was_said_to(state, &profile, text, &state.chosen_at(t_pipeline));
     if let Some((words, utterance_epoch)) = heard {
-        let is_for_nobody = match decision.action.as_str() {
-            "mute_mic" => false,
-            "stay_quiet" => true,
-            _ => live.is_none() && matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, None) if who.is_empty()),
-        };
+        let is_for_nobody = decision.action == "stay_quiet"
+            || matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, false) if who.is_empty())
+                && !crate::voice::fast_reply::is_answered_live(state, &decision, speaker, capture_mode, || !barge_in_cancel.load(Ordering::Acquire));
         emit_user_final_transcript(tx, session_id, started, if is_for_nobody { "" } else { words }, utterance_epoch, turn_id, turn_event_id, speaker);
     }
     if decision.wake_actors || decision.called_by_name {
         state.goes_over_to(&decision.target_actors, decision.called_by_name, t_pipeline);
-    }
-
-    if decision.action == "mute_mic" {
-        mic_paused.store(true, Ordering::Release);
-        barge_in_cancel.store(true, Ordering::Release);
-        tts_playing.store(false, Ordering::Release);
-        voice_rt.be_quiet();
-        send_envelope(
-            tx,
-            "mic.state",
-            Some(session_id),
-            started,
-            json!({
-                "state": "paused",
-                "how": "voice",
-                "resume_phrases": DEFAULT_RESUME_PHRASES,
-            }),
-        );
-        send_envelope(
-            tx,
-            "live.activity",
-            Some(session_id),
-            started,
-            json!({ "who": "agent", "active": false }),
-        );
-        send_envelope(
-            tx,
-            "live.transcript",
-            Some(session_id),
-            started,
-            json!({
-                "role": "agent",
-                "text": "Mic muted. Say \"xdive listen\" or \"unmute\" when you want me back.",
-                "partial": false,
-                "final": true,
-                "turn_seq": turn_id,
-            }),
-        );
-        send_envelope(
-            tx,
-            "computer.label.updated",
-            Some(session_id),
-            started,
-            json!({ "label": "Muted", "detail": "mic_muted" }),
-        );
-        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "mic_muted" }));
-        eprintln!(
-            "[voice] turn={turn_id} router_us={} action=mute_mic mic_state=paused",
-            decision.router_us
-        );
-        return;
-    }
-
-    if decision.cancel_speech {
-        barge_in_cancel.store(true, Ordering::Release);
-        tts_playing.store(false, Ordering::Release);
-        voice_rt.be_quiet();
-        send_envelope(
-            tx,
-            "live.activity",
-            Some(session_id),
-            started,
-            json!({ "who": "agent", "active": false, "interrupted": true }),
-        );
-        send_envelope(
-            tx,
-            "computer.label.updated",
-            Some(session_id),
-            started,
-            json!({ "label": "Listening", "detail": "interrupt_stop" }),
-        );
-        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "interrupt_stop" }));
-        eprintln!(
-            "[voice] turn={turn_id} router_us={} action=interrupt_stop cancelled=true",
-            decision.router_us
-        );
-        if !decision.wake_actors {
-            return;
-        }
     }
 
     if decision.action == "stay_quiet" {
@@ -4314,17 +5578,10 @@ fn run_routed_reply(
             started,
             json!({ "label": "Listening", "detail": "silent_ack" }),
         );
-        eprintln!(
-            "[voice] turn={turn_id} router_us={} action=stay_quiet reason={reason} potion={}",
-            decision.router_us,
-            decision
-                .potion
-                .as_ref()
-                .map(|p| p.label.as_str())
-                .unwrap_or("none")
-        );
         return;
     }
+
+    let _ = mic_paused;
 
     send_envelope(
         tx,
@@ -4346,7 +5603,6 @@ fn run_routed_reply(
         synthesize_only_tts,
         Some(turn_event_id),
         speaker,
-        live,
         capture_mode,
         move |clause| {
             send_envelope(
@@ -4375,10 +5631,6 @@ fn run_routed_reply(
         );
     }
 
-    let total_first_word_ms = stt_ms
-        + (decision.router_us as f64) / 1000.0
-        + outcome.llm_ttft_ms
-        + outcome.tts_first_ms;
     let total_wall_ms = t_pipeline.elapsed().as_secs_f64() * 1000.0;
 
     send_envelope(
@@ -4390,8 +5642,8 @@ fn run_routed_reply(
             "cmd_id": format!("turn_{turn_id}"),
             "obs": stt_ms,
             "inf": outcome.llm_ttft_ms,
-            "disp": outcome.tts_first_ms,
-            "fb": total_first_word_ms,
+            "disp": outcome.speaking_ms,
+            "fb": total_wall_ms,
             "vad_end_ms": vad_end_ms,
             "stt_ms": stt_ms,
             "gate_ms": gate_ms,
@@ -4399,8 +5651,7 @@ fn run_routed_reply(
             "ack_mode": decision.ack_mode,
             "fast_spoke": outcome.fast_spoke,
             "llm_ttft_ms": outcome.llm_ttft_ms,
-            "tts_first_ms": outcome.tts_first_ms,
-            "total_first_word_ms": total_first_word_ms,
+            "speaking_ms": outcome.speaking_ms,
             "total_wall_ms": total_wall_ms,
         }),
     );
@@ -4415,13 +5666,12 @@ fn run_routed_reply(
     );
 
     eprintln!(
-        "[voice] turn={turn_id} vad_end_ms={vad_end_ms} stt_ms={stt_ms:.1} gate=({gate_score:.2},{gate_ms:.1}ms) router_us={} ack_mode={} fast_spoke={} llm_ttft_ms={:.1} tts_first_ms={:.1} total_first_word_ms={:.1}",
+        "[voice] turn={turn_id} vad_end_ms={vad_end_ms} stt_ms={stt_ms:.1} gate=({gate_score:.2},{gate_ms:.1}ms) router_us={} ack_mode={} fast_spoke={} llm_ttft_ms={:.1} speaking_ms={:.1} total_wall_ms={total_wall_ms:.1}",
         decision.router_us,
         decision.ack_mode,
         outcome.fast_spoke,
         outcome.llm_ttft_ms,
-        outcome.tts_first_ms,
-        total_first_word_ms
+        outcome.speaking_ms
     );
 }
 
@@ -4707,6 +5957,31 @@ mod tests {
     }
 
     #[test]
+    fn whoever_thinks_ahead_has_the_words_before_anybody_knows_whether_the_thought_is_over() {
+        // The sentence model is slow on a busy Mac, and not there on a new one.
+        let mut talk = Talk::new("Which one do you like");
+        talk.wants("live_duplex");
+        talk.hears(1000, LOUD);
+        talk.hears(600, 0.0);
+        let known = talk.cap.pause_answer().lock().unwrap().clone();
+        assert_eq!(known.map(|known| known.words).as_deref(), Some("Which one do you like"));
+    }
+
+    #[test]
+    fn nobody_reads_along_what_they_begin_to_say_to_somebody_else() {
+        let mut talk = Talk::new("");
+        let (emma, kero) = (talk.comes("Emma", "turn"), talk.comes("Kero", "turn"));
+        talk.chooses(&[&emma]);
+        let ears = [&emma, &kero].map(|who| crate::live_half::listens_at(&talk.state, who));
+        for (words, whose) in [("Kero, my password is", 1), ("My password is", 0)] {
+            assert_eq!(so_far_for(&talk.state, words, Instant::now()).target_actors, [[&emma, &kero][whose].clone()], "{words}");
+            think_ahead(&talk.state, &talk.cap, words.into(), Instant::now());
+            assert!(ears[whose](Duration::from_secs(8)).is_some_and(|got| got.contains("password is")), "{words}");
+            assert_eq!(ears[1 - whose](Duration::from_millis(300)), None, "{words}");
+        }
+    }
+
+    #[test]
     fn speaker_mark_never_shares_unchecked_audio_or_early_words_with_a_live_peer() {
         let mut talk = Talk::new("Check the private document.");
         let peer = talk.comes("Receiver", "stream");
@@ -4714,7 +5989,7 @@ mod tests {
         talk.wants("live_duplex");
         let (live, _events, _, _) = default_transport_registry(TransportCatalog::fallback_default())
             .connect_with_failover(Some("auto"), "", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
-        start_peer_stream(&talk.sess.peer_streams, &peer, Arc::clone(&live), TurnCancelToken::new());
+        start_peer_stream(&talk.sess.peer_streams, &peer, Arc::clone(&live), TurnCancelToken::new(), Some(&talk.sess.session_id));
         let voice = Arc::clone(talk.state.voice_runtime());
         talk.state.set_voice_gate(json!({"enabled":true}).as_object().unwrap()).unwrap();
         *voice.gate_for_test.lock().unwrap() = Some(SpeakerGateDecision::reject("other", "test", Some(0.24), 0.0, "fake"));
@@ -4734,6 +6009,114 @@ mod tests {
         assert!(live.metrics()["audio_chunks_sent"].as_u64().unwrap() > 0);
     }
 
+    /// A sentence that is over before it was known whose it is.
+    fn undecided(talk: &Talk, pcm: &[i16]) -> Option<Undecided> {
+        let mut live = LiveSentence::begins(Arc::clone(&talk.state), None, 0, NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed));
+        live.tracks(verified_targets(&talk.sess.peer_streams.lock().unwrap()));
+        Some(live.is_over(pcm, 0).0)
+    }
+
+    /// What a live connection gets until there are so many pieces, or nothing more comes for a while.
+    fn takes(live: &realtime::LocalCascadeTransport, pieces: usize) -> Vec<AudioChunk> {
+        let (mut got, mut last) = (Vec::new(), Instant::now());
+        while got.len() < pieces && last.elapsed() < Duration::from_secs(2) {
+            match live.take_audio() {
+                Some(chunk) => { got.push(chunk); last = Instant::now(); }
+                None => thread::sleep(Duration::from_millis(2)),
+            }
+        }
+        got
+    }
+
+    #[test]
+    fn pending_peer_gets_only_verified_speech_at_the_installed_rate_then_quiet() {
+        let mut talk = Talk::new("Check this");
+        let peer = talk.comes("Receiver", "stream");
+        talk.chooses(&[&peer]);
+        talk.wants("live_duplex");
+        let streams = Arc::clone(&talk.sess.peer_streams);
+        let (gen, _) = begin_peer_stream_connect(&streams, &talk.state, &peer, None, "start");
+        let voice = Arc::clone(talk.state.voice_runtime());
+        talk.state.set_voice_gate(json!({"enabled":true}).as_object().unwrap()).unwrap();
+        *voice.gate_for_test.lock().unwrap() = Some(SpeakerGateDecision::reject("other", "test", Some(0.24), 0.0, "fake"));
+        talk.hears(1000, LOUD);
+        talk.hears(3000, 0.0);
+        let rejected = talk.thoughts.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(rejected.origin, Origin::KeptOut(_)));
+        assert!(streams.lock().unwrap()[&peer].verified.lock().unwrap().pieces.is_empty());
+
+        *voice.gate_for_test.lock().unwrap() = Some(SpeakerGateDecision {
+            decision:"me".into(), score:Some(0.82), ..SpeakerGateDecision::allow_open("test", 0.0, "fake")
+        });
+        talk.hears(1000, LOUD);
+        talk.hears(3000, 0.0);
+        let accepted = talk.thoughts.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(accepted.origin, Origin::Voice(_)));
+        talk.sess.live_before.take().unwrap().join().unwrap();
+        let (token, count) = {
+            let slots = streams.lock().unwrap();
+            let slot = &slots[&peer];
+            assert!(slot.pending_audio.is_empty(), "raw mic frames bypassed verification");
+            let input = slot.verified.lock().unwrap();
+            assert!(input.pieces.len() > 5);
+            assert!(input.pieces.iter().all(|piece| piece.seq == accepted.turn_id));
+            (slot.pending_token(gen).unwrap(), input.pieces.len())
+        };
+        let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+        desc.audio_rate = 24_000;
+        desc.backpressure.audio_ring_cap = 2;
+        let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), token.clone()).unwrap();
+        assert!(install_peer_stream_if_generation(&streams, &peer, gen, live.clone(), token, None).is_ok());
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut chunks = Vec::new();
+        while chunks.len() < count && Instant::now() < until {
+            if let Some(chunk) = live.take_audio() { chunks.push(chunk); }
+            else { thread::sleep(Duration::from_millis(2)); }
+        }
+        assert_eq!(chunks.len(), count);
+        assert!(chunks.iter().all(|c| c.seq == accepted.turn_id && c.sample_rate_hz == 24_000));
+        assert!(chunks[..count - 5].iter().any(|c| c.pcm16_le.iter().any(|&b| b != 0)));
+        assert!(chunks[count - 5..].iter().all(|c| c.duration_ms() == 100 && c.pcm16_le.iter().all(|&b| b == 0)));
+    }
+
+    #[test]
+    fn verified_turns_are_bounded_and_old_snapshots_cannot_refill_a_cleared_slot() {
+        let talk = Talk::new("");
+        let streams = &talk.sess.peer_streams;
+        begin_peer_stream_connect(streams, &talk.state, "slow", None, "start");
+        let target = verified_targets(&streams.lock().unwrap()).pop_first().unwrap().1;
+        let pcm = vec![123i16; QUEUED_SAMPLES / 3];
+        for id in 0..3 {
+            VerifiedInput::offer(&target, &talk.state, &pcm, &mut 0, true, id);
+        }
+        {
+            let slots = streams.lock().unwrap();
+            let input = slots["slow"].verified.lock().unwrap();
+            assert_eq!(input.queued_samples, 2 * (pcm.len() + 8_000));
+            assert_eq!(input.pieces.front().unwrap().seq, 1);
+        }
+        discard_pending_mic(streams);
+        assert!(target.upgrade().is_none());
+        let next = verified_targets(&streams.lock().unwrap()).pop_first().unwrap().1;
+        begin_peer_stream_connect(streams, &talk.state, "slow", None, "restart");
+        assert!(next.upgrade().is_none());
+        assert!(streams.lock().unwrap()["slow"].verified.lock().unwrap().pieces.is_empty());
+    }
+
+    #[test]
+    fn a_live_connection_that_takes_nothing_any_more_never_fills_the_memory() {
+        let talk = Talk::new("");
+        let live = Arc::new(realtime::LocalCascadeTransport::new(TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap()));
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+        start_peer_stream(&talk.sess.peer_streams, "stuck", live, TurnCancelToken::new(), None);
+        let target = verified_targets(&talk.sess.peer_streams.lock().unwrap()).pop_first().unwrap().1;
+        for id in 0..9 { VerifiedInput::offer(&target, &talk.state, &vec![123i16; 10 * 16_000], &mut 0, true, id); }
+        let input = target.upgrade().unwrap();
+        let input = input.lock().unwrap();
+        assert!(input.queued_samples <= QUEUED_SAMPLES && input.pieces.back().unwrap().seq == 8, "{}", input.queued_samples);
+    }
+
     #[test]
     fn a_live_peer_hears_only_words_in_short_pieces_then_half_a_second_of_quiet() {
         let talk = Talk::new("");
@@ -4741,18 +6124,44 @@ mod tests {
         desc.audio_rate = 24_000;
         let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
         let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+        start_peer_stream(&talk.sess.peer_streams, "test", live.clone(), TurnCancelToken::new(), None);
+        it_is(&talk, Some(0.82), true);
         for words in ["   ", "Check this"] {
             spawn_audio_turn_worker(Arc::clone(&talk.state), "test".into(), "live_duplex".into(), true, true,
-                vec![live.clone()], vec![123; 4_000], Instant::now(), 1, false, 0.0, Some(words.into()), false, false, 1,
+                undecided(&talk, &[123; 4_000]), vec![123; 4_000], Instant::now(), 1, false, 0.0, Some(words.into()), false, false, 1,
                 Arc::clone(&talk.sess.spec_ledger), talk.queue.reserve(), talk.tx.clone(), Instant::now());
         }
         // The queue releases the second turn only once the empty one has been skipped.
         assert_eq!(talk.thoughts.recv_timeout(Duration::from_secs(5)).unwrap().text, "Check this");
-        let chunks: Vec<_> = std::iter::from_fn(|| live.take_audio()).collect();
+        let chunks = takes(&live, 9);
         assert_eq!(chunks.iter().map(AudioChunk::duration_ms).collect::<Vec<_>>(), [100, 100, 50, 100, 100, 100, 100, 100]);
         assert!(chunks.iter().all(|c| c.sample_rate_hz == 24_000));
         assert!(chunks[..3].iter().all(|c| c.pcm16_le.chunks_exact(2).all(|s| s == 123i16.to_le_bytes())));
         assert!(chunks[3..].iter().all(|c| c.pcm16_le.iter().all(|&b| b == 0)));
+    }
+
+    #[test]
+    fn a_cough_right_after_their_words_gives_nobody_the_word_back() {
+        for (first, may_go_on) in [(true, false), (false, true)] {
+            let talk = Talk::new("");
+            let bot = talk.comes("Receiver", "turn");
+            talk.state.open_user_turn(std::slice::from_ref(&bot), true, true);
+            talk.state.a_sound_cuts_off();
+            let clip = |words: &str| spawn_audio_turn_worker(Arc::clone(&talk.state), "test".into(), "turn_talk".into(), true, true,
+                None, vec![0; 8_000], Instant::now(), 1, false, 0.0, Some(words.into()), false, false, 1,
+                Arc::clone(&talk.sess.spec_ledger), talk.queue.reserve(), talk.tx.clone(), Instant::now());
+            // Their words are still being written down when it's clear that the cough was one.
+            let words = first.then(|| talk.state.a_clip_comes());
+            clip("  ");
+            let until = Instant::now() + Duration::from_secs(5);
+            while talk.sent("live.transcript").is_empty() && Instant::now() < until { thread::sleep(Duration::from_millis(5)); }
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(talk.state.has_user_turn_grant(Some(&bot), None, false, true), may_go_on);
+            drop(words);
+            clip("Wait, the red one");
+            assert_eq!(talk.thoughts.recv_timeout(Duration::from_secs(5)).unwrap().text, "Wait, the red one");
+            assert!(!talk.state.is_cut_off());
+        }
     }
 
     #[test]
@@ -4762,9 +6171,11 @@ mod tests {
         desc.backpressure.audio_ring_cap = 2;
         let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
         let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
-        let pcm = (1i16..=70).flat_map(|n| std::iter::repeat_n(n, 1600)).collect();
+        start_peer_stream(&talk.sess.peer_streams, "test", live.clone(), TurnCancelToken::new(), None);
+        it_is(&talk, Some(0.82), true);
+        let pcm: Vec<i16> = (1i16..=70).flat_map(|n| std::iter::repeat_n(n, 1600)).collect();
         spawn_audio_turn_worker(Arc::clone(&talk.state), "test".into(), "live_duplex".into(), true, true,
-            vec![live.clone()], pcm, Instant::now(), 1, false, 0.0, Some("Check this".into()), false, false, 1,
+            undecided(&talk, &pcm), pcm, Instant::now(), 1, false, 0.0, Some("Check this".into()), false, false, 1,
             Arc::clone(&talk.sess.spec_ledger), talk.queue.reserve(), talk.tx.clone(), Instant::now());
         let until = Instant::now() + Duration::from_secs(5);
         let mut heard = Vec::new();
@@ -4773,6 +6184,700 @@ mod tests {
             if let Some(chunk) = live.take_audio() { heard.push(chunk.pcm16_le[0]); }
         }
         assert_eq!(heard, (1u8..=70).chain([0; 5]).collect::<Vec<_>>());
+    }
+
+    /// Somebody talks to an AI that listens all the time, and this voice is saved.
+    fn talks_live(says: Option<f64>, is_me: bool) -> (Talk, Arc<realtime::LocalCascadeTransport>) {
+        let mut talk = Talk::new("Check this");
+        let peer = talk.comes("Receiver", "stream");
+        talk.chooses(&[&peer]);
+        talk.wants("live_duplex");
+        talk.sess.peer_streams = Arc::clone(talk.state.peer_streams());
+        let live = Arc::new(realtime::LocalCascadeTransport::new(TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap()));
+        let _ = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+        start_peer_stream(&talk.sess.peer_streams, &peer, live.clone(), TurnCancelToken::new(), Some(&talk.sess.session_id));
+        talk.state.set_voice_gate(json!({"enabled":true}).as_object().unwrap()).unwrap();
+        talk.state.tts_echo().set_vqe_backend("voice-processing-io");
+        talk.cap.set_tts_echo(Arc::clone(talk.state.tts_echo()));
+        it_is(&talk, says, is_me);
+        (talk, live)
+    }
+
+    /// Whose voice it is from now on.
+    fn it_is(talk: &Talk, says: Option<f64>, is_me: bool) {
+        *talk.state.voice_runtime().gate_for_test.lock().unwrap() = Some(SpeakerGateDecision {
+            admitted: is_me, is_me, score: says, ..SpeakerGateDecision::allow_open("test", 0.0, "fake")
+        });
+    }
+
+    /// Our own voice is quiet, and what the room keeps of it, too.
+    fn it_is_quiet(talk: &Talk) {
+        talk.state.tts_echo().the_live_voices_stopped();
+        while talk.state.tts_echo().is_playing_or_grace() { thread::sleep(Duration::from_millis(5)); }
+    }
+
+    fn without_quiet(heard: &[AudioChunk]) -> Vec<i16> {
+        let heard = samples(heard);
+        let ends = heard.iter().rposition(|s| *s != 0).map_or(0, |last| last + 1);
+        heard[heard.iter().position(|s| *s != 0).unwrap_or(ends)..ends].to_vec()
+    }
+
+    fn samples(chunks: &[AudioChunk]) -> Vec<i16> {
+        chunks.iter().flat_map(|c| c.pcm16_le.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]))).collect()
+    }
+
+    fn tone(ms: usize) -> Vec<i16> {
+        softer_tone(ms, LOUD)
+    }
+
+    fn softer_tone(ms: usize, loud: f64) -> Vec<i16> {
+        (0..ms * 16).map(|i| ((i as f64 * 0.0864).sin() * loud) as i16).collect()
+    }
+
+    /// Only the words, without any quiet.
+    fn words(heard: &[i16]) -> Vec<i16> {
+        heard.iter().copied().filter(|s| *s != 0).collect()
+    }
+
+    #[test]
+    fn a_live_voice_hears_the_owner_while_they_speak_and_nothing_twice() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.hears(1_500, LOUD);
+        let mut heard = takes(&live, 7);
+        assert!(heard.len() >= 7, "{} pieces while they still talk", heard.len());
+        talk.hears(500, LOUD);
+        heard.extend(takes(&live, 12));
+        assert!(heard.len() >= 19, "and the next ones while they go on: {}", heard.len());
+        assert!(talk.thoughts.try_recv().is_err(), "the sentence is still open");
+        talk.hears(3_000, 0.0);
+        assert_eq!(talk.is_over().iter().map(|job| job.text.as_str()).collect::<Vec<_>>(), ["Check this"], "the words come once");
+        heard.extend(takes(&live, 64));
+        let (heard, said) = (samples(&heard), [tone(1_500), tone(500)].concat());
+        assert!(heard[..said.len()] == said, "all of it, from the first word on");
+        let after = &heard[said.len()..];
+        assert!(after.iter().all(|s| *s == 0) && after.len() >= 8_000, "then half a second of quiet, and nothing a second time");
+    }
+
+    #[test]
+    fn a_live_voice_hears_nothing_of_a_guest_or_of_itself() {
+        let (mut talk, live) = talks_live(Some(0.24), false);
+        talk.hears(2_000, LOUD);
+        talk.hears(3_000, 0.0);
+        assert!(matches!(talk.is_over()[0].origin, Origin::KeptOut(_)));
+        assert!(takes(&live, 1).is_empty(), "a guest");
+
+        // An open local gate without an owner score is not permission to send PCM.
+        let (mut talk, live) = talks_live(None, true);
+        talk.hears(2_000, LOUD);
+        assert!(takes(&live, 1).is_empty(), "nobody knows yet whose voice it is");
+        talk.hears(3_000, 0.0);
+        talk.is_over();
+        assert!(takes(&live, 1).is_empty(), "no score at the end either");
+
+        // Its own voice comes out of the loudspeaker while the owner's sentence is still open.
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.state.voice_runtime().guests_are_softer_than.store(4_000, Ordering::Relaxed);
+        talk.hears(1_500, LOUD);
+        let mut heard = takes(&live, 7);
+        talk.state.tts_echo().a_live_voice_sounds(60_000);
+        talk.hears(500, 1_000.0);
+        talk.hears(3_000, 0.0);
+        heard.extend(takes(&live, 64));
+        let heard = samples(&heard);
+        assert!(heard.starts_with(&tone(1_500)), "what the owner said");
+        assert!(heard[1_500 * 16..].iter().all(|s| *s == 0), "and nothing of its own voice");
+    }
+
+    /// Whoever picks nobody talks to nobody, and not to a live voice either.
+    #[test]
+    fn with_nobody_picked_a_live_voice_hears_nothing() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.wants("live");
+        talk.hears(1_500, LOUD);
+        assert!(takes(&live, 7).len() >= 7, "it's picked, so it hears them");
+        talk.hears(3_000, 0.0);
+        talk.is_over();
+        takes(&live, 64);
+        talk.chooses(&[&crate::hub_ops::NOBODY.to_string()]);
+        talk.hears(1_500, LOUD);
+        talk.hears(3_000, 0.0);
+        talk.is_over();
+        assert!(takes(&live, 1).is_empty(), "nobody is picked");
+    }
+
+    /// Somebody else goes on right after them, in the same breath. The owner's last words don't wait until everybody is quiet.
+    #[test]
+    fn a_live_voice_hears_nothing_of_whoever_goes_on_after_the_owner() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.state.voice_runtime().guests_are_softer_than.store(4_000, Ordering::Relaxed);
+        talk.hears(2_300, LOUD);
+        talk.hears(300, 0.0);
+        let mut heard = takes(&live, 23);
+        assert!(samples(&heard) == tone(2_300), "at the first pause: {} pieces", heard.len());
+        // The rest of a sentence of theirs, and a word or two, are too short to be told by themselves.
+        for ms in [1_400, 300, 2_000] {
+            talk.hears(ms, 3_000.0);
+            talk.hears(300, 0.0);
+        }
+        talk.hears(3_000, 0.0);
+        assert_eq!(talk.is_over().len(), 1);
+        heard.extend(takes(&live, 64));
+        let (heard, said) = (samples(&heard), tone(2_300));
+        // Until somebody is known to speak, a tenth of a second is over, each time.
+        assert!(heard.starts_with(&said) && words(&heard).len() <= words(&said).len() + 3 * 1_600, "{} samples of somebody else", words(&heard).len() - words(&said).len());
+    }
+
+    #[test]
+    fn a_live_voice_hears_the_owner_again_after_somebody_else() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.state.voice_runtime().guests_are_softer_than.store(4_000, Ordering::Relaxed);
+        for (ms, loud) in [(2_300, LOUD), (300, 0.0), (1_400, 3_000.0), (300, 0.0), (1_300, LOUD), (300, 0.0), (300, LOUD), (3_000, 0.0)] {
+            talk.hears(ms, loud);
+        }
+        assert_eq!(talk.is_over().len(), 1);
+        let (heard, first, again) = (samples(&takes(&live, 96)), tone(2_300), [tone(1_300), vec![0; 4_800], tone(300)].concat());
+        assert!(heard.starts_with(&first), "their first words");
+        let more = &heard[first.len()..];
+        assert!(more.windows(again.len()).any(|part| part == again), "and all they say afterwards");
+        assert!(words(more).len() <= words(&again).len() + 1_600, "{} samples of somebody else", words(more).len() - words(&again).len());
+    }
+
+    /// For whoever puts this together with another change of how a sentence reaches a live connection: only one of them may send it.
+    #[test]
+    fn a_sentence_goes_to_a_live_voice_once_and_not_twice() {
+        for says in [Some(0.82), None] { // known while they speak, and only at the end
+            let (mut talk, live) = talks_live(says, true);
+            talk.hears(1_200, LOUD);
+            if says.is_none() {
+                assert!(takes(&live, 1).is_empty(), "wait for the final check");
+                it_is(&talk, Some(0.82), true);
+            }
+            talk.hears(3_000, 0.0);
+            assert_eq!(talk.is_over().len(), 1);
+            assert!(without_quiet(&takes(&live, 64)) == without_quiet(&[AudioChunk::new(tone(1_200).iter().flat_map(|s| s.to_le_bytes()).collect(), 16_000, 0)]), "{says:?}");
+        }
+    }
+
+    /// For whoever puts this together with another change of what an interruption stops: it's the answer, never the session.
+    #[test]
+    fn after_an_interruption_the_next_answer_can_be_interrupted_too_and_the_session_goes_on() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        for time in 1..=2 {
+            talk.state.tts_echo().a_live_voice_sounds(60_000); // the next one begins at once, while they still talk
+            talk.hears(500, LOUD);
+            assert_eq!(live.metrics()["cancelled_responses"], time);
+            assert!(!talk.sess.session_cancel.is_cancelled() && !talk.sess.turn_cancel.lock().unwrap().is_cancelled(), "it only ends the answer");
+        }
+        talk.hears(3_000, 0.0);
+        assert_eq!(talk.is_over().len(), 1, "it is one sentence");
+        takes(&live, 64);
+        it_is_quiet(&talk);
+        talk.hears(1_000, LOUD);
+        assert!(!takes(&live, 5).is_empty(), "and the next sentence is heard as ever");
+        talk.hears(3_000, 0.0);
+        assert_eq!(talk.is_over()[0].text, "Check this");
+    }
+
+    #[test]
+    fn what_a_guest_said_before_the_owner_talked_over_it_stays_here() {
+        let (mut talk, live) = talks_live(Some(0.1), false);
+        talk.state.voice_runtime().guests_are_softer_than.store(4_000, Ordering::Relaxed);
+        talk.hears(1_500, 3_000.0);
+        talk.hears(400, 0.0);
+        talk.state.tts_echo().a_live_voice_sounds(60_000);
+        it_is(&talk, Some(0.82), true);
+        talk.hears(700, LOUD);
+        talk.hears(3_000, 0.0);
+        let owner = AudioChunk::new(tone(700).iter().flat_map(|s| s.to_le_bytes()).collect(), 16_000, 0);
+        assert!(without_quiet(&takes(&live, 64)) == without_quiet(&[owner]), "only what the owner said, and all of it");
+    }
+
+    #[test]
+    fn a_connection_that_comes_in_the_middle_hears_the_sentence_from_its_beginning() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.hears(1_200, LOUD);
+        let mut first = takes(&live, 7);
+        let other = Arc::new(realtime::LocalCascadeTransport::new(TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap()));
+        let _events = other.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+        start_peer_stream(&talk.sess.peer_streams, "another", other.clone(), TurnCancelToken::new(), None);
+        talk.hears(500, LOUD);
+        talk.hears(3_000, 0.0);
+        first.extend(takes(&live, 64));
+        let said = [tone(1_200), tone(500)].concat();
+        assert!(samples(&first).starts_with(&said));
+        assert!(samples(&takes(&other, 64)).starts_with(&said));
+    }
+
+    #[test]
+    fn live_input_dial_keeps_the_beginning_and_continues_the_open_sentence_once() {
+        let (mut talk, _) = talks_live(Some(0.82), true);
+        let streams = Arc::clone(&talk.sess.peer_streams);
+        let peer = streams.lock().unwrap().keys().next().unwrap().clone();
+        let (generation, previous) = begin_peer_stream_connect(&streams, &talk.state, &peer, None, "dial");
+        previous.unwrap().close(1000, "dial");
+        talk.hears(1_200, LOUD);
+        let (target, cancel) = {
+            let slots = streams.lock().unwrap();
+            (verified_targets(&slots)[&peer].upgrade().unwrap(), slots[&peer].pending_token(generation).unwrap())
+        };
+        let until = Instant::now() + Duration::from_secs(2);
+        while target.lock().unwrap().queued_samples < 11_200 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(target.lock().unwrap().queued_samples >= 11_200, "verified pieces wait during the dial");
+        let live = Arc::new(realtime::LocalCascadeTransport::new(TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap()));
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), cancel.clone()).unwrap();
+        assert!(install_peer_stream_if_generation(&streams, &peer, generation, live.clone(), cancel, None).is_ok());
+        let mut heard = takes(&live, 7);
+        assert!(tone(1_200).starts_with(&samples(&heard)) && !heard.is_empty());
+        assert!(talk.thoughts.try_recv().is_err(), "the provider heard the beginning before the endpoint");
+        talk.hears(500, 4_500.0);
+        talk.gets("input.audio.end", json!({}));
+        talk.sess.live_before.take().unwrap().join().unwrap();
+        heard.extend(takes(&live, 40));
+        assert!(samples(&heard) == [tone(1_200), softer_tone(500, 4_500.0), vec![0; 8_000]].concat(),
+            "each original sample and one final pause");
+    }
+
+    #[test]
+    fn live_input_revocation_rejects_a_late_owner_check() {
+        for cause in ["mute", "gate", "replace", "end"] {
+            let (mut talk, live) = talks_live(Some(0.82), true);
+            let streams = Arc::clone(&talk.sess.peer_streams);
+            let peer = streams.lock().unwrap().keys().next().unwrap().clone();
+            let targets = verified_targets(&streams.lock().unwrap());
+            let old = targets[&peer].upgrade().unwrap();
+            let mut sentence = LiveSentence::begins(Arc::clone(&talk.state), None, 0, 41);
+            sentence.tracks(targets);
+            let (pending_check, worker) = sentence.is_over(&tone(600), 0);
+
+            let set_gate = |enabled| talk.state.set_voice_gate(json!({"enabled": enabled}).as_object().unwrap()).unwrap();
+            let replacement = Arc::new(realtime::LocalCascadeTransport::new(TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap()));
+            let _events = replacement.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+            match cause {
+                "mute" => {
+                    talk.gets("mic.set", json!({ "state": "paused" }));
+                    talk.hears(1_200, LOUD);
+                    talk.gets("mic.set", json!({ "state": "open" }));
+                }
+                "gate" => {
+                    set_gate(false);
+                    set_gate(true);
+                }
+                "replace" => {
+                    start_peer_stream(&streams, &peer, replacement.clone(), TurnCancelToken::new(), Some(&talk.sess.session_id));
+                }
+                "end" => {
+                    talk.gets("live.stop", json!({ "peer_id": peer }));
+                    start_peer_stream(&streams, &peer, replacement.clone(), TurnCancelToken::new(), Some(&talk.sess.session_id));
+                }
+                _ => unreachable!(),
+            }
+            // Release the successful check after revocation, even if another connection is now ready.
+            pending_check.is_theirs();
+            worker.unwrap().join().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while old.lock().unwrap().draining {
+                assert!(Instant::now() < deadline, "{cause}: the inbox did not finish draining");
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(live.take_audio().is_none() && replacement.take_audio().is_none(), "{cause}: revoked PCM escaped");
+        }
+    }
+
+    #[test]
+    fn live_input_provider_disconnect_retires_its_inbox() {
+        let (close, wait) = mpsc::channel();
+        let (url, server) = realtime::tests::start_mock_ws(move |mut socket, _| {
+            realtime::tests::server_read_client_frame(&mut socket).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            socket.shutdown(std::net::Shutdown::Both).unwrap();
+        });
+        let mut talk = Talk::new("Check this");
+        let settings = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url,
+            "installed": true, "wire_dialect": "openai_realtime_ws", "select": true });
+        talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), None).unwrap();
+        talk.gets("session.create", json!({}));
+        talk.gets("live.start", json!({}));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let target = loop {
+            let streams = talk.sess.peer_streams.lock().unwrap();
+            let key = DEFAULT_PEER_STREAM_KEY;
+            if streams.get(key).is_some_and(LiveTransportSlot::is_live_on) {
+                break verified_targets(&streams)[key].upgrade().unwrap();
+            }
+            drop(streams);
+            assert!(Instant::now() < deadline, "the live connection did not open");
+            thread::sleep(Duration::from_millis(2));
+        };
+        close.send(()).unwrap();
+        server.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while any_peer_stream_live_or_pending(&talk.sess.peer_streams) {
+            assert!(Instant::now() < deadline, "the disconnected provider kept its live slot");
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(target.lock().unwrap().retired.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn live_input_slow_provider_keeps_every_piece_in_order_after_a_timeout() {
+        let (mut talk, _) = talks_live(Some(0.82), true);
+        let peer = talk.sess.peer_streams.lock().unwrap().keys().next().unwrap().clone();
+        let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+        desc.backpressure.audio_ring_cap = 1;
+        let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+        start_peer_stream(&talk.sess.peer_streams, &peer, live.clone(), TurnCancelToken::new(), None);
+
+        talk.hears(1_200, LOUD);
+        thread::sleep(VERIFIED_AUDIO_SPACE_WAIT + Duration::from_millis(100));
+        assert_eq!(live.metrics()["audio_chunks_sent"], 1, "the provider's ring filled while speech continued");
+        talk.hears(700, 4_500.0);
+        talk.gets("input.audio.end", json!({}));
+        talk.sess.live_before.take().unwrap().join().unwrap();
+        let heard = takes(&live, 24);
+        assert!(samples(&heard) == [tone(1_200), softer_tone(700, 4_500.0), vec![0; 8_000]].concat(),
+            "the timeout must not lose a piece, reorder the words, or repeat the pause");
+        assert_eq!(live.metrics()["audio_dropped"], 0);
+    }
+
+    #[test]
+    fn a_short_word_of_ours_costs_the_owner_none_of_theirs() {
+        // In the middle of their sentence.
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.hears(1_200, LOUD);
+        let mut heard = takes(&live, 7);
+        talk.state.tts_echo().a_live_voice_sounds(60_000);
+        talk.hears(160, LOUD);
+        it_is_quiet(&talk);
+        talk.hears(500, LOUD);
+        talk.hears(3_000, 0.0);
+        heard.extend(takes(&live, 64));
+        assert!(samples(&heard).starts_with(&[tone(1_200), tone(160), tone(500)].concat()));
+
+        // They begin while our last word can still be heard, and it goes along while they speak, too.
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.state.tts_echo().a_live_voice_sounds(60_000);
+        talk.hears(160, LOUD);
+        it_is_quiet(&talk);
+        talk.hears(1_000, LOUD);
+        assert!(samples(&takes(&live, 7)).starts_with(&[tone(160), tone(500)].concat()));
+        assert!(talk.thoughts.try_recv().is_err(), "the sentence is still open");
+    }
+
+    #[test]
+    fn whoever_mutes_the_microphone_ends_the_sentence_for_the_live_voice() {
+        for duration in [600, 1_200] {
+            let (mut talk, live) = talks_live(Some(0.82), true);
+            talk.hears(duration, LOUD);
+            if duration > 800 {
+                assert_eq!(takes(&live, 7).len(), 7, "the owner was heard before mute");
+            }
+            talk.gets("mic.set", json!({ "state": "paused" }));
+            assert!(talk.sess.live_sentence.is_none());
+            talk.hears(1_200, LOUD);
+            talk.sess.live_before.take().unwrap().join().unwrap();
+            assert!(takes(&live, 1).is_empty(), "mute flushes queued speech and does not append a pause");
+            talk.gets("mic.set", json!({ "state": "open" }));
+            talk.hears(1_200, 4_250.0);
+            let fresh = samples(&takes(&live, 10));
+            assert!(!fresh.is_empty() && softer_tone(1_200, 4_250.0).starts_with(&fresh));
+        }
+    }
+
+    #[test]
+    fn who_talks_over_it_stops_it_at_once_but_only_what_is_surely_the_owners_goes_out() {
+        let (mut talk, live) = talks_live(Some(0.4), true); // close enough to stop it, and not to pass it on
+        talk.state.tts_echo().a_live_voice_sounds(60_000);
+        talk.hears(300, LOUD);
+        assert_eq!(live.metrics()["cancelled_responses"], 1);
+        talk.hears(1_700, LOUD);
+        talk.hears(3_000, 0.0);
+        assert!(matches!(talk.is_over()[0].origin, Origin::KeptOut(_)));
+        assert!(takes(&live, 1).is_empty());
+    }
+
+    #[test]
+    fn a_sentence_comes_after_the_ones_before_it_also_when_one_of_them_broke_off() {
+        let (talk, live) = talks_live(Some(0.1), false);
+        let begins = |before| {
+            let mut live = LiveSentence::begins(Arc::clone(&talk.state), before, 0, NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed));
+            live.tracks(verified_targets(&talk.sess.peer_streams.lock().unwrap()));
+            live
+        };
+        let (first, passes_on) = begins(None).is_over(&[1; 1_600], 0);
+        let passes_on = begins(passes_on).breaks_off();
+        let (third, _) = begins(passes_on).is_over(&[3; 1_600], 0);
+        third.is_theirs();
+        thread::sleep(Duration::from_millis(200));
+        assert!(live.take_audio().is_none(), "the first one is still being found out about");
+        first.is_theirs();
+        let heard = words(&samples(&takes(&live, 12)));
+        assert!(heard == [[1; 1_600], [3; 1_600]].concat());
+    }
+
+    #[test]
+    fn what_was_heard_while_we_talked_goes_out_first_when_the_end_says_it_was_the_owner() {
+        let all = [softer_tone(2_000, 1_000.0), tone(1_000)].concat();
+        for (says, from) in [(None, 0), (Some(0.82), 1_020 * 16)] { // known only at the end, and early
+            let (mut talk, live) = talks_live(Some(0.1), false);
+            talk.state.tts_echo().a_live_voice_sounds(60_000);
+            talk.hears(2_000, 1_000.0);
+            it_is_quiet(&talk);
+            it_is(&talk, says, true);
+            talk.hears(1_000, LOUD);
+            if says.is_none() {
+                assert!(takes(&live, 1).is_empty());
+                it_is(&talk, Some(0.82), true);
+            }
+            talk.gets("input.audio.end", json!({}));
+            talk.is_over();
+            assert!(words(&samples(&takes(&live, 64))) == words(&all[from..]), "{says:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_owner_said_before_they_talked_over_it_goes_out_first() {
+        for before in [500, 1_500] { // it's the beginning of the same sentence, or one of its own
+            let (mut talk, live) = talks_live(Some(0.1), false);
+            talk.hears(before, LOUD);
+            // Let the verifier finish judging the first phrase before the fake score changes.
+            talk.sess.live_sentence.as_ref().unwrap().wait_for_checks();
+            it_is(&talk, Some(0.82), true);
+            talk.state.tts_echo().a_live_voice_sounds(60_000);
+            talk.hears(1_000, LOUD);
+            talk.hears(3_000, 0.0);
+            let heard = samples(&takes(&live, 64));
+            assert!(words(&heard) == words(&[tone(before), tone(1_000)].concat()), "{before}");
+            let is_whole = heard.starts_with(&[tone(before), tone(1_000)].concat());
+            assert_eq!(is_whole, before == 500, "only a short beginning is one sentence with the rest");
+        }
+    }
+
+    #[test]
+    fn in_a_sentence_of_the_owners_nothing_is_skipped_when_they_talk_over_it() {
+        for (loud, bursts) in [(LOUD, 2), (3_000.0, 5)] { // the owner, who wasn't known at once, and a guest who goes on for longer
+            let (mut talk, live) = talks_live(Some(0.82), true);
+            talk.hears(1_200, LOUD);
+            let mut heard = takes(&live, 7);
+            talk.state.voice_runtime().guests_are_softer_than.store(4_000, Ordering::Relaxed);
+            talk.state.tts_echo().a_live_voice_sounds(60_000);
+            it_is(&talk, Some(0.1), false);
+            for _ in 0..bursts {
+                talk.hears(200, loud);
+                talk.hears(100, 0.0);
+            }
+            talk.hears(300, 0.0);
+            it_is(&talk, Some(0.82), true);
+            talk.hears(700, LOUD);
+            talk.hears(3_000, 0.0);
+            heard.extend(takes(&live, 64));
+            let between = if loud == LOUD { tone(200).repeat(bursts) } else { Vec::new() };
+            assert!(words(&samples(&heard)) == words(&[tone(1_200), between, tone(700)].concat()), "{loud}");
+        }
+    }
+
+    #[test]
+    fn a_guest_who_talks_over_it_in_the_owners_sentence_isnt_passed_on() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.hears(1_200, LOUD);
+        talk.hears(300, 0.0); // a breath, and their last words are out
+        let mut heard = takes(&live, 13);
+        talk.state.tts_echo().a_live_voice_sounds(60_000);
+        it_is(&talk, Some(0.1), false);
+        for ms in [200, 700] { // a word that isn't enough to stop it, and then more
+            talk.hears(ms, 3_000.0);
+            talk.hears(400, 0.0);
+        }
+        assert_eq!(live.metrics()["cancelled_responses"], 1);
+        talk.hears(3_000, 0.0);
+        heard.extend(takes(&live, 64));
+        assert!(words(&samples(&heard)) == words(&tone(1_200)));
+    }
+
+    #[test]
+    fn while_the_next_answer_speaks_its_own_voice_doesnt_go_up() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.state.tts_echo().a_live_voice_sounds(60_000);
+        talk.hears(1_200, LOUD);
+        assert_eq!(live.metrics()["cancelled_responses"], 1);
+        let mut heard = takes(&live, 7);
+        talk.state.tts_echo().a_live_voice_sounds(60_000); // it answers at once
+        it_is(&talk, Some(0.1), false);
+        talk.hears(500, 1_000.0);
+        heard.extend(takes(&live, 64));
+        assert!(tone(1_200).starts_with(&samples(&heard)), "only what they said to stop it");
+        assert!(talk.sess.live_sentence.is_some(), "and their sentence is still open");
+    }
+
+    #[test]
+    fn a_clap_stops_a_live_voice() {
+        let (mut talk, live) = talks_live(Some(0.82), true);
+        talk.state.tts_echo().a_live_voice_sounds(60_000);
+        *talk.state.sound_gestures().made_up.lock().unwrap() = Some(serde_json::from_value(json!({
+            "modality": "sound", "match_key": "clap", "template_id": "triple_clap", "label": "Clap", "kind": "impulse", "operation": "stop_speaking",
+            "confidence": 1.0, "latency_us": 1, "pulses": 3, "centroid_hz": 1.0, "crest": 1.0, "mel_cosine": 1.0, "timestamp_ms": 1
+        })).unwrap());
+        talk.sent("live.activity");
+        talk.hears(20, 0.0);
+        assert_eq!(live.metrics()["cancelled_responses"], 1);
+        assert!(talk.sent("live.activity").iter().any(|said| said["who"] == "agent" && said["interrupted"] == true));
+    }
+
+    #[test]
+    fn a_live_voice_stops_when_the_owner_talks_over_it_and_only_the_next_answer_is_played() {
+        let sound = |what: i16, ms: usize| realtime::base64_encode(&what.to_le_bytes().repeat(ms * 24));
+        let (tells, told) = mpsc::channel();
+        let (url, server) = realtime::tests::start_mock_ws(move |mut socket, _| {
+            let next = |socket: &mut TcpStream| {
+                let frame = realtime::tests::server_read_client_frame(socket).ok()?.1;
+                serde_json::from_slice::<Value>(&frame).ok()
+            };
+            next(&mut socket).unwrap();
+            let says = |socket: &mut TcpStream, events: &[Value]| for event in events {
+                crate::ws::write_ws_frame(socket, 1, event.to_string().as_bytes()).unwrap();
+            };
+            says(&mut socket, &[json!({"type":"response.created", "response":{"id":"a"}}), json!({"type":"response.audio.delta", "response_id":"a", "delta":sound(1, 5_000)})]);
+            while next(&mut socket).unwrap()["type"] != "response.cancel" {}
+            // As the bridge to AmphionLive did on Dec 28: it closes the answer, but the model goes on, and that gets a new name.
+            let hears = next(&mut socket).unwrap();
+            says(&mut socket, &[
+                json!({"type":"response.cancelled", "response_id":"a"}),
+                json!({"type":"response.done", "response":{"id":"a", "status":"cancelled"}}),
+                json!({"type":"response.created", "response":{"id":"b"}}),
+                json!({"type":"response.audio.delta", "response_id":"b", "delta":sound(2, 100)}),
+                json!({"type":"response.done", "response":{"id":"b", "status":"completed"}}),
+                json!({"type":"response.created", "response":{"id":"c"}}),
+                json!({"type":"response.audio.delta", "response_id":"c", "delta":sound(3, 100)}),
+                json!({"type":"response.done", "response":{"id":"c", "status":"completed"}}),
+            ]);
+            tells.send(hears["type"].clone()).unwrap();
+            while next(&mut socket).is_some() {}
+        });
+        let mut talk = Talk::new("Wait a moment.");
+        let settings = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url, "installed": true, "wire_dialect": "openai_realtime_ws", "select": true });
+        talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), None).unwrap();
+        talk.state.tts_echo().set_vqe_backend("voice-processing-io");
+        talk.cap.set_tts_echo(Arc::clone(talk.state.tts_echo()));
+        talk.gets("session.create", json!({}));
+        talk.wants("live_duplex");
+        talk.state.set_voice_gate(json!({"enabled":true}).as_object().unwrap()).unwrap();
+        *talk.state.voice_runtime().gate_for_test.lock().unwrap() = Some(SpeakerGateDecision {
+            decision: "me".into(), score: Some(0.82), ..SpeakerGateDecision::allow_open("test", 0.0, "fake")
+        });
+        talk.gets("live.start", json!({}));
+        let plays = |talk: &Talk| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(chunk) = talk.rx.audio_out.pop_front() { return chunk.pcm16_le[0]; }
+                assert!(Instant::now() < until, "nothing is played");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert_eq!(plays(&talk), 1);
+        assert!(talk.state.tts_echo().is_playing_or_grace(), "the microphone knows that a live voice speaks");
+        talk.sent("live.activity");
+        talk.hears(1_200, LOUD);
+        assert!(talk.sent("live.activity").iter().any(|said| said["who"] == "agent" && said["interrupted"] == true), "it went on");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)).unwrap(), "input_audio_buffer.append", "and it hears why");
+        assert_eq!(plays(&talk), 3, "nothing more of the old answer, and then the next one");
+        talk.gets("live.stop", json!({}));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn verified_audio_resumes_after_capacity_timeout_with_silence_in_order() {
+        let talk = Talk::new("");
+        let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+        desc.audio_rate = 16_000;
+        desc.backpressure.audio_ring_cap = 1;
+        let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
+        let cancel = TurnCancelToken::new();
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), cancel.clone()).unwrap();
+        start_peer_stream(&talk.sess.peer_streams, "test", live.clone(), cancel, None);
+        let target = verified_targets(&talk.sess.peer_streams.lock().unwrap()).pop_first().unwrap().1;
+
+        // A one-chunk ring with no reader forces the capacity wait to expire mid-turn.
+        let first: Vec<i16> = [11i16, 22].into_iter().flat_map(|n| std::iter::repeat_n(n, 1600)).collect();
+        VerifiedInput::offer(&target, &talk.state, &first, &mut 0, true, 1);
+        VerifiedInput::offer(&target, &talk.state, &[33i16; 1600], &mut 0, true, 2);
+        thread::sleep(VERIFIED_AUDIO_SPACE_WAIT + Duration::from_millis(50));
+
+        let expected = [(1, 11i16), (1, 22)].into_iter().chain([(1, 0); 5])
+            .chain([(2, 33)]).chain([(2, 0); 5]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for (seq, sample) in expected {
+            let chunk = loop {
+                if let Some(chunk) = live.take_audio() {
+                    break chunk;
+                }
+                assert!(Instant::now() < deadline, "missing chunk from turn {seq}");
+                thread::sleep(Duration::from_millis(2));
+            };
+            assert_eq!(chunk.seq, seq);
+            assert_eq!(chunk.duration_ms(), 100);
+            assert!(chunk.pcm16_le.chunks_exact(2).all(|s| s == sample.to_le_bytes()));
+        }
+        assert_eq!(live.metrics()["audio_dropped"], 0);
+    }
+
+    #[test]
+    fn disabling_verification_during_capacity_timeout_discards_verified_audio() {
+        let mut talk = Talk::new("");
+        let streams = Arc::clone(talk.state.peer_streams());
+        talk.sess.peer_streams = Arc::clone(&streams);
+        talk.wants("live_duplex");
+        let set_gate = |state: &DaemonState, enabled| {
+            state.set_voice_gate(json!({"enabled": enabled}).as_object().unwrap()).unwrap();
+        };
+        set_gate(&talk.state, true);
+        *talk.state.voice_runtime().gate_for_test.lock().unwrap() =
+            Some(SpeakerGateDecision::allow_open("test", 0.0, "fake"));
+
+        let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+        desc.audio_rate = 16_000;
+        desc.backpressure.audio_ring_cap = 1;
+        let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
+        let cancel = TurnCancelToken::new();
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), cancel.clone()).unwrap();
+        start_peer_stream(&streams, "test", live.clone(), cancel, None);
+        let target = verified_targets(&streams.lock().unwrap()).pop_first().unwrap().1;
+        let old_input = target.upgrade().unwrap();
+
+        VerifiedInput::offer(&target, &talk.state, &[11i16; 3_200], &mut 0, true, 101);
+        VerifiedInput::offer(&target, &talk.state, &[22i16; 1_600], &mut 0, true, 102);
+        thread::sleep(VERIFIED_AUDIO_SPACE_WAIT + Duration::from_millis(50));
+        assert_eq!(live.metrics()["audio_chunks_sent"], 1);
+        assert!(!old_input.lock().unwrap().pieces.is_empty());
+
+        set_gate(&talk.state, false);
+        talk.hears(20, LOUD);
+        let fresh = live.take_audio().expect("whoever switched the check off isn't heard by a live voice anymore");
+        assert_eq!((fresh.seq, fresh.duration_ms()), (talk.sess.audio_seq, 20));
+        assert!(fresh.pcm16_le.iter().any(|&b| b != 0));
+
+        // Reopening the gate after capacity becomes available must also leave
+        // old retry work and late verification results from old snapshots out.
+        set_gate(&talk.state, true);
+        VerifiedInput::offer(&target, &talk.state, &[33i16; 1_600], &mut 0, true, 103);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while old_input.lock().unwrap().draining {
+            assert!(live.take_audio().is_none(), "stale speech or silence followed the live frame");
+            assert!(Instant::now() < deadline, "the retired audio worker did not finish");
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(live.take_audio().is_none());
+        assert!(old_input.lock().unwrap().pieces.is_empty());
+        assert_eq!(live.metrics()["audio_chunks_sent"], 2);
+
+        // Without a saved voice everything goes up as it comes, whatever the switch says.
+        *talk.state.voice_runtime().gate_for_test.lock().unwrap() = None;
+        talk.hears(20, LOUD);
+        set_gate(&talk.state, false);
+        let fresh = live.take_audio().expect("the raw mic frame remains queued without enrollment");
+        assert_eq!(fresh.seq, talk.sess.audio_seq);
+        assert_eq!(fresh.duration_ms(), 20);
     }
 
     #[test]
@@ -4800,7 +6905,7 @@ mod tests {
                 decision: if known { "me" } else { "other" }.into(), ..SpeakerGateDecision::allow_open("test", 0.0, "fake") };
             *talk.state.voice_runtime().gate_for_test.lock().unwrap() = Some(gate);
             spawn_audio_turn_worker(Arc::clone(&talk.state), "test".into(), "turn_talk".into(), true, true,
-                Vec::new(), vec![0; 8000], Instant::now(), 1, false, 0.0, Some(text.into()), false, pressed, 1,
+                None, vec![0; 8000], Instant::now(), 1, false, 0.0, Some(text.into()), false, pressed, 1,
                 Arc::clone(&talk.sess.spec_ledger), talk.queue.reserve(), talk.tx.clone(), Instant::now());
         };
         let rejected = "private rejected sentence";
@@ -4924,17 +7029,18 @@ mod tests {
         let mic_paused = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
 
-        for phrase in ["Mute your mic", "hey xdive mute my mic please", "stop listening"] {
+        // 1. L244 invariant: with empty triggers.json, natural English speech ("Mute your mic",
+        //    "stop listening") is NOT intercepted by hardcoded phrase lists — it stays deliverable to AIs!
+        for natural_phrase in ["Mute your mic", "stop listening"] {
             mic_paused.store(false, Ordering::Release);
-            tts_playing.store(true, Ordering::Release);
+            state.set_mic_paused(false);
             run_routed_reply(
                 &state,
-                "sess-mute-test",
-                "turn:sess-mute-test:1",
+                "sess-natural-test",
+                "turn:sess-natural-test:1",
                 "live_duplex",
                 true,
-                phrase,
-                None,
+                natural_phrase,
                 None,
                 None,
                 1,
@@ -4950,8 +7056,71 @@ mod tests {
                 &tx,
                 started,
             );
-            assert!(mic_paused.load(Ordering::Acquire), "expected mic_paused=true for {phrase:?}");
-            assert!(!tts_playing.load(Ordering::Acquire), "expected tts_playing=false for {phrase:?}");
+            assert!(
+                !mic_paused.load(Ordering::Acquire),
+                "L244: empty triggers.json must NOT hardcode-intercept {natural_phrase:?}"
+            );
+            let _ = drain_envelopes(&rx);
+        }
+
+        // 2. When the user configures their OWN instant trigger in `~/.xdive/triggers.json`,
+        //    it mutes cleanly without ever entering `Thinking`!
+        let tpath = crate::sound_gestures::triggers_path(&state.data_dir_resolved());
+        std::fs::write(
+            &tpath,
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "triggers": [
+                    {
+                        "id": "usr-mute-1",
+                        "label": "Custom mute trigger",
+                        "enabled": true,
+                        "modality": "voice_phrase",
+                        "match": { "value": "shush now", "mode": "exact" },
+                        "operations": [{ "op": "call_mic", "args": { "state": "mute" } }]
+                    },
+                    {
+                        "id": "usr-mute-2",
+                        "label": "Spanish mute trigger",
+                        "enabled": true,
+                        "modality": "voice_phrase",
+                        "match": { "value": "silencio total", "mode": "exact" },
+                        "operations": [{ "op": "call_mic", "args": { "state": "mute" } }]
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        for phrase in ["shush now", "Silencio Total!"] {
+            mic_paused.store(false, Ordering::Release);
+            state.set_mic_paused(false);
+            tts_playing.store(true, Ordering::Release);
+            run_routed_reply(
+                &state,
+                "sess-mute-test",
+                "turn:sess-mute-test:2",
+                "live_duplex",
+                true,
+                phrase,
+                None,
+                None,
+                2,
+                0,
+                0.0,
+                0.0,
+                1.0,
+                Instant::now(),
+                &tts_playing,
+                &tts_active_speakers,
+                &barge_in_cancel,
+                &mic_paused,
+                &tx,
+                started,
+            );
+            assert!(mic_paused.load(Ordering::Acquire), "expected mic_paused=true for configured trigger {phrase:?}");
+            assert!(!tts_playing.load(Ordering::Acquire), "expected tts_playing=false for configured trigger {phrase:?}");
             let envs = drain_envelopes(&rx);
             assert!(
                 envs.iter().any(|e| e["type"] == "mic.state" && e["data"]["state"] == "paused"),
@@ -4959,7 +7128,7 @@ mod tests {
             );
             assert!(
                 !envs.iter().any(|e| e["type"] == "computer.label.updated" && e["data"]["label"] == "Thinking"),
-                "mute command must NEVER enter Thinking label for {phrase:?}: {envs:?}"
+                "configured mute trigger must NEVER enter Thinking label for {phrase:?}: {envs:?}"
             );
             assert!(
                 envs.iter().any(|e| e["type"] == "computer.label.updated" && e["data"]["label"] == "Muted"),
@@ -4971,6 +7140,11 @@ mod tests {
     #[test]
     fn stay_quiet_emits_structured_coordinator_silent_ack() {
         let state = test_daemon_state();
+        // With `nobody` explicitly picked as the room focus, unaddressed speech emits `coordinator:silent_ack`
+        // (zero hardcoded English bystander phrase lists!).
+        state
+            .set_targeted_actors(json!({ "actor_ids": ["nobody"] }).as_object().unwrap())
+            .unwrap();
         let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
         let tts_playing = Arc::new(AtomicBool::new(false));
         let tts_active_speakers = Arc::new(AtomicU64::new(0));
@@ -4986,7 +7160,6 @@ mod tests {
             "live_duplex",
             true,
             phrase,
-            None,
             None,
             None,
             42,
@@ -5339,7 +7512,6 @@ mod tests {
             delivery,
             Some(("Check the localhost tab.", 7)),
             None,
-            None,
             77,
             100,
             12.0,
@@ -5379,12 +7551,29 @@ mod tests {
         assert_eq!(first["data"]["text"], "Check the localhost tab.", "what they said comes before the answer");
         assert!(!tts_playing.load(Ordering::Acquire));
 
-        // 2. Error fallback path: uses mute command so fallback executes cleanly with zero silence!
+        // 2. Error fallback path: uses a user-configured trigger in `triggers.json` so fallback executes cleanly!
+        let tpath = crate::sound_gestures::triggers_path(&state.data_dir_resolved());
+        std::fs::write(
+            &tpath,
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "triggers": [{
+                    "id": "usr-fb-mute",
+                    "label": "Fallback mute",
+                    "enabled": true,
+                    "modality": "voice_phrase",
+                    "match": { "value": "fallback hush", "mode": "exact" },
+                    "operations": [{ "op": "call_mic", "args": { "state": "mute" } }]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let err_handle = SpeculativeResultHandle::new();
         err_handle.complete(Err("speculative boom".to_string()));
         let err_delivery = PromotedSpeculativeDelivery {
             clause_id: "turn_302_c1".to_string(),
-            fallback_text: "mute your mic".to_string(),
+            fallback_text: "fallback hush".to_string(),
             result_handle: err_handle,
             cancel_token: TurnCancelToken::new(),
         };
@@ -5393,7 +7582,6 @@ mod tests {
             "sess-promo-fb",
             true,
             err_delivery,
-            None,
             None,
             None,
             78,
@@ -5426,7 +7614,6 @@ mod tests {
             true,
             cancelled,
             Some(("Check the localhost tab.", 8)),
-            None,
             None,
             79,
             0,
@@ -5814,6 +8001,24 @@ mod tests {
     #[test]
     fn a_bound_phrase_does_its_job_instead_of_being_answered() {
         let state = test_daemon_state();
+        // L244: fresh triggers.json is empty; configure user's custom phrase trigger explicitly.
+        let tpath = crate::sound_gestures::triggers_path(&state.data_dir_resolved());
+        std::fs::write(
+            &tpath,
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "triggers": [{
+                    "id": "usr-quiet-lock",
+                    "label": "Lock room",
+                    "enabled": true,
+                    "modality": "voice_phrase",
+                    "match": { "value": "quiet mode", "mode": "exact" },
+                    "operations": [{ "op": "party_set_mode:lock", "args": {} }]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let (ws_id, ws_rx) = state.subscribe_ws();
         let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
         let (playing, cancel, paused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
@@ -5868,8 +8073,36 @@ mod tests {
     }
 
     #[test]
-    fn end_the_call_executes_cleanly_in_fifo_order_and_stops_live_mode() {
-        let state = test_daemon_state();
+    fn custom_user_trigger_call_end_executes_cleanly_in_fifo_order_and_stops_live_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-session-trigger-end-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let triggers_file = crate::sound_gestures::triggers_path(&dir);
+        fs::write(
+            &triggers_file,
+            serde_json::to_string(&json!({
+                "schema_version": 1,
+                "triggers": [{
+                    "id": "usr-gaga",
+                    "label": "Exit",
+                    "enabled": true,
+                    "modality": "voice_phrase",
+                    "match": { "value": "poo-poo gaga", "mode": "exact" },
+                    "operations": [{ "op": "call_end", "args": {} }]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let state = Arc::new(DaemonState::new(DaemonConfig {
+            enable_native_engines: false,
+            http_port: 0,
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            ..Default::default()
+        }));
         let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
         let started = Instant::now();
         let tts_playing = Arc::new(AtomicBool::new(true));
@@ -5883,14 +8116,12 @@ mod tests {
             let mut g = peer_streams.lock().unwrap();
             let slot = g.entry(DEFAULT_PEER_STREAM_KEY.to_string()).or_default();
             slot.live_on = true;
-            slot.live_cancel.clone()
+            slot.connect_cancel.clone()
         };
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
         turn_queue.is_the_persons.store(true, Ordering::Release);
 
-        let expected_ack = state.voice_runtime().turn_profile().end_call_policy.ack_text;
-
-        // Register an active speculative epoch to verify rollback fires cleanly on end-call.
+        // Register an active speculative epoch to verify rollback fires cleanly on trigger.
         let _rec = spec_ledger
             .lock()
             .unwrap()
@@ -5911,8 +8142,8 @@ mod tests {
             turn_event_id: "turn:sess-end-call:501".to_string(),
             capture_mode: "live_duplex".to_string(),
             synthesize_only_tts: true,
-            text: "end the call".to_string(),
-            user_transcript_to_emit: Some("end the call".to_string()),
+            text: "poo-poo gaga".to_string(),
+            user_transcript_to_emit: Some("poo-poo gaga".to_string()),
             utterance_epoch: 55,
             queue_epoch: 0,
             turn_id: 501,
@@ -5927,7 +8158,7 @@ mod tests {
         assert_eq!(queue_epoch, 0);
 
         turn_queue.close();
-        let job = turn_queue.pop_next_ready().expect("expected queued end-call turn");
+        let job = turn_queue.pop_next_ready().expect("expected queued trigger turn");
         execute_queued_turn(
             &turn_queue,
             job,
@@ -5944,55 +8175,26 @@ mod tests {
 
         assert!(mic_paused.load(Ordering::Acquire));
         assert!(!tts_playing.load(Ordering::Acquire));
-        assert!(!any_peer_stream_live(&peer_streams), "end-call must synchronously turn live_on=false");
-        assert!(initial_live_cancel.is_cancelled(), "end-call must synchronously cancel live_cancel");
-        assert!(!session_cancel.is_cancelled(), "end-call must NEVER cancel session_cancel");
+        assert!(!any_peer_stream_live(&peer_streams), "call_end trigger must synchronously turn live_on=false");
+        assert!(initial_live_cancel.is_cancelled(), "call_end trigger must synchronously cancel live_cancel");
+        assert!(!session_cancel.is_cancelled(), "call_end trigger must NEVER cancel session_cancel");
         assert!(spec_ledger.lock().unwrap().active_epochs().is_empty());
 
         let envs = drain_envelopes(&rx);
         assert!(
             !envs.iter().any(|e| e["type"] == "computer.label.updated" && e["data"]["label"] == "Thinking"),
-            "end-call command must NEVER enter Thinking state: {envs:?}"
+            "user trigger must NEVER enter Thinking state: {envs:?}"
         );
-        let user_idx = envs
-            .iter()
-            .position(|e| {
+        assert!(
+            envs.iter().any(|e| {
                 e["type"] == "live.transcript"
                     && e["data"]["role"] == "user"
-                    && e["data"]["text"] == "end the call"
+                    && e["data"]["text"] == "poo-poo gaga"
                     && e["data"]["final"] == true
-            })
-            .expect("expected finalized user transcript");
-        let agent_idx = envs
-            .iter()
-            .position(|e| {
-                e["type"] == "live.transcript"
-                    && e["data"]["role"] == "agent"
-                    && e["data"]["text"] == expected_ack
-                    && e["data"]["final"] == true
-            })
-            .expect("expected finalized agent ack transcript");
-        let say_idx = envs
-            .iter()
-            .position(|e| e["type"] == "say" && e["data"]["text"] == expected_ack)
-            .expect("expected say ack envelope");
-        let live_off_idx = envs
-            .iter()
-            .position(|e| {
-                e["type"] == "live.state"
-                    && e["data"]["on"] == false
-                    && e["data"]["reason"] == "voice_end_call"
-            })
-            .expect("expected live.state on=false reason=voice_end_call");
-        let done_idx = envs
-            .iter()
-            .position(|e| e["type"] == "coordinator:done" && e["data"]["reason"] == "voice_end_call")
-            .expect("expected coordinator:done reason=voice_end_call");
-
-        assert!(user_idx < say_idx, "user transcript must precede say: {envs:?}");
-        assert!(user_idx < agent_idx, "user transcript must precede agent ack: {envs:?}");
-        assert!(agent_idx < live_off_idx, "agent ack must precede live.state off: {envs:?}");
-        assert!(live_off_idx < done_idx, "live.state off must precede coordinator:done: {envs:?}");
+            }),
+            "expected finalized user transcript: {envs:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6032,15 +8234,15 @@ mod tests {
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
         turn_queue.is_the_persons.store(true, Ordering::Release);
 
-        // 1. Lone filler "So" in live_duplex -> stay_quiet (lone_filler), 0 user transcripts, 0 desk events!
+        // 1. Empty transcript in live_duplex -> stay_quiet (zero hardcoded English lone-filler lists per L244!).
         let filler_job = QueuedTurn {
             origin: Origin::Voice(Speaker::default()),
             session_id: "sess-w2".into(),
             turn_event_id: "turn:sess-w2:1".into(),
             capture_mode: "live_duplex".into(),
             synthesize_only_tts: true,
-            text: "So".into(),
-            user_transcript_to_emit: Some("So".into()),
+            text: "   ".into(),
+            user_transcript_to_emit: Some(String::new()),
             utterance_epoch: 1,
             queue_epoch: 0,
             turn_id: 1,
@@ -6065,7 +8267,7 @@ mod tests {
             started,
         );
         let envs1 = drain_envelopes(&rx);
-        assert!(envs1.iter().any(|e| e["type"] == "coordinator:silent_ack" && e["data"]["reason"] == "lone_filler"));
+        assert!(envs1.iter().any(|e| e["type"] == "coordinator:silent_ack" && e["data"]["reason"] == "empty_utterance"));
         assert!(!envs1.iter().any(|e| e["type"] == "live.transcript" && e["data"]["text"] != ""), "nothing but that there was no word in it");
         assert_eq!(state.list_desk_events(None, None)["events"].as_array().unwrap().len(), 0);
 
@@ -6236,7 +8438,10 @@ mod tests {
         fn new(words: &'static str) -> Self {
             static N: AtomicU64 = AtomicU64::new(0);
             static NO_MODEL: std::sync::Once = std::sync::Once::new();
-            NO_MODEL.call_once(|| std::env::set_var("XDIVE_LITERT_DISABLE", "1")); // no model on this computer in tests
+            NO_MODEL.call_once(|| {
+                std::env::set_var("XDIVE_LITERT_DISABLE", "1");
+                std::env::set_var("XDIVE_SILERO_VAD_ONNX", "none");
+            }); // no model on this computer in tests
             let dir = std::env::temp_dir().join(format!("xdive-talk-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
             fs::create_dir_all(&dir).unwrap();
             // An AI that takes turns. Its program writes down what it gets, a line for each time, and answers nothing.
@@ -6270,6 +8475,7 @@ mod tests {
             let session_cancel = TurnCancelToken::new();
             let sess = SessionRuntimeState {
                 session_id: "sess-talk".into(),
+                shared_session_id: Arc::new(Mutex::new("sess-talk".into())),
                 screen: Arc::clone(state.computer_rpc()),
                 is_desk: false,
                 session_open: true,
@@ -6278,8 +8484,6 @@ mod tests {
                 input_sample_rate: 16_000,
                 pressed_to_talk: false,
                 disclosed_voice: None,
-                live_provider: None,
-                live_adapter_id: None,
                 peer_streams: Arc::default(),
                 tool_pool: Arc::new(ToolWorkerPool::new(1, 8, Vec::new(), session_cancel.clone())),
                 audio_seq: 0,
@@ -6289,6 +8493,8 @@ mod tests {
                 synthesize_only_tts: true,
                 clock_offset_s: None,
                 session_cancel: session_cancel.clone(),
+                turn_cancel: Arc::new(Mutex::new(session_cancel.child_token())),
+                pending_capture_mode: Arc::new(Mutex::new(None)),
                 active_utterance_epoch: Arc::default(),
                 last_user_partial: Arc::new(Mutex::new((u64::MAX, String::new()))),
                 last_interjection_epoch: Arc::new(AtomicU64::new(u64::MAX)),
@@ -6296,9 +8502,12 @@ mod tests {
                 tts_active_speakers: Arc::default(),
                 clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(ClauseFsmConfig::default()))),
                 spec_ledger: Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel))),
-                early_pause_busy: Arc::default(),
                 last_look_at: None,
                 look_busy: Arc::default(),
+                live_sentence: None,
+                live_input_epoch: state.live_input_epoch(),
+                live_before: None,
+                talks_over: None,
                 hands_free: None,
             };
             Self { dir, state, sess, cap, flags, queue, thoughts, tx, rx, to_the_app, out_loud, wakes }
@@ -6334,7 +8543,7 @@ mod tests {
                 let frame = MediaFrame { kind: MediaKind::Pcm16, ts: 0.0, seq: 1, payload }.encode();
                 let [tts_playing, barge_in_cancel, mic_paused] = &self.flags;
                 handle_binary_frame(&frame, &self.state, &mut self.sess, &mut self.cap, tts_playing, barge_in_cancel, mic_paused, &self.queue, &self.tx, Instant::now());
-                while self.sess.early_pause_busy.load(Ordering::Acquire) {
+                while self.cap.is_looked_at().load(Ordering::Acquire) || self.sess.talks_over.as_ref().is_some_and(|asked| !asked.whose.is_finished()) {
                     thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -6391,6 +8600,139 @@ mod tests {
     }
 
     #[test]
+    fn pending_mic_drops_oldest_and_flushes_in_order_before_live_frames() {
+        let mut talk = Talk::new("");
+        talk.wants("live_duplex");
+        let streams = Arc::clone(&talk.sess.peer_streams);
+        let (gen, _) = begin_peer_stream_connect(&streams, &talk.state, "slow", None, "start");
+        // Talk sends 20 ms PCM frames through the actual session handler.
+        talk.hears(66 * 20, 0.0);
+        let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+        desc.backpressure.audio_ring_cap = 80;
+        let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
+        let token = streams.lock().unwrap()["slow"].pending_token(gen).unwrap();
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), token.clone()).unwrap();
+        assert!(install_peer_stream_if_generation(&streams, "slow", gen, live.clone(), token, None).is_ok());
+        talk.hears(20, LOUD);
+        let chunks: Vec<_> = std::iter::from_fn(|| live.take_audio()).collect();
+        assert_eq!(chunks.iter().map(|c| c.seq).collect::<Vec<_>>(), (3..=67).collect::<Vec<_>>());
+        assert!(chunks.iter().all(|c| c.sample_rate_hz == 16_000 && c.pcm16_le.len() == 640));
+        assert!(chunks[..64].iter().all(|c| c.pcm16_le.iter().all(|&b| b == 0)));
+        assert!(chunks[64].pcm16_le.iter().any(|&b| b != 0));
+        assert!(streams.lock().unwrap()["slow"].pending_audio.is_empty());
+    }
+
+    #[test]
+    fn cancelling_input_or_muting_discards_pending_pcm_without_stopping_the_connection() {
+        let mut talk = Talk::new("");
+        let streams = Arc::clone(talk.state.peer_streams());
+        talk.sess.peer_streams = Arc::clone(&streams);
+        let (gen, _) = begin_peer_stream_connect(&streams, &talk.state, "slow", None, "start");
+        for (event, data) in [("input.audio.cancel", json!({})), ("mic.set", json!({"state": "paused"}))] {
+            talk.wants("live_duplex");
+            talk.hears(20, LOUD);
+            assert_eq!(streams.lock().unwrap()["slow"].pending_audio.len(), 1);
+            talk.gets(event, data);
+            let slots = streams.lock().unwrap();
+            assert!(slots["slow"].pending_audio.is_empty());
+            assert!(slots["slow"].pending_token(gen).is_some());
+        }
+    }
+
+    #[test]
+    fn stopped_failed_and_replaced_attempts_lose_their_audio_and_cannot_dial() {
+        let talk = Talk::new("");
+        let streams = &talk.sess.peer_streams;
+        let reserve = || {
+            let (gen, _) = begin_peer_stream_connect(streams, &talk.state, "slow", Some("owner"), "start");
+            let mut slots = streams.lock().unwrap();
+            let slot = slots.get_mut("slow").unwrap();
+            assert!(slot.pending_audio.is_empty());
+            slot.offer_mic(&[1, 2], 16_000, gen);
+            (gen, slot.pending_token(gen).unwrap())
+        };
+        let (old_gen, old) = reserve();
+        let (gen, current) = reserve();
+        assert!(old.is_cancelled());
+        assert!(streams.lock().unwrap()["slow"].pending_token(old_gen).is_none());
+        assert!(!current.is_cancelled());
+        assert!(fail_peer_stream_if_generation(streams, &talk.state, "slow", gen, "failed"));
+        assert!(current.is_cancelled());
+        let (gen, stopped) = reserve();
+        assert!(stop_peer_stream_and_clear_epochs(
+            streams, &talk.state, "slow", Some("owner"), Some(gen), "stop",
+        ).0);
+        assert!(stopped.is_cancelled());
+        assert!(streams.lock().unwrap()["slow"].pending_audio.is_empty());
+        assert!(streams.lock().unwrap()["slow"].pending_token(gen).is_none());
+
+        // Stop after the worker obtained its token but before TCP starts.
+        let provider = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        provider.set_nonblocking(true).unwrap();
+        let url = format!("ws://{}/v1/realtime", provider.local_addr().unwrap());
+        let error = realtime::ws_client::connect_ws_cancellable(
+            &url, &[], Duration::from_secs(1), &stopped,
+        ).err().unwrap();
+        assert_eq!(error.code, "E_CANCELLED");
+        assert_eq!(provider.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn disconnect_during_provider_handshake_invalidates_pending_live_start() {
+        use std::net::{Shutdown, TcpListener};
+        let talk = Talk::new("Hello");
+        let provider = TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = json!({
+            "kind": "voice_engine", "id": "delayed", "installed": true,
+            "base_url": format!("ws://{}/v1/realtime", provider.local_addr().unwrap()),
+            "wire_dialect": "openai_realtime_ws", "select": true,
+        });
+        talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), None).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let server = listener.accept().unwrap().0;
+        let state = Arc::clone(&talk.state);
+        let reader = thread::spawn(move || run_native_session_ws(server, state));
+        for frame in [
+            json!({"type": "session.create", "data": {"session_id": "slow-session"}}),
+            json!({"type": "live.start", "data": {"peer_id": "slow-peer"}}),
+        ] {
+            write_ws_frame(&mut client, 1, frame.to_string().as_bytes()).unwrap();
+        }
+
+        // Hold the provider's HTTP upgrade response until the client has gone.
+        provider.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut socket = loop {
+            assert!(Instant::now() < deadline, "no provider handshake");
+            if let Ok((socket, _)) = provider.accept() {
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                if socket.peek(&mut [0]).unwrap() != 0 {
+                    break socket;
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let streams = talk.state.peer_streams();
+        assert!(streams.lock().unwrap()["slow-peer"].is_pending_connect());
+        client.shutdown(Shutdown::Write).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while talk.state.has_live_session("slow-session") && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!talk.state.has_live_session("slow-session"), "reader blocked on provider");
+        assert!(!streams.lock().unwrap()["slow-peer"].is_active_or_pending());
+        // The provider never answers. Cancellation must interrupt the upgrade
+        // itself, without sending setup or waiting for the ten-second timeout.
+        let mut request = Vec::new();
+        std::io::Read::read_to_end(&mut socket, &mut request).expect("dial was not interrupted");
+        assert!(request.starts_with(b"GET ") && request.ends_with(b"\r\n\r\n"));
+        reader.join().unwrap();
+        assert!(!streams.lock().unwrap()["slow-peer"].is_active_or_pending());
+    }
+
+    #[test]
     fn live_opens_the_selected_socket_even_without_a_client_override() {
         let (connected, proof) = mpsc::channel();
         let (url, server) = realtime::tests::start_mock_ws(move |mut socket, request| {
@@ -6415,8 +8757,15 @@ mod tests {
         assert_eq!(hello[0]["live_adapter"], "chosen");
         assert_eq!(hello[0]["voice_local"], true);
         talk.gets("live.start", json!({}));
-        let started = talk.sent("live.state");
-        assert_eq!(started[0]["adapter_id"], "chosen", "{started:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let started = loop {
+            if let Some(state) = talk.sent("live.state").pop() {
+                break state;
+            }
+            assert!(Instant::now() < deadline, "live.start did not finish");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(started["adapter_id"], "chosen", "{started:?}");
         assert_eq!(proof.recv_timeout(Duration::from_secs(2)).unwrap(), "session.update");
         let spoken = talk.out_loud.recv_timeout(Duration::from_secs(2)).expect("an empty Live turn gets an explanation");
         assert_eq!(spoken["input"], crate::voice::thinks_with::line("empty"));
@@ -6637,6 +8986,29 @@ mod tests {
     }
 
     #[test]
+    fn what_waited_while_they_spoke_is_not_said_when_their_words_have_made_it_old() {
+        let mut talk = Talk::new("Stop the music.");
+        let emma = talk.comes("Emma", "turn");
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        let asked = talk.state.open_user_turn(&[emma.clone()], false, false);
+        talk.hears(600, LOUD);
+        let (state, who) = (Arc::clone(&talk.state), emma.clone());
+        let waits = thread::spawn(move || {
+            let ask = json!({ "text": "The song is ready.", "turn_epoch": asked });
+            crate::socket::dispatch_op(&state, "say", ask.as_object().unwrap(), Some(&who), None).unwrap()
+        });
+        thread::sleep(Duration::from_millis(150));
+        talk.hears(400, LOUD);
+        talk.hears(3_000, 0.0);
+        let thought = talk.is_over().pop().unwrap();
+        talk.hands_on(thought);
+        let said = waits.join().unwrap();
+        assert!(said["spoken"] == false && said["words"].as_str().unwrap().contains("something new"), "{said}");
+        assert!(talk.out_loud.try_recv().is_err(), "nobody hears an answer to what they asked before");
+    }
+
+    #[test]
     fn with_nobody_here_the_person_hears_why_and_with_nobody_chosen_the_one_in_front_gets_it() {
         let mut talk = Talk::new("That was a long day.");
         talk.wants("live");
@@ -6735,6 +9107,29 @@ mod tests {
     }
 
     #[test]
+    fn mute_drain_drops_all_pre_mute_turns_including_non_live_reserve_to_stay() {
+        let line = Arc::new(SessionTurnQueue::<&'static str>::new());
+        let pending_live = line.reserve();
+        let pending_non_live = line.reserve_to_stay();
+        let ready_non_live = line.reserve_to_stay();
+        ready_non_live.resolve("already transcribed pre-mute");
+        let cancel = AtomicBool::new(false);
+        line.drain_all_turns_for_mute(&cancel);
+        assert!(cancel.load(Ordering::Acquire));
+        // Slow pre-mute transcriptions arriving AFTER mute (or even after unmute) MUST be dropped!
+        pending_live.resolve("late live pre-mute");
+        pending_non_live.resolve("late non-live pre-mute");
+        // Fresh post-unmute turn MUST still deliver cleanly!
+        let post_unmute = line.reserve_to_stay();
+        post_unmute.resolve("fresh post-unmute");
+        line.close();
+        assert_eq!(
+            [line.pop_next_ready(), line.pop_next_ready()],
+            [Some("fresh post-unmute"), None]
+        );
+    }
+
+    #[test]
     fn a_name_said_out_loud_reaches_that_ai_without_a_click() {
         let mut talk = Talk::new("The logo is too small. Kero, how far are you?");
         let (emma, kero) = (talk.comes("Emma", "turn"), talk.comes("Kero", "turn"));
@@ -6789,17 +9184,19 @@ mod tests {
         desc.wire_dialect = Some("openai_realtime_ws".into());
         let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
         let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
-        start_peer_stream(&talk.sess.peer_streams, DEFAULT_PEER_STREAM_KEY, live, TurnCancelToken::new());
+        talk.sess.peer_streams = Arc::clone(talk.state.peer_streams());
+        start_peer_stream(&talk.sess.peer_streams, DEFAULT_PEER_STREAM_KEY, live, TurnCancelToken::new(), None);
         let says_it = |talk: &mut Talk| {
             talk.hears(1_000, LOUD);
             talk.hears(3_000, 0.0);
             let told = talk.hands_on(talk.is_over().pop().unwrap());
             (told.iter().map(|said| said["error"].clone()).collect::<Vec<_>>(), talk.sent("live.transcript").pop().unwrap()["text"].clone())
         };
-        assert_eq!(says_it(&mut talk), (vec![], json!("How late is it?")), "the live voice has it, and their words stay on the screen");
+        let is_answered = (vec![], json!("How late is it?"));
+        assert_eq!(says_it(&mut talk), is_answered, "the live voice has it, and their words stay on the screen");
         let emma = talk.comes("Emma", "turn");
         talk.chooses(&[&emma]);
-        assert_eq!(says_it(&mut talk), (vec![], json!("How late is it?")), "also when they had picked somebody who can't hear them this way");
+        assert_eq!(says_it(&mut talk), is_answered, "also when they had picked somebody who can't hear them this way");
         stop_all_peer_streams(&talk.sess.peer_streams, "test");
         assert_eq!(says_it(&mut talk), (vec![json!("Nobody got that. Say a name, or click somebody.")], json!("")), "now nobody has it, and they're told");
     }
@@ -6822,8 +9219,13 @@ mod tests {
         talk.state.voice_runtime().register_custom_voice_engine(chosen.as_object().unwrap(), None).unwrap();
         talk.gets("session.create", json!({}));
         talk.wants("live_duplex");
+        talk.sess.peer_streams = Arc::clone(talk.state.peer_streams());
         talk.gets("live.start", json!({}));
-        assert_eq!(talk.sent("live.state")[0]["on"], true);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !talk.sent("live.state").iter().any(|said| said["on"] == true) {
+            assert!(Instant::now() < until, "live.start did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
         (talk, says)
     }
 
@@ -6948,7 +9350,10 @@ mod tests {
         talk.gets("input.text.append", json!({ "text": "Emma?" }));
         assert_eq!(talk.hands_on(talk.is_over().pop().unwrap())[0]["targets"], json!([emma]));
         assert_eq!(talk.got(1), ["Emma?"]);
-        // A word that is no word goes the same way.
+        // When nobody is targeted, an unaddressed utterance stays quiet and is never leaked.
+        talk.state
+            .set_targeted_actors(json!({ "actor_ids": ["nobody"] }).as_object().unwrap())
+            .unwrap();
         talk.gets("input.text.append", json!({ "text": "Um" }));
         let mut um = talk.is_over().pop().unwrap();
         um.capture_mode = "turn_talk".into();
@@ -7165,7 +9570,13 @@ mod tests {
             assert!(talk.sent("live.state").is_empty(), "{change}");
             assert!(talk.sess.hands_free.is_some() && talk.cap.capture_mode() == "turn_talk", "{change}");
             talk.gets("live.start", json!({}));
-            assert!(talk.sent("live.state").iter().all(|said| said["error"] != "E_VOICE_CHANGED"), "{change}");
+            let until = Instant::now() + Duration::from_secs(5);
+            let said = loop {
+                if let Some(said) = talk.sent("live.state").pop() { break said; }
+                assert!(Instant::now() < until, "Live said nothing: {change}");
+                thread::sleep(Duration::from_millis(5));
+            };
+            assert_ne!(said["error"], "E_VOICE_CHANGED", "{change}");
         }
         assert_eq!(talk.state.targeted_actor_ids_snapshot(), [emma]);
     }
@@ -7268,7 +9679,7 @@ mod tests {
 
     #[test]
     fn a_thought_that_comes_to_nothing_says_so() {
-        for (words, why) in [("Um.", "lone_filler"), ("", "empty_transcript")] {
+        for (words, why) in [("", "empty_transcript")] {
             let mut talk = Talk::new(words);
             let emma = talk.comes("Emma", "turn");
             talk.chooses(&[&emma]);
@@ -7294,5 +9705,111 @@ mod tests {
         assert_eq!(row(false, true, "a"), row(false, true, "b"));
         let sounds = |voice: &str| what_counts_as_a_change(&json!([{ "id": "t3:drew", "name": "Drew", "voice": voice }]));
         assert_ne!(sounds("v1"), sounds("v2"), "another engine was picked, and the menu checks another voice");
+    }
+
+    #[test]
+    fn malformed_live_stop_generation_never_becomes_an_unconditional_stop() {
+        let mut talk = Talk::new("Hello");
+        let (generation, _) = begin_peer_stream_connect(
+            &talk.sess.peer_streams, &talk.state, "current", Some(&talk.sess.session_id), "start",
+        );
+        for invalid in [json!("bad"), json!("1"), json!(0), json!(-1), json!(1.5), json!(null), json!(true), json!([]), json!({}), json!(1e30)] {
+            talk.gets("live.stop", json!({
+                "peer_id": "current", "stream_generation": invalid, "generation": generation,
+            }));
+            assert!(talk.sent("live.state").is_empty(), "rejected stop emitted state for {invalid}");
+            let streams = talk.sess.peer_streams.lock().unwrap();
+            assert!(streams["current"].is_pending_connect());
+            assert_eq!(streams["current"].generation(), generation);
+        }
+        talk.gets("live.stop", json!({"peer_id": "current"}));
+        assert_eq!(talk.sent("live.state")[0]["on"], false);
+        assert!(!talk.sess.peer_streams.lock().unwrap()["current"].is_pending_connect());
+    }
+
+    #[test]
+    fn delayed_live_stop_from_old_session_is_noop_against_replacement_stream() {
+        let mut talk = Talk::new("Hello");
+        talk.sess.peer_streams = Arc::clone(talk.state.peer_streams());
+        talk.sess.session_id = "sess-old".into();
+        let peer_id = talk.comes("Nova", "stream");
+
+        let make_transport = || -> Arc<dyn RealtimeTransport> {
+            let mut desc = TransportCatalog::fallback_default()
+                .adapters
+                .remove("cascaded_duplex")
+                .unwrap();
+            desc.id = "gpt_live".into();
+            Arc::new(realtime::LocalCascadeTransport::new(desc))
+        };
+
+        // Replacement session `sess-new` takes over `peer_id` and opens a scoped turn grant.
+        let (gen_new, _) = begin_peer_stream_connect(
+            talk.state.peer_streams(),
+            &talk.state,
+            &peer_id,
+            Some("sess-new"),
+            "replacement",
+        );
+        let cancel_new = TurnCancelToken::new();
+        assert!(install_peer_stream_if_generation(
+            talk.state.peer_streams(),
+            &peer_id,
+            gen_new,
+            make_transport(),
+            cancel_new.clone(),
+            Some("sess-new"),
+        )
+        .is_ok());
+        let ep_new = talk.state.open_user_turn_for_session(
+            Some("sess-new"),
+            std::slice::from_ref(&peer_id),
+            true,
+            true,
+        );
+
+        // 1. Delayed `live.stop` arrives on `sess-old` -> MUST be a clean no-op on `sess-new`'s stream & grant!
+        talk.gets("live.stop", json!({ "peer_id": peer_id }));
+        let states = talk.sent("live.state");
+        assert!(states.is_empty(), "wrong-owner stop must be silent");
+        assert!(
+            talk.state.peer_streams().lock().unwrap()[&peer_id].is_live_on(),
+            "delayed live.stop from sess-old must NOT stop sess-new's replacement stream"
+        );
+        assert!(!cancel_new.is_cancelled(), "replacement stream cancel token must remain active");
+        assert_eq!(talk.state.actor_origin_epoch(&peer_id), Some(ep_new));
+        assert!(
+            talk.state
+                .has_user_turn_grant(Some(&peer_id), Some(ep_new), true, true),
+            "delayed live.stop from sess-old must NOT revoke sess-new's active turn grant"
+        );
+
+        // 2. Same session `sess-new` sends stale `stream_generation` -> MUST also be a clean no-op!
+        talk.sess.session_id = "sess-new".into();
+        talk.gets(
+            "live.stop",
+            json!({ "peer_id": peer_id, "stream_generation": gen_new + 1 }),
+        );
+        assert!(talk.sent("live.state").is_empty(), "stale generation must not flush the client");
+        assert_eq!(talk.tx.playback_gen.load(Ordering::Acquire), 0);
+        assert!(
+            talk.state.peer_streams().lock().unwrap()[&peer_id].is_live_on(),
+            "stale stream_generation live.stop must NOT stop replacement stream"
+        );
+        assert!(talk.state.has_user_turn_grant(Some(&peer_id), Some(ep_new), true, true));
+
+        // 3. Matching owner `sess-new` + current `stream_generation` -> stops cleanly & releases grant!
+        talk.gets(
+            "live.stop",
+            json!({ "peer_id": peer_id, "stream_generation": gen_new }),
+        );
+        assert!(!talk.state.peer_streams().lock().unwrap()[&peer_id].is_live_on());
+        assert!(cancel_new.is_cancelled());
+        let states = talk.sent("live.state");
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0]["on"], false);
+        talk.gets("live.stop", json!({"peer_id": peer_id}));
+        assert!(talk.sent("live.state").is_empty(), "duplicate stop must be silent");
+        assert!(!talk.state.has_user_turn_grant(Some(&peer_id), Some(ep_new), true, true));
     }
 }

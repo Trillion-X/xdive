@@ -1,9 +1,11 @@
-//! Brings what the person said to the AIs it is for, and has xdive's own answer said when one of them answers through xdive's voice.
+//! Brings what the person said to the AIs it is for through their backing harnesses.
 //!
-//! Where that answer comes from stands in `thinks_with`, and who says it in `speaks_with`.
+//! Pillar 1 (L244 / Dec 22 orthogonal split): zero custom memory or stateless LLM bypass inside
+//! `xdive-daemon`. Every voice peer (including local Parakeet + Kokoro/Caramel peers) routes
+//! through its configured harness in `agent-harnesses.json` / `wake.json`, streaming spoken
+//! replies back via `xdive_say` / `say_its_answer` with `turn_epoch` barge-in fencing.
 
 use crate::state::DaemonState;
-use crate::voice::thinks_with;
 use crate::voice::turn_pipeline::TurnDecision;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,167 +78,181 @@ pub struct FastReplyOutcome {
     pub fast_spoke: bool,
     pub llm_ttft_ms: f64,
     pub llm_total_ms: f64,
-    pub tts_first_ms: f64,
+    /// How long it was read out, until its last word was over.
+    pub speaking_ms: f64,
     pub tts_bytes: usize,
     pub cancelled: bool,
     pub actors_woken: Vec<String>,
     pub model_used: String,
+    pub turn_epoch: u64,
 }
 
-/// xdive's own voice, where the mode ends a thought by itself.
-fn own_voice(state: &DaemonState, row: &Value, adapter: Option<&str>) -> Option<Value> {
-    state.voice_runtime().resolve_voice_engine_entry(adapter).filter(|engine| row["vad_auto_endpoint"] == true && engine["wire_dialect"] == "local_cascade_inproc")
-}
-
-/// Who has what was said: these AIs, or xdive itself, when it was for nobody in particular and nobody who listens all the time is here. Nobody at all: then
-/// it was for somebody in the room, and stays nowhere.
-pub(super) fn who_has_it(state: &DaemonState, decision: &TurnDecision, capture_mode: &str) -> (Vec<String>, Option<Value>) {
+/// When words reach nobody and weren't meant for anybody, they're for xDive.
+pub(super) fn who_has_it(state: &DaemonState, decision: &TurnDecision, capture_mode: &str) -> (Vec<String>, bool) {
     let row = state.capture_mode(capture_mode);
-    // Whoever is called by name hears it, however everybody else is listening.
-    let (woken, for_somebody) = if decision.called_by_name { (decision.target_actors.clone(), true) } else { state.reaches(decision.target_actors.clone(), &row) };
-    let itself = if for_somebody || !woken.is_empty() || decision.text.trim().is_empty() { None } else { own_voice(state, &row, None) };
+    let (mut woken, for_somebody) = if decision.called_by_name {
+        (decision.target_actors.iter().filter(|id| id.as_str() != crate::hub_ops::NOBODY).cloned().collect(), true)
+    } else {
+        state.reaches(decision.target_actors.clone(), &row)
+    };
+    if !for_somebody {
+        woken.retain(|id| !state.is_own_voice_partner(id));
+    }
+    let picked_nobody = state.targeted_actor_ids_snapshot().iter().any(|t| t == crate::hub_ops::NOBODY);
+    let itself = woken.is_empty() && !for_somebody && !picked_nobody;
     (woken, itself)
+}
+
+/// A live voice hears what was said out loud to nobody by name, and answers it itself. So nobody else has to, and nobody has missed it.
+pub(super) fn is_answered_live(state: &DaemonState, decision: &TurnDecision, speaker: Option<&super::speaker_gate::Speaker>, capture_mode: &str, goes_on: impl Fn() -> bool) -> bool {
+    speaker.is_some() && !decision.called_by_name && !decision.text.trim().is_empty() && super::session_ws::a_live_voice_has_it(state, capture_mode, goes_on)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn execute_turn(
     state: &Arc<DaemonState>,
     decision: &TurnDecision,
-    tts_playing: &Arc<AtomicBool>,
+    _tts_playing: &Arc<AtomicBool>,
     cancel_flag: &Arc<AtomicBool>,
-    session: Option<(&str, &Arc<AtomicBool>)>,
-    synthesize_only_tts: bool,
+    _session: Option<(&str, &Arc<AtomicBool>)>,
+    _synthesize_only_tts: bool,
     turn_event_id: Option<&str>,
     speaker: Option<&super::speaker_gate::Speaker>,
-    // Somebody waits for a live voice from here on, which has heard this itself.
-    live: Option<&dyn Fn()>,
     capture_mode: &str,
     mut on_clause: impl FnMut(&str),
 ) -> FastReplyOutcome {
-    // Supersede any older in-flight voice turn so turns NEVER stack up or talk over each other!
+    // Never open a fresh voice turn or wake actors if the mic is already paused/muted!
+    if speaker.is_some() && state.is_mic_paused() {
+        return FastReplyOutcome {
+            cancelled: true,
+            model_used: "harness:muted".to_string(),
+            turn_epoch: state.current_turn_epoch(),
+            ..FastReplyOutcome::default()
+        };
+    }
+
+    // Supersede any older in-flight voice turn and open a real user-turn grant tied to the woken
+    // actors so stale mid-tool-call responses / TTS outputs from an interrupted turn are fenced and dropped.
     let my_gen = state.voice_runtime().cancel_active_voice_turns();
     cancel_flag.store(false, Ordering::Release);
 
     let trimmed_user_text = decision.text.trim();
     let modality = if speaker.is_some() { "voice" } else { "text" };
-    let (actors_woken, itself) = who_has_it(state, decision, capture_mode);
-    // One question gets one answer.
-    let itself = itself.filter(|_| live.is_none());
-    if let Some(waits) = live.filter(|_| actors_woken.is_empty()) { waits(); }
-    let mut dispatched = Value::Null;
-    if !trimmed_user_text.is_empty() {
-        if !actors_woken.is_empty() || itself.is_some() || live.is_some() {
-            let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
-        }
-        let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality, speaker, from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() || live.is_some() };
-        let mut told = state.hand_over(&said, &actors_woken);
-        dispatched = told["dispatched"].take();
-    }
-    // For an AI that speaks with xdive's own voice it answers here, too. Every other one answers through its program (`say_its_answer`).
-    let speaks_with_it = dispatched.as_array().into_iter().flatten().find(|told| told["mode"] == "local_cascade_inproc");
-    let (preferred_adapter_id, speaker_peer_id, speaker_peer_name) =
-        speaks_with_it.and_then(|told| told["actor_id"].as_str()).map_or((None, None, None), |who| resolve_local_cascade_peer(state, who));
-
-    let engine_entry = if speaks_with_it.is_some() { own_voice(state, &state.capture_mode(capture_mode), preferred_adapter_id.as_deref()) } else { itself };
+    let (mut actors_woken, itself) = who_has_it(state, decision, capture_mode);
     let current = || !cancel_flag.load(Ordering::Acquire) && state.voice_runtime().turns.load(Ordering::Acquire) == my_gen;
-    if let Some(entry) = engine_entry.filter(|_| current()) {
-        let voice = state.voice_runtime();
-        let speak = |words: &str| {
-            tts_playing.store(true, Ordering::Release);
-            let spoken = state.say_aloud(words, None, speaker_peer_id.as_deref(), synthesize_only_tts);
-            tts_playing.store(false, Ordering::Release);
-            (spoken.ok, spoken.ms, spoken.bytes)
-        };
-        let t_llm = Instant::now();
-        let screen = session.map(|(session, paused)| thinks_with::Screen { hub: state.computer_rpc(), session, paused, current: &current });
-        let words = || speaks_with_it.and_then(|peer| peer["words"].as_str()).map(str::to_owned).unwrap_or_else(|| {
-            let mut words = state.words_for_ai(trimmed_user_text, modality, speaker, false);
-            let key = state.line_key("xdive", &mut None);
-            state.room().add_notice(&key, &mut words);
-            words
-        });
-        let answer = thinks_with::answer(
-            voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry, speaker_peer_name.as_deref().unwrap_or("xdive")), words, screen,
-            || {
-                if current() && voice.speaks_replies() {
-                    let words = thinks_with::line("preparing");
-                    on_clause(words);
-                    if current() { speak(words); }
-                }
-            },
-        );
-        let llm_ms = t_llm.elapsed().as_secs_f64() * 1000.0;
-        // A stop or an interruption withdraws the request. Never resume an
-        // older turn over the person or speak on a closed session.
-        if current() {
-            let (reply_text, model_used, problem) = match answer {
-                Ok((text, model)) if !text.trim().is_empty() => (text, model, None),
-                other => {
-                    let why = other.err().unwrap_or_else(|| thinks_with::problem("empty"));
-                    (why.words, "none".into(), Some(why.cause))
-                }
-            };
-            let id = speaker_peer_id.as_deref().unwrap_or("xdive");
-            let name = speaker_peer_name.as_deref().unwrap_or("xdive");
-            let aloud = show_reply(state, id, name, &reply_text, problem) && current();
-            // The client can also speak a say event. Suppress that event for
-            // repeats, but always return text for live.transcript.
-            let (fast_spoke, tts_first_ms, tts_bytes) = if aloud {
-                on_clause(&reply_text);
-                let result = if current() { speak(&reply_text) } else { (false, 0.0, 0) };
-                if !result.0 && current() && problem.is_none() {
-                    eprintln!("[voice] answer_delivery cause=speech");
-                    state.broadcast_ws(&json!({ "type": "voice:problem", "message": thinks_with::line("speech") }));
-                }
-                result
-            } else {
-                (false, 0.0, 0)
-            };
-            return FastReplyOutcome {
-                first_clause: reply_text.clone(), reply_text, fast_spoke,
-                llm_ttft_ms: llm_ms, llm_total_ms: llm_ms, tts_first_ms, tts_bytes,
-                cancelled: !current(), actors_woken, model_used,
-            };
+    let itself = itself && !trimmed_user_text.is_empty();
+    // One question gets one answer.
+    let is_answered_live = actors_woken.is_empty() && is_answered_live(state, decision, speaker, capture_mode, current);
+    let itself = itself && !is_answered_live;
+    if is_answered_live { super::session_ws::they_ask_a_live_voice(state); }
+    let mut problem = if itself {
+        let choice = super::thinks_with::chosen_now(state.voice_runtime());
+        if let Some(why) = choice.why_nobody() {
+            Some(why.clone())
+        } else if let Some(partner_id) = state.ensure_local_voice_partner() {
+            actors_woken.push(partner_id);
+            None
+        } else {
+            Some(super::thinks_with::problem("missing"))
         }
-        eprintln!("[voice] answer_cancelled llm_ms={llm_ms:.0} reason=stopped_or_superseded");
+    } else {
+        None
+    };
+    if !current() {
+        return FastReplyOutcome { cancelled: true, turn_epoch: state.current_turn_epoch(), ..FastReplyOutcome::default() };
+    }
+    let session_hint = turn_event_id.and_then(|eid| {
+        let rest = eid.strip_prefix("turn:")?;
+        let (sid, _) = rest.rsplit_once(':')?;
+        (!sid.is_empty()).then_some(sid)
+    });
+    let opened = (!trimmed_user_text.is_empty() && !actors_woken.is_empty())
+        .then(|| state.open_user_turn_for_dispatch(session_hint, &actors_woken, true, true));
+    let turn_epoch = opened.as_ref().map_or_else(|| state.revoke_user_turn(), |turn| turn.epoch);
+    if trimmed_user_text.is_empty() {
+        state.revoke_user_turn_if_epoch(turn_epoch);
+    } else if problem.is_none() && !is_answered_live {
+        if !actors_woken.is_empty() {
+            let _ = state.update_speech_focus(&Map::from_iter([
+                ("utterance".to_string(), json!(decision.text)),
+                ("actor".to_string(), json!("user")),
+            ]));
+        }
+        let said = crate::said::Said {
+            called_by_name: decision.called_by_name,
+            room: &decision.room,
+            text: &decision.text,
+            modality,
+            speaker,
+            from: None,
+            event_id: turn_event_id,
+            for_all: false,
+            wakes: true,
+            answered: false,
+        };
+        let handed = state.hand_over_with_epoch(&said, &actors_woken, Some(turn_epoch));
+        if let Some(opened) = &opened {
+            state.prune_inactive_turn_targets(opened, &handed);
+        }
+        if itself && handed["delivered"] != true {
+            problem = Some(super::thinks_with::problem("missing"));
+        }
     }
 
-    let cancelled = !current();
+    if let Some(why) = problem {
+        let aloud = show_reply(state, "xdive", "xdive", &why.words, Some(why.cause)) && current();
+        let (fast_spoke, speaking_ms, tts_bytes) = if aloud {
+            on_clause(&why.words);
+            let spoken = state.say_aloud(&why.words, None, None, _synthesize_only_tts);
+            (spoken.ok, spoken.ms, spoken.bytes)
+        } else {
+            (false, 0.0, 0)
+        };
+        state.revoke_user_turn_if_epoch(turn_epoch);
+        return FastReplyOutcome {
+            first_clause: why.words.clone(),
+            reply_text: why.words,
+            fast_spoke,
+            llm_ttft_ms: 0.0,
+            llm_total_ms: 0.0,
+            speaking_ms,
+            tts_bytes,
+            cancelled: !current(),
+            actors_woken,
+            model_used: "none".to_string(),
+            turn_epoch,
+        };
+    }
+
     FastReplyOutcome {
         reply_text: String::new(),
         first_clause: String::new(),
         fast_spoke: false,
         llm_ttft_ms: 0.0,
         llm_total_ms: 0.0,
-        tts_first_ms: 0.0,
+        speaking_ms: 0.0,
         tts_bytes: 0,
-        cancelled,
+        cancelled: !current(),
         actors_woken,
-        model_used: "direct:peer_steer".to_string(),
+        model_used: "harness:routed".to_string(),
+        turn_epoch,
     }
 }
 
 /// The desk event feeds both chat and NoticeFeed, including quiet repeats.
 /// Record it before attempting speech, which can itself fail.
-pub(super) fn show_reply(state: &DaemonState, id: &str, name: &str, words: &str, cause: Option<&'static str>) -> bool {
+pub(crate) fn show_reply(state: &DaemonState, id: &str, name: &str, words: &str, cause: Option<&'static str>) -> bool {
     if let Some(why) = cause {
         eprintln!("[voice] no_answer cause={why}");
     }
     let event = json!({
         "actor_id": id, "actor_name": name, "speaker_id": id, "speaker_name": name,
         "mine": false, "modality": "voice", "text": words, "partial": false,
+        "opens": cause.and_then(super::thinks_with::page),
     });
     let _ = state.append_or_update_desk_event(event.as_object().unwrap());
     let voice = state.voice_runtime();
     voice.speaks_replies() && cause.is_none_or(|why| voice.first_reminder(why, Instant::now()))
-}
-
-/// The engine, the id and the name of an AI that speaks with xdive's own voice.
-fn resolve_local_cascade_peer(state: &DaemonState, who: &str) -> (Option<String>, Option<String>, Option<String>) {
-    let listed = state.list_actors(None);
-    let row = listed["actors"].as_array().and_then(|rows| crate::chats::who_is(rows, who));
-    let its = |field: &str| row.and_then(|row| row[field].as_str()).map(String::from);
-    (its("adapter_id"), its("id"), its("name"))
 }
 
 /// Strips hidden `<think>...</think>` blocks and markdown formatting so TTS speaks clean prose.
@@ -258,19 +274,350 @@ pub(crate) fn sanitize_spoken_reply(raw: &str) -> String {
         .join(" ")
 }
 
-/// What the voice is told before a question: how to talk, and the person's notes for the app in use.
-fn instructions(state: &DaemonState, engine: &Value, name: &str) -> String {
-    let how = engine
-        .get("system_prompt")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("You are {name}, a voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their speakers, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Reply in 1 to 2 short natural spoken sentences with no markdown.");
-    format!("{}{}", how.replace("{name}", name), state.app_notes_block())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::endpoint_cfg::{simple_json_request, stand_in::{server_at, Asked}};
+    use std::{fs, path::PathBuf, time::Duration};
+
+    struct Desk {
+        daemon: crate::DaemonHandle,
+        dir: PathBuf,
+        spoken: Asked,
+    }
+
+    impl Desk {
+        fn new(pick: Option<&str>, makers: Value) -> Self {
+            use std::sync::atomic::AtomicUsize;
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!("xdive-own-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            fs::create_dir_all(&dir).unwrap();
+            let (voice, spoken) = server_at("127.0.0.1", |_| (200, b"RIFF".to_vec()));
+            fs::write(dir.join("voice-config.json"), json!({
+                "thinks_with": pick, "speak_replies": true, "tts_engine_id": "pretend"
+            }).to_string()).unwrap();
+            fs::write(dir.join("custom-voice-engines.json"), json!({
+                "makers": makers, "tts_engines": [{ "id": "pretend", "default_base_url": voice }]
+            }).to_string()).unwrap();
+            let daemon = crate::DaemonHandle::start(crate::state::DaemonConfig {
+                enable_native_engines: false,
+                socket_path: dir.join("c.sock"),
+                auto_approve_rules_path: dir.join("rules.json"),
+                http_port: 0,
+                ..Default::default()
+            }).unwrap();
+            Self { daemon, dir, spoken }
+        }
+
+        fn state(&self) -> &Arc<DaemonState> { self.daemon.state() }
+
+        fn asks(&self, text: &str) -> FastReplyOutcome {
+            self.asks_in("turn_talk", text)
+        }
+
+        fn asks_in(&self, mode: &str, text: &str) -> FastReplyOutcome {
+            let decision = TurnDecision {
+                text: text.into(),
+                action: "ack_and_deliver".into(),
+                ack_mode: "silent_ack".into(),
+                fast_spoke: false,
+                wake_actors: true,
+                cancel_speech: false,
+                coalesce_grace_ms: 0,
+                profile: "turn_talk".into(),
+                router_result: None,
+                router_us: 0,
+                called_by_name: false,
+                target_actors: vec![],
+                room: vec![],
+            };
+            let speaker = super::super::speaker_gate::Speaker::default();
+            execute_turn(self.state(), &decision, &Arc::default(), &Arc::default(), None, true, None, Some(&speaker), mode, |_| {})
+        }
+
+        fn hears(&self, words: &str) {
+            until(|| self.spoken.lock().unwrap().iter().any(|q| q.json()["input"] == words));
+        }
+
+        fn gets_reason(&self, cause: &'static str) {
+            let words = super::super::thinks_with::line(cause);
+            assert_eq!(self.asks("Who can answer me?").reply_text, words);
+            self.hears(words);
+            let events = self.state().list_desk_events(None, None);
+            let reply = events["events"].as_array().unwrap().iter().find(|event| event["text"] == words).unwrap();
+            assert_eq!(reply["opens"], "screen:xdive/pane-models");
+        }
+    }
+
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            self.daemon.stop();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn until(mut ready: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(8);
+        while !ready() {
+            assert!(Instant::now() < end, "the reply never arrived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn own_server() -> (Value, Asked) {
+        let (url, asked) = server_at("127.0.0.1", |q| {
+            let body = if q.what.ends_with("/models") {
+                json!({ "data": [{ "id": "embedding" }, { "id": "my-model", "name": "My model" }] })
+            } else {
+                let question = q.json();
+                let remembers = question["messages"].as_array().unwrap().iter().any(|line| {
+                    line["role"] == "assistant" && line["content"] == "I'll remember Kyoto."
+                });
+                let content = if remembers { "You said Kyoto." } else { "I'll remember Kyoto." };
+                json!({ "choices": [{ "message": { "role": "assistant", "content": content } }] })
+            };
+            (200, body.to_string().into_bytes())
+        });
+        (json!([{ "id": "mine", "label": "Mine", "base_url": url, "api_style": "openai-compatible" }]), asked)
+    }
+
+    #[test]
+    fn nobody_picked_and_no_model_answers_in_the_chat_and_aloud() {
+        Desk::new(None, json!([])).gets_reason("missing");
+    }
+
+    /// A live voice that hears them answers itself, and nobody else does. Any other sentence is still answered the ordinary way.
+    #[test]
+    fn a_question_to_a_live_voice_gets_one_answer() {
+        use super::super::session_ws::{begin_peer_stream_connect, fail_peer_stream_if_generation, install_peer_stream_if_generation, reserve_peer_stream, DEFAULT_PEER_STREAM_KEY as LIVE};
+        use super::super::session_ws::realtime::{EnvCredentialProvider, LocalCascadeTransport, RealtimeTransport, TransportCatalog};
+        let voice = |dialect: &str| {
+            let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+            desc.wire_dialect = Some(dialect.into());
+            let live = Arc::new(LocalCascadeTransport::new(desc));
+            let _ = live.connect("", &[], Arc::new(EnvCredentialProvider), Default::default()).unwrap();
+            live
+        };
+        let (elsewhere, here) = ("openai_realtime_ws", "local_cascade_inproc");
+        let desk = Desk::new(None, json!([]));
+        let (state, streams) = (desk.state(), desk.state().peer_streams());
+        let is_answered = |mode: &str| desk.asks_in(mode, "Who can answer me?").reply_text == super::super::thinks_with::line("missing");
+        let starts = |key: &str, dialect: &str| {
+            let live = voice(dialect);
+            let (attempt, _) = begin_peer_stream_connect(streams, state, key, None, "start");
+            assert!(install_peer_stream_if_generation(streams, key, attempt, live.clone(), Default::default(), None).is_ok());
+            live
+        };
+        for key in ["emma", LIVE] {
+            let live = starts(key, elsewhere);
+            let app = state.subscribe_ws().1;
+            assert!(!is_answered("live_duplex"), "{key} answers itself");
+            assert!(!app.try_iter().any(|told| told.contains("message_delivered")), "{key} has it, so nobody hears that it was missed");
+            assert!(is_answered("turn_talk"), "there it hears nothing");
+            live.close(1000, "gone");
+            assert!(is_answered("live_duplex"), "nobody is at the other end any more");
+        }
+        // One whose call was broken off never comes.
+        let (gone, began) = (super::super::clause_fsm::TurnCancelToken::new(), Instant::now());
+        gone.cancel("hung up");
+        reserve_peer_stream(streams, state, LIVE, None, "start", gone);
+        assert!(is_answered("live_duplex") && began.elapsed() < Duration::from_secs(5), "nobody waits for it: {:?}", began.elapsed());
+        starts(LIVE, here);
+        assert!(is_answered("live_duplex"), "that one only passes sound on");
+        // The connection is still being made while they speak.
+        for comes in [true, false] {
+            let (attempt, _) = begin_peer_stream_connect(streams, state, LIVE, None, "start");
+            let (streams, state, live) = (Arc::clone(streams), Arc::clone(state), voice(elsewhere));
+            let connects = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                if comes { let _ = install_peer_stream_if_generation(&streams, LIVE, attempt, live, Default::default(), None); }
+                else { fail_peer_stream_if_generation(&streams, &state, LIVE, attempt, "connect_failed"); }
+            });
+            assert_eq!(is_answered("live_duplex"), !comes, "comes: {comes}");
+            connects.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn nobody_picked_and_a_turn_taking_ai_is_here_still_gets_an_answer() {
+        let desk = Desk::new(None, json!([]));
+        let peer = json!({ "name": "Emma", "harness_kind": "turn" });
+        desk.state().spawn_peer(peer.as_object().unwrap()).unwrap();
+        assert_eq!(desk.state().list_actors(None)["actors"].as_array().unwrap().len(), 1);
+        desk.gets_reason("missing");
+    }
+
+    #[test]
+    fn nobody_picked_uses_the_persons_server_and_remembers_the_talk() {
+        let (makers, asked) = own_server();
+        let desk = Desk::new(None, makers);
+        let app = desk.state().subscribe_ws().1;
+        let one = desk.asks("Remember Kyoto.");
+        assert_eq!(one.actors_woken.len(), 1, "{one:?}");
+        until(|| app.try_iter().any(|event| event.contains("I'll remember Kyoto.")));
+        desk.hears("I'll remember Kyoto.");
+        let two = desk.asks("What did I say?");
+        assert_eq!(two.actors_woken, one.actors_woken);
+        until(|| app.try_iter().any(|event| event.contains("You said Kyoto.")));
+        desk.hears("You said Kyoto.");
+        let offered = super::super::thinks_with::offered(desk.state());
+        assert_eq!(offered["active"]["pick"], "mine:my-model");
+        assert_eq!(offered["active"]["name"], "My model");
+        assert_eq!(desk.state().voice_runtime().voice_stack_status()["active"]["thinks_with"], offered["active"]);
+        assert_eq!(asked.lock().unwrap().iter().filter(|q| q.what.ends_with("/models")).count(), 1);
+        assert!(read_coordinator_config_at(&desk.dir.join("voice-config.json"))["thinks_with"].is_null());
+    }
+
+    #[test]
+    fn what_they_told_one_model_goes_to_no_other() {
+        let ((mut makers, _), (others, asked)) = (own_server(), own_server());
+        let mut other = others[0].clone();
+        other["id"] = json!("other");
+        makers.as_array_mut().unwrap().push(other);
+        let desk = Desk::new(Some("mine:my-model"), makers);
+        let picks = |pick: &str| {
+            fs::write(desk.dir.join("voice-config.json"), json!({ "thinks_with": pick, "speak_replies": true, "tts_engine_id": "pretend" }).to_string()).unwrap();
+            until(|| super::super::thinks_with::offered(desk.state())["active"]["pick"] == pick);
+        };
+        let gets = |words: &str, answer: &str| {
+            let app = desk.state().subscribe_ws().1;
+            desk.asks(words);
+            until(|| app.try_iter().any(|event| event.contains(answer)));
+        };
+        gets("Remember Kyoto.", "I'll remember Kyoto.");
+        picks("other:my-model");
+        gets("What did I say?", "I'll remember Kyoto.");
+        let read: String = asked.lock().unwrap().iter().filter(|q| q.what.ends_with("/chat/completions")).map(|q| q.json()["messages"].to_string()).collect();
+        assert!(read.contains("What did I say?") && !read.contains("Remember Kyoto."), "{read}");
+        picks("mine:my-model");
+        gets("What did I say?", "You said Kyoto.");
+    }
+
+    #[test]
+    fn nobody_picked_uses_only_the_local_small_model_at_its_address() {
+        let (makers, asked) = own_server();
+        let desk = Desk::new(None, makers);
+        let (see, prompts) = std::sync::mpsc::channel();
+        desk.state().litert_coreai().stand_in(move |prompt| {
+            see.send(prompt.to_owned()).unwrap();
+            std::thread::sleep(Duration::from_millis(950));
+            Ok("<think>not aloud</think> Hello from this Mac.".into())
+        });
+        let app = desk.state().subscribe_ws().1;
+        let out = desk.asks("Hello?");
+        assert_eq!(out.actors_woken.len(), 1, "{out:?}");
+        desk.hears(super::super::thinks_with::line("preparing"));
+        until(|| app.try_iter().any(|event| event.contains("Hello from this Mac.")));
+        desk.hears("Hello from this Mac.");
+        let prompt = prompts.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(prompt.starts_with(super::super::thinks_with::HOW_IT_TALKS));
+        assert!(prompt.ends_with("\nAssistant:") && prompt.contains("User: ") && prompt.contains("Hello?"), "{prompt}");
+        assert!(asked.lock().unwrap().is_empty(), "the built-in model takes priority");
+
+        let url = format!("http://{}/v1/chat/completions", desk.daemon.http_addr());
+        let model = super::super::thinks_with::on_this_mac()["model"].clone();
+        let body = json!({ "model": model, "messages": [
+            { "role": "system", "content": "Be brief." },
+            { "role": "user", "content": "First question." },
+            { "role": "assistant", "content": "First answer." },
+            { "role": "user", "content": "Next question." }
+        ]});
+        let request = |body: &Value, headers: &[(&str, &str)]| {
+            simple_json_request(&url, "POST", &body.to_string(), headers, Duration::from_secs(3)).unwrap()
+        };
+        assert_eq!(request(&body, &[("Origin", "https://foreign.example")]).0, 403);
+        assert_eq!(request(&json!({ "model": "another-model" }), &[]).0, 404);
+        assert!(prompts.try_recv().is_err(), "forbidden requests never reach the model");
+        let (status, answer) = request(&body, &[]);
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["choices"][0]["message"]["content"], "Hello from this Mac.");
+        assert_eq!(prompts.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "Be brief.\nUser: First question.\nAssistant: First answer.\nUser: Next question.\nAssistant:");
+    }
+
+    #[test]
+    fn nobody_picked_hears_when_the_small_model_fails_to_load() {
+        let desk = Desk::new(None, json!([]));
+        desk.state().litert_coreai().stand_in(|_| Err("internal error".into()));
+        assert_eq!(desk.asks("Hello?").actors_woken.len(), 1);
+        desk.hears(super::super::thinks_with::line("load"));
+        let event = desk.state().list_desk_events(None, None)["events"].as_array().unwrap().iter()
+            .find(|event| event["text"] == super::super::thinks_with::line("load")).unwrap().clone();
+        assert_eq!(event["opens"], "screen:xdive/pane-models");
+    }
+
+    #[test]
+    fn nobody_picked_does_not_ask_a_company_even_with_its_key() {
+        let (url, asked) = server_at("127.0.0.1", |_| (200, br#"{"data":[{"id":"some-model"}]}"#.to_vec()));
+        let key = "XDIVE_TEST_COMPANY_ONLY_API_KEY";
+        std::env::set_var(key, "test-key");
+        let desk = Desk::new(None, json!([]));
+        desk.state().voice_runtime().model_lists.stand_in("company-only", &json!({
+            "company": "Company", "chat_path": "/chat/completions", "base_url": url, "key_env": [key]
+        }));
+        assert!(!desk.state().has_configured_local_voice_llm());
+        desk.gets_reason("missing");
+        std::env::remove_var(key);
+        assert!(asked.lock().unwrap().is_empty(), "automatic discovery never contacts the company");
+    }
+
+    #[test]
+    fn nobody_picked_keeps_the_words_at_home() {
+        for (address, is_at_home) in [
+            ("http://127.0.0.1:9", true), ("http://192.168.1.20:8080/v1", true), ("http://100.80.1.2:1234/v1", true), ("http://studio.local:1234/v1", true),
+            ("https://api.a-company-we-dont-know.example/v1", false), ("https://8.8.8.8/v1", false),
+        ] {
+            let there = crate::surfaces_party::classify_origin_reach_scope(address).reach_scope;
+            assert_eq!(matches!(there.as_str(), "loopback" | "lan"), is_at_home, "{address}: {there}");
+        }
+        // They added this one, but it stands somewhere on the internet. It waits until they pick it.
+        let desk = Desk::new(None, json!([{ "id": "far", "base_url": "https://api.a-company-we-dont-know.example/v1" }]));
+        desk.gets_reason("missing");
+    }
+
+    /// The first of their servers never says which models it has.
+    #[test]
+    fn a_server_that_is_off_holds_up_nobody() {
+        let (makers, _asked) = own_server();
+        let mut makers = makers.as_array().unwrap().clone();
+        let (off, _) = server_at("127.0.0.1", |_| { std::thread::sleep(Duration::from_secs(30)); (200, Vec::new()) });
+        makers.insert(0, json!({ "id": "off", "label": "Off", "base_url": off }));
+        let desk = Desk::new(None, Value::Array(makers));
+        let began = Instant::now();
+        assert_eq!(desk.asks("Remember Kyoto.").actors_woken.len(), 1);
+        assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
+        desk.hears("I'll remember Kyoto.");
+    }
+
+    #[test]
+    fn nobody_picked_can_use_a_local_program_if_own_servers_have_no_chat_model() {
+        let (own, asked_own) = server_at("127.0.0.1", |_| (200, br#"{"data":[{"id":"text-embedding"}]}"#.to_vec()));
+        let (local, asked_local) = server_at("127.0.0.1", |q| {
+            let body = if q.what.ends_with("/models") {
+                json!({"data":[{"id":"local-model"}]})
+            } else {
+                json!({"choices":[{"message":{"content":"Here on this Mac."}}]})
+            };
+            (200, body.to_string().into_bytes())
+        });
+        let desk = Desk::new(None, json!([{ "id": "embeds", "base_url": own }]));
+        desk.state().voice_runtime().model_lists.stand_in("local-program", &json!({
+            "chat_path": "/chat/completions", "base_url": local
+        }));
+        assert_eq!(desk.asks("Hello?").actors_woken.len(), 1);
+        desk.hears("Here on this Mac.");
+        assert_eq!(asked_own.lock().unwrap().len(), 1);
+        assert_eq!(asked_local.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn nobody_picked_does_not_replace_a_gone_pick() {
+        let (makers, asked) = own_server();
+        let desk = Desk::new(Some("gone:model"), makers);
+        desk.gets_reason("gone");
+        assert!(asked.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn concurrent_merge_coordinator_config_preserves_all_keys() {

@@ -1314,6 +1314,8 @@ fn check_loadable(_: &Path) -> Result<(), String> {
 /// Lazily spawns its dedicated inference thread on first call so daemon startup pays zero cost
 /// when CoreAI is unused or unavailable.
 pub struct LiteRtHandle {
+    #[cfg(test)]
+    stand_in: OnceLock<Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>>,
     fixed: Option<LiteRtPaths>,
     rediscover: bool,
     ready: OnceLock<LiteRtPaths>,
@@ -1346,6 +1348,8 @@ impl LiteRtHandle {
             last_error: None,
         };
         Self {
+            #[cfg(test)]
+            stand_in: OnceLock::new(),
             fixed: paths,
             rediscover: false,
             ready: OnceLock::new(),
@@ -1362,6 +1366,8 @@ impl LiteRtHandle {
     /// Cache a success for this worker's lifetime. A miss only postpones the next
     /// discovery, so a model downloaded after launch works on the next turn.
     pub fn is_available(&self) -> bool {
+        #[cfg(test)]
+        if self.stand_in.get().is_some() { return true; }
         self.probe_at(Instant::now(), || {
             if !self.rediscover && self.fixed.is_none() { return Ok(None); }
             // Both binaries weak-link the framework. The loader alone can accept
@@ -1672,10 +1678,14 @@ impl LiteRtHandle {
 
     /// Generate text via a fresh CoreAI conversation and wait for stream completion.
     pub fn generate_text(&self, prompt: &str, max_output_tokens: i32) -> Result<String, String> {
-        self.generate_with_progress(prompt, max_output_tokens, || {})
-    }
-
-    pub(crate) fn generate_with_progress(&self, prompt: &str, max_output_tokens: i32, waiting: impl FnOnce()) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(generate) = self.stand_in.get() {
+            let answer = generate(prompt);
+            if answer.is_ok() {
+                self.status.lock().unwrap().loaded = true;
+            }
+            return answer;
+        }
         let tx = self.ensure_worker()?;
         let (reply, rx) = mpsc::channel();
         tx.send(WorkerCmd::GenerateText {
@@ -1685,31 +1695,14 @@ impl LiteRtHandle {
             reply,
         })
         .map_err(|_| "LiteRT worker thread stopped".to_string())?;
-        wait_for_text(rx, Duration::from_millis(700), || {
-            if !self.status().loaded { waiting(); }
-        })
+        rx.recv_timeout(Duration::from_secs(100))
+            .map_err(|why| format!("Voice worker: {why}"))?.map(|(text, _)| text)
     }
-}
 
-fn wait_for_text(rx: mpsc::Receiver<Result<(String, f64), String>>, after: Duration, waiting: impl FnOnce()) -> Result<String, String> {
-    let result = match rx.recv_timeout(after) {
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            waiting();
-            rx.recv_timeout(Duration::from_secs(100))
-        }
-        other => other,
-    };
-    result.map_err(|why| format!("Voice worker: {why}"))?.map(|(text, _)| text)
-}
-
-#[test]
-fn a_slow_start_gets_one_update_then_the_original_answer() {
-    let (tx, rx) = mpsc::channel();
-    let answer = wait_for_text(rx, Duration::ZERO, || tx.send(Ok(("Ready".into(), 1.0))).unwrap());
-    assert_eq!(answer.as_deref(), Ok("Ready"));
-    let (tx, rx) = mpsc::channel();
-    tx.send(Ok(("Already awake".into(), 1.0))).unwrap();
-    assert!(wait_for_text(rx, Duration::ZERO, || panic!("already answered")).is_ok());
+    #[cfg(test)]
+    pub(crate) fn stand_in(&self, generate: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) {
+        assert!(self.stand_in.set(Box::new(generate)).is_ok());
+    }
 }
 
 impl Drop for LiteRtHandle {

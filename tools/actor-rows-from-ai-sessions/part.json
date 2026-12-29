@@ -11,6 +11,7 @@
     "do-work/rust/src/doing.rs",
     "do-work/rust/src/lib.rs",
     "do-work/rust/src/main.rs",
+    "do-work/rust/src/record.rs",
     "do-work/rust/src/store.rs",
     "do-work/what-each-ai-thread-is-doing.mjs",
     "part.json",

@@ -76,8 +76,7 @@ fn load_dispatch_and_routing_data(config_dir: Option<&Path>) -> (Value, Value) {
         return (default_dispatch, default_routing);
     };
     let dispatch = load_cached_json(&dir.join("dispatch-or-spawn.json")).unwrap_or(default_dispatch);
-    let routing = load_cached_json(&dir.join("line-routing.json")).unwrap_or(default_routing);
-    (dispatch, routing)
+    (dispatch, default_routing)
 }
 
 fn val_to_js_string(v: Option<&Value>) -> String {

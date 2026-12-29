@@ -163,13 +163,60 @@ pub(crate) enum WsFrameEx {
     Close(u16, String),
 }
 
-fn read_exact_bytes(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
-    stream.read_exact(buf)
+fn read_exact_mid_frame(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
+    stream.read_exact(buf).map_err(|e| {
+        if matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ) {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "websocket mid-frame read timeout",
+            )
+        } else {
+            e
+        }
+    })
 }
 
 pub(crate) fn read_ws_frame_ex(stream: &mut TcpStream) -> io::Result<Option<WsFrameEx>> {
+    read_ws_frame_ex_with_mid_timeout(stream, WS_READ_TIMEOUT)
+}
+
+/// Read one RFC 6455 frame safely even when the caller uses a short idle `SO_RCVTIMEO` (e.g. 250ms):
+/// - ONLY byte 0 is read under the caller's idle timeout, so `WouldBlock`/`TimedOut` can ONLY be
+///   returned at a clean 0-byte frame boundary.
+/// - Once byte 0 has been consumed, the socket timeout is raised to `mid_frame_timeout` (always
+///   restored before return) and any mid-frame timeout is converted into fatal `InvalidData` so
+///   callers never resume mid-frame and corrupt framing.
+pub(crate) fn read_ws_frame_ex_with_mid_timeout(
+    stream: &mut TcpStream,
+    mid_frame_timeout: Duration,
+) -> io::Result<Option<WsFrameEx>> {
     let mut hdr = [0u8; 2];
-    match read_exact_bytes(stream, &mut hdr) {
+    loop {
+        match stream.read(&mut hdr[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(1) => break,
+            Ok(_) => unreachable!(),
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+
+    let prev_timeout = stream.read_timeout().ok().flatten();
+    let _ = stream.set_read_timeout(Some(mid_frame_timeout));
+    let res = read_ws_frame_after_first_byte(stream, hdr[0]);
+    let _ = stream.set_read_timeout(prev_timeout);
+    res
+}
+
+fn read_ws_frame_after_first_byte(
+    stream: &mut TcpStream,
+    byte0: u8,
+) -> io::Result<Option<WsFrameEx>> {
+    let mut hdr = [byte0, 0u8];
+    match read_exact_mid_frame(stream, &mut hdr[1..2]) {
         Ok(()) => {}
         Err(ref e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
@@ -180,11 +227,11 @@ pub(crate) fn read_ws_frame_ex(stream: &mut TcpStream) -> io::Result<Option<WsFr
     let mut payload_len = (hdr[1] & 0x7F) as usize;
     if payload_len == 126 {
         let mut ext = [0u8; 2];
-        read_exact_bytes(stream, &mut ext)?;
+        read_exact_mid_frame(stream, &mut ext)?;
         payload_len = u16::from_be_bytes(ext) as usize;
     } else if payload_len == 127 {
         let mut ext = [0u8; 8];
-        read_exact_bytes(stream, &mut ext)?;
+        read_exact_mid_frame(stream, &mut ext)?;
         let len64 = u64::from_be_bytes(ext);
         if len64 > MAX_FRAME_BYTES as u64 {
             return Err(io::Error::new(
@@ -204,7 +251,7 @@ pub(crate) fn read_ws_frame_ex(stream: &mut TcpStream) -> io::Result<Option<WsFr
 
     let mask_key = if masked {
         let mut m = [0u8; 4];
-        read_exact_bytes(stream, &mut m)?;
+        read_exact_mid_frame(stream, &mut m)?;
         Some(m)
     } else {
         None
@@ -212,7 +259,7 @@ pub(crate) fn read_ws_frame_ex(stream: &mut TcpStream) -> io::Result<Option<WsFr
 
     let mut payload = vec![0u8; payload_len];
     if payload_len > 0 {
-        read_exact_bytes(stream, &mut payload)?;
+        read_exact_mid_frame(stream, &mut payload)?;
     }
     if let Some(m) = mask_key {
         for (i, b) in payload.iter_mut().enumerate() {
@@ -430,5 +477,84 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
             }
             Err(_) => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn read_ws_frame_ex_handles_idle_timeout_split_frame_and_fatal_mid_frame_stall() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ws test listener");
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut srv, _) = listener.accept().unwrap();
+            let idle = Duration::from_millis(80);
+            srv.set_read_timeout(Some(idle)).unwrap();
+
+            // 1. Clean 0-byte idle boundary returns WouldBlock/TimedOut and preserves timeout.
+            let idle_err = read_ws_frame_ex_with_mid_timeout(&mut srv, Duration::from_secs(2))
+                .expect_err("idle wait must time out at 0-byte boundary");
+            assert!(
+                matches!(
+                    idle_err.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ),
+                "unexpected idle error kind: {idle_err:?}"
+            );
+            assert_eq!(srv.read_timeout().unwrap(), Some(idle));
+
+            // 2. Split frame: byte 0 arrives immediately, rest arrives 150ms later (>80ms idle timeout).
+            //    Must parse intact WITHOUT desynchronizing, and restore 80ms timeout on return!
+            let frame = read_ws_frame_ex_with_mid_timeout(&mut srv, Duration::from_secs(2))
+                .expect("split frame must succeed under mid-frame timeout")
+                .expect("expected Some(Text)");
+            match frame {
+                WsFrameEx::Text(t) => assert_eq!(t, "split-ok"),
+                other => panic!("expected Text(\"split-ok\"), got {other:?}"),
+            }
+            assert_eq!(srv.read_timeout().unwrap(), Some(idle));
+
+            // 3. Stalled mid-frame: byte 0 arrives, remaining header/payload stalls past mid_frame_timeout.
+            //    Must return fatal InvalidData (NEVER WouldBlock/TimedOut!) so caller drops connection.
+            let stall_err = read_ws_frame_ex_with_mid_timeout(&mut srv, Duration::from_millis(80))
+                .expect_err("stalled mid-frame must error");
+            assert_eq!(
+                stall_err.kind(),
+                io::ErrorKind::InvalidData,
+                "mid-frame stall must be fatal InvalidData, not resumable timeout: {stall_err:?}"
+            );
+            assert_eq!(srv.read_timeout().unwrap(), Some(idle));
+        });
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        let _ = client.set_nodelay(true);
+        // Let step 1 time out cleanly at 0-byte boundary.
+        thread::sleep(Duration::from_millis(120));
+
+        // Step 2: send a masked client Text frame for "split-ok" split right after byte 0!
+        let payload = b"split-ok";
+        let mask = [0x12u8, 0x34, 0x56, 0x78];
+        let mut wire = vec![0x81u8, 0x80 | (payload.len() as u8)];
+        wire.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            wire.push(b ^ mask[i & 3]);
+        }
+        client.write_all(&wire[..1]).unwrap();
+        client.flush().unwrap();
+        thread::sleep(Duration::from_millis(150));
+        client.write_all(&wire[1..]).unwrap();
+        client.flush().unwrap();
+
+        // Step 3: send ONLY byte 0 of next frame and stall!
+        client.write_all(&[0x81u8]).unwrap();
+        client.flush().unwrap();
+        thread::sleep(Duration::from_millis(200));
+        drop(client);
+        server.join().unwrap();
     }
 }

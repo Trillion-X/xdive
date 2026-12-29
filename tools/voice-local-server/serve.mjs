@@ -12,6 +12,7 @@
 //   POST /v1/audio/speech         { input, voice?, response_format?: "wav"|"pcm", stream?: bool } -> audio/wav or audio/pcm
 //   POST /v1/audio/speech/stream  { input, voice?, response_format?: "pcm"|"wav" } -> chunked non-blocking audio stream
 //   POST /v1/audio/say            { input, voice? } -> plays via native CoreAudio (or configured backend), returns timing
+//   POST /v1/audio/ready          { input, voice? } -> makes a line that will be said soon, so its `say` begins at once; answers at once
 //   POST /v1/audio/volume         { volume: 0..1 } -> changes the line playing now; `say` takes { volume } for its own line
 //   POST /v1/audio/hold           pauses active playback at the current frame/sentence (PR #40 V4.1) -> { held: true }
 //   POST /v1/audio/resume         resumes held playback from where it paused (PR #40 V4.1) -> { held: false }
@@ -589,6 +590,29 @@ function startServer() {
       return { out: played, voice: answer.voice, seconds: answer.seconds == null ? undefined : answer.seconds / rest, took_seconds: answer.took_seconds, speed };
     }
 
+    // The sounds of lines that come next, the newest few, each for one saying.
+    const ready = new Map();
+    const throwAway = sound => sound.then(made => rmSync(made.out, { force: true }), () => {});
+    function makeReady(text, asked) {
+      for (const part of sentences(text)) {
+        const line = JSON.stringify([part, asked]);
+        if (ready.has(line)) continue;
+        ready.set(line, makeSound(part, asked));
+        ready.get(line).catch(() => {});
+        if (ready.size <= 8) continue;
+        const [oldest, sound] = ready.entries().next().value;
+        ready.delete(oldest);
+        throwAway(sound);
+      }
+      return { ok: true };
+    }
+    function soundOf(part, asked) {
+      const line = JSON.stringify([part, asked]);
+      const sound = ready.get(line);
+      ready.delete(line);
+      return sound ? sound.catch(() => makeSound(part, asked)) : makeSound(part, asked);
+    }
+
     function sayAloud(text, asked, volume) {
       return playback.enqueue(async mine => {
         if (mine !== playback.generation) return { stopped: true, backend: playback.backend };
@@ -597,10 +621,10 @@ function startServer() {
         let first = null;
         let seconds = 0;
         let voice = null;
-        let next = makeSound(parts[0], asked);
+        let next = soundOf(parts[0], asked);
         for (let i = 0; i < parts.length && next; i += 1) {
           const sound = await next;
-          next = i + 1 < parts.length && mine === playback.generation ? makeSound(parts[i + 1], asked) : null;
+          next = i + 1 < parts.length && mine === playback.generation ? soundOf(parts[i + 1], asked) : null;
           next?.catch(() => {});
           try {
             if (mine !== playback.generation) break;
@@ -610,7 +634,7 @@ function startServer() {
             await playback.playFile(sound.out, sound.seconds, mine);
           } finally { rmSync(sound.out, { force: true }); }
         }
-        next?.then(sound => rmSync(sound.out, { force: true }), () => {});
+        if (next) throwAway(next);
         return {
           voice,
           seconds,
@@ -758,6 +782,12 @@ function startServer() {
           const input = await body(request);
           return reply(response, 200, await sayAloud(words(input), input.voice || null, volumeOf(input.volume)));
         }
+        if (route === 'POST /v1/audio/ready') {
+          const input = await body(request);
+          const line = words(input);
+          await pickVoice(input.voice || null);
+          return reply(response, 200, makeReady(line, input.voice || null));
+        }
         if (route === 'POST /v1/audio/speech/stream') {
           const input = await body(request);
           const format = String(input.response_format || PLAYBACK.stream?.default_format || 'pcm').toLowerCase();
@@ -788,8 +818,8 @@ function startServer() {
       }
     });
 
-    process.on('SIGTERM', () => { playback.close(); warm?.close(); server.close(() => process.exit(0)); });
-    process.on('SIGINT', () => { playback.close(); warm?.close(); server.close(() => process.exit(0)); });
+    process.on('SIGTERM', () => { playback.close(); ready.forEach(throwAway); warm?.close(); server.close(() => process.exit(0)); });
+    process.on('SIGINT', () => { playback.close(); ready.forEach(throwAway); warm?.close(); server.close(() => process.exit(0)); });
 
     server.listen(port, '127.0.0.1', () => currentRows().then(
       async () => {

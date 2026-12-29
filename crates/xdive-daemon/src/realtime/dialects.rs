@@ -17,7 +17,7 @@ use super::transport::{
     TransportError, TransportRegistry, TxWakeup, VideoFrame,
 };
 use super::ws_client::{
-    base64_decode, base64_encode, connect_ws, read_server_ws_frame, spawn_tls_io_actor,
+    base64_decode, base64_encode, connect_ws_cancellable, read_server_ws_frame, spawn_tls_io_actor,
     ClientWsStream, ControlCmd, Pattern60Sender, Pattern60WriterConfig, WsMessage,
 };
 use crate::voice::clause_fsm::TurnCancelToken;
@@ -53,7 +53,8 @@ pub trait DialectCodec: Send + Sync {
         result: &Value,
         is_error: bool,
     ) -> Vec<String>;
-    fn encode_cancel(&self, desc: &TransportAdapterDescriptor, reason: &str) -> Option<String>;
+    /// `answer` is the one to stop, by the name its server gives it, when it's known. A stop may arrive when the next one has begun.
+    fn encode_cancel(&self, desc: &TransportAdapterDescriptor, answer: Option<&str>) -> Option<String>;
     fn build_keepalive(&self, desc: &TransportAdapterDescriptor) -> Option<String>;
 
     /// Decode one inbound JSON text frame into 0..N normalized `RealtimeEvent`s, optionally
@@ -75,13 +76,86 @@ pub struct DialectDecodeState {
     pub audio_appended: bool,
     pub sent_image_item_ids: Vec<String>,
     pub next_item_seq: u64,
+    /// The answer that is coming now, by the name its server gives it. Empty for a server that gives none.
+    pub answer: Option<String>,
+    /// The one that came last, also when it's over.
+    pub last: Option<String>,
+    /// The answers that were told to stop. What still comes of them is thrown away.
+    pub hushed: Vec<String>,
+    /// When that was. None once the server has heard something new.
+    pub stopped: Option<Instant>,
+    /// Whose message was read last, and whether that answer begins or is over with it.
+    pub message_of: String,
+    pub answer_begins: bool,
+    pub answer_over: bool,
+    /// What a stopped answer still wanted to have done.
+    pub not_done: Vec<String>,
 }
+
+/// What a server hears about a tool call of an answer they stopped.
+const THEY_STOPPED_IT: &str = "Not done: they stopped you.";
+
+/// The source of `Interrupted` when an answer that xdive itself told to stop is over.
+pub const HUSHED: &str = "hushed";
+
+/// What comes this soon after an answer was stopped still belongs to it, whatever its name is, unless the server has heard something new.
+const SAME_BREATH: Duration = Duration::from_secs(1);
 
 impl DialectDecodeState {
     /// Guard against trailing `turnComplete` arriving right after `interrupted`
     /// (`!std::mem::take(&mut self.interrupted)` invariant from DeskDive `gemini_live.rs`).
     pub fn should_emit_turn_complete(&mut self) -> bool {
         !std::mem::take(&mut self.interrupted)
+    }
+
+    /// Since `at` the answer that came last is thrown away, the next one isn't. One that is over may still ask for something, if it has a name.
+    pub fn hush(&mut self, at: Instant) {
+        if self.answer.is_some() {
+            self.stopped = Some(at);
+        }
+        self.hushed.extend(self.last.clone().filter(|name| self.answer.is_some() || !name.is_empty()));
+    }
+
+    /// What a message says once everything of a hushed answer is taken out.
+    pub fn still_wanted(&mut self, events: Vec<RealtimeEvent>) -> Vec<RealtimeEvent> {
+        let (mut of, is_over) = (std::mem::take(&mut self.message_of), std::mem::take(&mut self.answer_over));
+        if of.is_empty() {
+            of = self.answer.clone().unwrap_or_default();
+        }
+        let is_said = |ev: &RealtimeEvent| matches!(ev, RealtimeEvent::AudioOut { .. } | RealtimeEvent::TranscriptOut { .. });
+        // The server has heard them to the end, so what it says next is an answer to that.
+        if events.iter().any(|ev| matches!(ev, RealtimeEvent::UserActivity { active: false } | RealtimeEvent::TranscriptIn { .. })) {
+            self.stopped = None;
+        }
+        let begins = std::mem::take(&mut self.answer_begins) || (events.iter().any(is_said) && self.answer.as_ref() != Some(&of));
+        if begins && !is_over {
+            // Some servers only close the answer when they are told to stop, and say the rest of it under a new name.
+            let is_the_rest = self.stopped.take().is_some_and(|at| at.elapsed() < SAME_BREATH);
+            self.hushed.retain(|name| !name.is_empty() && *name != of);
+            self.hushed.extend(is_the_rest.then(|| of.clone()));
+            (self.answer, self.last) = (Some(of.clone()), Some(of.clone()));
+        }
+        let is_hushed = self.hushed.iter().any(|name| *name == of || (is_over && name.is_empty()));
+        // Without a name, or with a new one, a tool call in the same breath belongs to it, too.
+        let does_nothing = is_hushed || (self.answer.is_none() && self.stopped.is_some_and(|at| at.elapsed() < SAME_BREATH));
+        self.not_done.extend(events.iter().filter_map(|ev| match ev {
+            RealtimeEvent::ToolCall { call_id, .. } if does_nothing => Some(call_id.clone()),
+            _ => None,
+        }));
+        if is_over {
+            self.answer = None;
+            self.hushed.retain(|name| !name.is_empty());
+        }
+        if self.needs_reconnect {
+            (self.answer, self.last, self.stopped) = (None, None, None); // the new connection begins with a new answer
+            self.hushed.clear();
+        }
+        if !is_hushed { return events; }
+        events.into_iter().filter(|ev| !is_said(ev)).map(|ev| match ev {
+            RealtimeEvent::Interrupted { .. } => RealtimeEvent::Interrupted { source: HUSHED.to_string() },
+            RealtimeEvent::TurnComplete if is_over => RealtimeEvent::Interrupted { source: HUSHED.to_string() },
+            other => other,
+        }).collect()
     }
 }
 
@@ -237,8 +311,11 @@ impl DialectCodec for OpenAiRealtimeDialect {
         out
     }
 
-    fn encode_cancel(&self, _desc: &TransportAdapterDescriptor, _reason: &str) -> Option<String> {
-        Some(json!({ "type": "response.cancel" }).to_string())
+    fn encode_cancel(&self, _desc: &TransportAdapterDescriptor, answer: Option<&str>) -> Option<String> {
+        Some(match answer {
+            Some(name) => json!({ "type": "response.cancel", "response_id": name }),
+            None => json!({ "type": "response.cancel" }),
+        }.to_string())
     }
 
     fn build_keepalive(&self, _desc: &TransportAdapterDescriptor) -> Option<String> {
@@ -255,6 +332,7 @@ impl DialectCodec for OpenAiRealtimeDialect {
             return Vec::new();
         };
         let ev_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        state.message_of = v["response_id"].as_str().or_else(|| v["response"]["id"].as_str()).unwrap_or("").to_string();
         let custom_fc = desc
             .session_policy
             .function_call_event
@@ -285,6 +363,10 @@ impl DialectCodec for OpenAiRealtimeDialect {
         }
 
         match ev_type {
+            "response.created" => {
+                state.answer_begins = true;
+                Vec::new()
+            }
             "session.created" | "session.updated" => {
                 let sref = v
                     .get("session")
@@ -349,7 +431,7 @@ impl DialectCodec for OpenAiRealtimeDialect {
                 }
             }
             "input_audio_buffer.speech_started" => {
-                state.interrupted = true;
+                state.interrupted |= state.answer.is_some(); // else the next one that is over would go unnoticed
                 vec![
                     RealtimeEvent::UserActivity { active: true },
                     RealtimeEvent::Interrupted {
@@ -361,6 +443,7 @@ impl DialectCodec for OpenAiRealtimeDialect {
                 vec![RealtimeEvent::UserActivity { active: false }]
             }
             "response.cancelled" | "response.interrupted" => {
+                if state.answer.is_none() { return Vec::new(); } // nothing was under way, so no end of it comes either
                 state.interrupted = true;
                 vec![RealtimeEvent::Interrupted {
                     source: "server".to_string(),
@@ -378,7 +461,12 @@ impl DialectCodec for OpenAiRealtimeDialect {
                 }]
             }
             "response.done" => {
+                state.answer_over = true;
                 if state.should_emit_turn_complete() {
+                    // The server gave way by itself, so what the app still has of it must not be played either.
+                    if v["response"]["status"] == "cancelled" {
+                        return vec![RealtimeEvent::Interrupted { source: "server".to_string() }];
+                    }
                     let mut events = Vec::new();
                     if let Some(u) = v.get("response").and_then(|r| r.get("usage")) {
                         events.push(RealtimeEvent::Usage {
@@ -547,7 +635,7 @@ impl DialectCodec for GeminiBidiDialect {
         .to_string()]
     }
 
-    fn encode_cancel(&self, _desc: &TransportAdapterDescriptor, _reason: &str) -> Option<String> {
+    fn encode_cancel(&self, _desc: &TransportAdapterDescriptor, _answer: Option<&str>) -> Option<String> {
         None
     }
 
@@ -616,7 +704,9 @@ impl DialectCodec for GeminiBidiDialect {
         }
 
         if let Some(sc) = v.get("serverContent") {
-            if sc.get("interrupted").and_then(|x| x.as_bool()).unwrap_or(false) {
+            let says = |what: &str| sc.get(what).and_then(|x| x.as_bool()).unwrap_or(false);
+            state.answer_over = says("interrupted") || says("turnComplete");
+            if says("interrupted") {
                 state.interrupted = true;
                 events.push(RealtimeEvent::Interrupted {
                     source: "server".to_string(),
@@ -673,7 +763,7 @@ impl DialectCodec for GeminiBidiDialect {
                 }
             }
             // Race guard: suppress trailing `turnComplete` if `interrupted` fired right before it!
-            if sc.get("turnComplete").and_then(|x| x.as_bool()).unwrap_or(false)
+            if says("turnComplete")
                 && state.should_emit_turn_complete()
             {
                 events.push(RealtimeEvent::TurnComplete);
@@ -801,7 +891,7 @@ impl DialectCodec for GeminiInteractionsDialect {
         .to_string()]
     }
 
-    fn encode_cancel(&self, _desc: &TransportAdapterDescriptor, _reason: &str) -> Option<String> {
+    fn encode_cancel(&self, _desc: &TransportAdapterDescriptor, _answer: Option<&str>) -> Option<String> {
         None
     }
 
@@ -876,6 +966,7 @@ impl DialectCodec for GeminiInteractionsDialect {
                 if source == "user" && desc.session_policy.duplex_barge_in_on_user_transcript {
                     // Synthesize client duplex barge-in since Interactions API emits no server interrupted event.
                     state.interrupted = true;
+                    state.answer_over = true;
                     return vec![
                         RealtimeEvent::UserActivity { active: true },
                         RealtimeEvent::Interrupted {
@@ -923,11 +1014,13 @@ impl DialectCodec for GeminiInteractionsDialect {
             }
             "output.interrupted" => {
                 state.interrupted = true;
+                state.answer_over = true;
                 vec![RealtimeEvent::Interrupted {
                     source: "server".to_string(),
                 }]
             }
             "output.turn_complete" | "turn.complete" => {
+                state.answer_over = true;
                 if state.should_emit_turn_complete() {
                     vec![RealtimeEvent::TurnComplete]
                 } else {
@@ -950,6 +1043,40 @@ struct WsTransportState {
     resume_handle: Mutex<Option<String>>,
     system_prompt: Mutex<String>,
     tools: Mutex<Vec<LiveToolSpec>>,
+    /// When the answer that is coming now was told to stop. Whoever reads the next message throws the rest of it away.
+    hush: Mutex<Option<Instant>>,
+    /// Something was typed since. What comes next may answer that.
+    typed: AtomicBool,
+    /// The answer that came last, by its name.
+    last: Mutex<Option<String>>,
+}
+
+impl WsTransportState {
+    fn read(&self, codec: &dyn DialectCodec, desc: &TransportAdapterDescriptor, raw: &str, state: &mut DialectDecodeState) -> Vec<RealtimeEvent> {
+        if let Some(at) = self.hush.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            state.hush(at);
+        }
+        if self.typed.swap(false, Ordering::AcqRel) {
+            state.stopped = None;
+        }
+        let events = codec.decode_text(desc, raw, state);
+        let events = state.still_wanted(events);
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&state.last);
+        for call_id in state.not_done.drain(..).filter(|call_id| self.dedup.get(call_id).is_none()) {
+            self.dedup.insert(&call_id, json!({ "ok": false, "error": THEY_STOPPED_IT }));
+        }
+        events
+    }
+
+    /// What the server hears about a tool call that has its answer already. None when it still has to be carried out.
+    fn answered(&self, codec: &dyn DialectCodec, desc: &TransportAdapterDescriptor, call_id: &str, name: &str) -> Option<Vec<String>> {
+        let result = self.dedup.get(call_id)?;
+        let mut says = codec.encode_tool_result(desc, call_id, name, &result, false);
+        if result["error"] == THEY_STOPPED_IT {
+            says.truncate(1); // what follows would ask for another answer, and nobody wants one
+        }
+        Some(says)
+    }
 }
 
 pub struct WsRealtimeTransport {
@@ -1024,7 +1151,7 @@ impl RealtimeTransport for WsRealtimeTransport {
     ) -> Result<RealtimeEventReceiver, TransportError> {
         let url = self.desc.resolve_ws_url()?;
         let headers = build_auth_headers(&self.desc, &creds)?;
-        let ws = connect_ws(&url, &headers, Duration::from_secs(5))?;
+        let ws = connect_ws_cancellable(&url, &headers, Duration::from_secs(5), &cancel)?;
         let (ev_tx, ev_rx) = mpsc::channel::<RealtimeEvent>();
 
         let setup_json = self
@@ -1041,6 +1168,9 @@ impl RealtimeTransport for WsRealtimeTransport {
             resume_handle: Mutex::new(None),
             system_prompt: Mutex::new(system_prompt.to_string()),
             tools: Mutex::new(tools.to_vec()),
+            hush: Mutex::new(None),
+            typed: AtomicBool::new(false),
+            last: Mutex::default(),
         });
 
         let desc_rd = self.desc.clone();
@@ -1089,7 +1219,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                                     break;
                                 }
                                 Ok(Some(WsMessage::Text(txt))) => {
-                                    let events = codec_rd.decode_text(&desc_rd, &txt, &mut dstate);
+                                    let events = st_rd.read(&*codec_rd, &desc_rd, &txt, &mut dstate);
                                     if let Some(ref rh) = dstate.resume_handle {
                                         if let Ok(mut g) = st_rd.resume_handle.lock() {
                                             *g = Some(rh.clone());
@@ -1098,9 +1228,9 @@ impl RealtimeTransport for WsRealtimeTransport {
                                     for ev in events {
                                         if let RealtimeEvent::ToolCall { ref call_id, ref name, .. } = ev {
                                             metrics_rd.tool_calls.fetch_add(1, Ordering::Relaxed);
-                                            if let Some(cached) = st_rd.dedup.get(call_id) {
+                                            if let Some(says) = st_rd.answered(&*codec_rd, &desc_rd, call_id, name) {
                                                 metrics_rd.tool_dedup_hits.fetch_add(1, Ordering::Relaxed);
-                                                for out in codec_rd.encode_tool_result(&desc_rd, call_id, name, &cached, false) {
+                                                for out in says {
                                                     let _ = ctrl_tx_swap.try_send(ControlCmd::Text(out));
                                                 }
                                                 continue;
@@ -1116,7 +1246,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                                             if let Ok(ClientWsStream::Plain {
                                                 reader: new_rd,
                                                 writer: new_wr,
-                                            }) = connect_ws(&url_bg, &fresh_headers, Duration::from_secs(5))
+                                            }) = connect_ws_cancellable(&url_bg, &fresh_headers, Duration::from_secs(5), &cancel_bg)
                                             {
                                                 let prompt = st_rd.system_prompt.lock().map(|g| g.clone()).unwrap_or_default();
                                                 let tools_now = st_rd.tools.lock().map(|g| g.clone()).unwrap_or_default();
@@ -1128,9 +1258,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                                                 let _ = ctrl_tx_swap.try_send(ControlCmd::Text(setup_rot));
                                                 // Replay bounded mic audio so speech spoken during rotation isn't lost!
                                                 for chunk in audio_ring_bg.drain_replay() {
-                                                    if let Some(encoded) = codec_rd.encode_audio(&desc_rd, &chunk) {
-                                                        let _ = ctrl_tx_swap.try_send(ControlCmd::Text(encoded));
-                                                    }
+                                                    let _ = ctrl_tx_swap.try_send(ControlCmd::ReplayAudio(chunk));
                                                 }
                                                 reader = new_rd;
                                                 frag_opcode = None;
@@ -1205,7 +1333,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                                 false
                             }
                             WsMessage::Text(txt) => {
-                                let events = codec_cb.decode_text(&desc_cb, &txt, &mut dstate);
+                                let events = st_cb.read(&*codec_cb, &desc_cb, &txt, &mut dstate);
                                 if let Some(ref rh) = dstate.resume_handle {
                                     if let Ok(mut g) = st_cb.resume_handle.lock() {
                                         *g = Some(rh.clone());
@@ -1219,14 +1347,12 @@ impl RealtimeTransport for WsRealtimeTransport {
                                     } = ev
                                     {
                                         metrics_cb.tool_calls.fetch_add(1, Ordering::Relaxed);
-                                        if let Some(cached) = st_cb.dedup.get(call_id) {
+                                        if let Some(says) = st_cb.answered(&*codec_cb, &desc_cb, call_id, name) {
                                             metrics_cb
                                                 .tool_dedup_hits
                                                 .fetch_add(1, Ordering::Relaxed);
                                             if let Some(ctrl_tx) = ctrl_slot_cb.get() {
-                                                for out in codec_cb.encode_tool_result(
-                                                    &desc_cb, call_id, name, &cached, false,
-                                                ) {
+                                                for out in says {
                                                     let _ = ctrl_tx.try_send(ControlCmd::Text(out));
                                                 }
                                             }
@@ -1244,7 +1370,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                                         ctrl_slot_cb.get(),
                                     ) {
                                         if let Ok(ClientWsStream::Tls(new_tls)) =
-                                            connect_ws(&url_cb, &fresh_headers, Duration::from_secs(5))
+                                            connect_ws_cancellable(&url_cb, &fresh_headers, Duration::from_secs(5), &cancel)
                                         {
                                             let prompt = st_cb
                                                 .system_prompt
@@ -1274,12 +1400,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                                             let _ = ctrl_tx.try_send(ControlCmd::Text(setup_rot));
                                             if let Some(ring) = ring_slot_cb.get() {
                                                 for chunk in ring.drain_replay() {
-                                                    if let Some(encoded) =
-                                                        codec_cb.encode_audio(&desc_cb, &chunk)
-                                                    {
-                                                        let _ = ctrl_tx
-                                                            .try_send(ControlCmd::Text(encoded));
-                                                    }
+                                                    let _ = ctrl_tx.try_send(ControlCmd::ReplayAudio(chunk));
                                                 }
                                             }
                                         }
@@ -1326,6 +1447,16 @@ impl RealtimeTransport for WsRealtimeTransport {
         ring.wait_for_space(timeout)
     }
 
+    fn discard_revoked_input(&self) {
+        let state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = state.as_ref() {
+            let sender = st.sender.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(writer) = sender.as_ref() {
+                writer.audio_ring.discard_revoked_input();
+            }
+        }
+    }
+
     fn try_send_audio(&self, chunk: AudioChunk) -> Result<(), TransportError> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let st = g.as_ref().ok_or_else(|| {
@@ -1354,6 +1485,7 @@ impl RealtimeTransport for WsRealtimeTransport {
         let st = g.as_ref().ok_or_else(|| {
             TransportError::transient("E_NOT_CONNECTED", "transport not connected", "Call connect()")
         })?;
+        st.typed.store(true, Ordering::Release);
         let sg = st.sender.lock().unwrap_or_else(|e| e.into_inner());
         let s = sg.as_ref().ok_or_else(|| {
             TransportError::transient("E_NOT_CONNECTED", "writer not running", "Call connect()")
@@ -1383,14 +1515,16 @@ impl RealtimeTransport for WsRealtimeTransport {
         Ok(())
     }
 
-    fn cancel_response(&self, reason: &str) -> Result<(), TransportError> {
+    fn cancel_response(&self, _reason: &str) -> Result<(), TransportError> {
         self.metrics.cancelled_responses.fetch_add(1, Ordering::Relaxed);
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(st) = g.as_ref() else { return Ok(()) };
+        st.typed.store(false, Ordering::Release);
+        *st.hush.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let sg = st.sender.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = sg.as_ref() else { return Ok(()) };
-        s.bump_generation_and_flush_audio();
-        if let Some(cancel_json) = self.codec.encode_cancel(&self.desc, reason) {
+        let last = st.last.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|name| !name.is_empty());
+        if let Some(cancel_json) = self.codec.encode_cancel(&self.desc, last.as_deref()) {
             let _ = s.send_control(ControlCmd::Text(cancel_json));
         }
         Ok(())
@@ -1493,6 +1627,10 @@ impl RealtimeTransport for LocalCascadeTransport {
         self.audio_ring.wait_for_space(timeout)
     }
 
+    fn discard_revoked_input(&self) {
+        self.audio_ring.discard_revoked_input();
+    }
+
     fn try_send_audio(&self, chunk: AudioChunk) -> Result<(), TransportError> {
         if !self.is_connected() {
             return Err(TransportError::transient(
@@ -1544,7 +1682,6 @@ impl RealtimeTransport for LocalCascadeTransport {
 
     fn cancel_response(&self, reason: &str) -> Result<(), TransportError> {
         self.metrics.cancelled_responses.fetch_add(1, Ordering::Relaxed);
-        self.audio_ring.clear();
         if let Ok(g) = self.ev_tx.lock() {
             if let Some(ref tx) = *g {
                 let _ = tx.send(RealtimeEvent::Interrupted {
@@ -1680,8 +1817,8 @@ impl DialectCodec for OpenAiLiveSessionsDialect {
         .to_string()]
     }
 
-    fn encode_cancel(&self, desc: &TransportAdapterDescriptor, reason: &str) -> Option<String> {
-        OpenAiRealtimeDialect.encode_cancel(desc, reason)
+    fn encode_cancel(&self, desc: &TransportAdapterDescriptor, answer: Option<&str>) -> Option<String> {
+        OpenAiRealtimeDialect.encode_cancel(desc, answer)
     }
 
     fn build_keepalive(&self, desc: &TransportAdapterDescriptor) -> Option<String> {

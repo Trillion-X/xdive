@@ -129,6 +129,8 @@ impl SpeakerGateDecision {
 
 /// Minimum score required to cache sticky owner verification across an `utterance_epoch`.
 pub const STICKY_OWNER_CACHE_SCORE: f64 = 0.45;
+/// How close to the owner's saved voice is close enough, where the way they are heard doesn't say so itself.
+pub(super) const THEIRS_AT: f64 = 0.44;
 
 pub struct SpeakerGateEngine {
     wespeaker_session: Option<Mutex<Session>>,
@@ -561,7 +563,7 @@ impl SpeakerGateEngine {
 
     // A new microphone can lower the score. Keep the original decision for the speaker mark.
     fn on_this_microphone(&self, mut dec: SpeakerGateDecision, voice: &[f64], theirs_at: Option<f64>) -> SpeakerGateDecision {
-        if !dec.admitted && self.is_the_owners(voice, theirs_at.unwrap_or(0.44)) {
+        if !dec.admitted && self.is_the_owners(voice, theirs_at.unwrap_or(THEIRS_AT)) {
             dec.admitted = true;
             dec.is_me = true;
             dec.reason = "matched_owner_on_a_new_microphone".to_string();
@@ -573,6 +575,23 @@ impl SpeakerGateEngine {
     fn is_the_owners(&self, voice: &[f64], close_enough: f64) -> bool {
         let (mine, others) = self.closest(voice);
         mine >= close_enough && mine - others >= 0.05
+    }
+
+    /// How close this is to the owner's saved voice. 0 when somebody else's is as close, or when it can't be told.
+    pub(super) fn how_close(&self, state: &DaemonState, pcm_16k: &[i16]) -> f64 {
+        let (mine, others) = self.embed_16k(state, pcm_16k).map_or((0.0, 0.0), |voice| self.closest(&voice));
+        if mine - others >= 0.05 { mine } else { 0.0 }
+    }
+
+    /// Whether the owner goes on in `new`, after `before`, their last words. For a word or two no comparison tells that by itself, so three are added up:
+    /// how alike `new` is to `before` and to the saved voice, and whether it draws both together closer to that one or away from it. `usual`: how close
+    /// the owner is in this room, by how close they usually are. Measured with forty people: `who-goes-on-talking.py`.
+    pub(super) fn goes_on(&self, state: &DaemonState, before: &[i16], new: &[i16], usual: f64) -> (f64, f64) {
+        let [new, both, before] = [new, &[before, new].concat(), before].map(|pcm| self.embed_16k(state, pcm).ok().map(|voice| (self.closest(&voice), voice)));
+        let Some(((mine, others), voice)) = new else { return (0.0, 0.0) };
+        let close = if mine - others >= 0.05 { mine } else { 0.0 };
+        let (Some(((together, _), _)), Some(((earlier, _), last))) = (both, before) else { return (2.0 * close / usual, close) };
+        (cosine_similarity(&voice, &last) + close / usual + 3.0 * (together - earlier), close)
     }
 
     /// How close this voice is to the owner's saved samples, and to anyone else's.

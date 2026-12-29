@@ -72,6 +72,37 @@ test('say answers when the line has been heard, and lines keep their order', { s
   assert.deepEqual(heard, ['first', 'second']);
 });
 
+test('a line that was made ready begins at once, while the one before it is still being made too', { skip }, async () => {
+  const LINES = ['It is the deep drum, and nothing else comes close to it.', 'By far the best one we have.'];
+  const spoken = async (line) => ((await post('/v1/audio/speech', { input: line })).data.length - 44) / 48;
+  const lasts = [await spoken(LINES[0]), await spoken(LINES[1])];
+  const start = Date.now();
+  const first = post('/v1/audio/say', { input: LINES[0] });
+  await wait(20);
+  assert.deepEqual(JSON.parse((await post('/v1/audio/ready', { input: LINES[1] })).data), { ok: true });
+  assert.ok(Date.now() - start < 200, 'nobody waits until it is made');
+  await first;
+  const second = Date.now();
+  await post('/v1/audio/say', { input: LINES[1] });
+  const gap = Date.now() - second - lasts[1];
+  console.log(`the first took ${Math.round(second - start - lasts[0])} ms to begin, the next one ${Math.round(gap)} ms`);
+  assert.ok(gap < 60, `${gap} ms`);
+  assert.equal((await post('/v1/audio/ready', { input: ' ' })).status, 400);
+  // They went on talking, so what it was to say first is never said. Its new answer doesn't wait until that is made.
+  const begins = async (old) => {
+    const line = `By far, and that is ${old.length ? 'the second' : 'the first'} time I say so.`;
+    const lasts = await spoken(line);
+    for (const input of [...old, line]) await post('/v1/audio/ready', { input });
+    const asked = Date.now();
+    await post('/v1/audio/say', { input: line });
+    return Date.now() - asked - lasts;
+  };
+  const alone = await begins([]);
+  const behind = await begins([`${LINE} One.`, `${LINE} Two.`, `${LINE} Three.`]);
+  console.log(`made ready just before: ${Math.round(alone)} ms to begin, and ${Math.round(behind)} ms behind three lines nobody hears`);
+  assert.ok(behind < alone + 700, `${behind} ms`);
+});
+
 test('stop ends the line and the ones waiting, and the next line still speaks', { skip }, async () => {
   const lines = [post('/v1/audio/say', { input: LINE }), wait(50).then(() => post('/v1/audio/say', { input: LINE }))];
   await wait(1500);

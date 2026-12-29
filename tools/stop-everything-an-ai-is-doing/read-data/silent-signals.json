@@ -36,10 +36,8 @@
     },
     "mouthed_word": {
       "modality": "silent_speech_motion",
-      "pause_words": ["pause", "stop", "hold", "wait", "quiet"],
-      "resume_words": ["resume", "go", "continue", "unpause"],
       "min_confidence": 0.85,
-      "action": "word_directed"
+      "action": "user_trigger"
     },
     "lip_motion": {
       "modality": "camera_lips_live",

@@ -94,6 +94,10 @@ private func answer(_ head: String, _ body: Data, _ speaker: Speaker) async thro
         let (text, voice, speed) = try line()
         let whole = try await speaker.say(text, voice: voice, speed: speed, volume: Float(number("volume", 1, 0...1)), whileListening: ask["while_listening"] as? Bool == true)
         return try json(["voice": Voices.prefix + voice, "stopped": !whole])
+    case "POST /v1/audio/ready":
+        let (text, voice, speed) = try line()
+        await speaker.makeReady(text, voice: voice, speed: speed)
+        return try json(["ok": true])
     case "POST /v1/audio/speech":
         let (text, voice, speed) = try line()
         guard ["wav", nil].contains(ask["response_format"] as? String) else {

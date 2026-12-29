@@ -9,14 +9,24 @@ struct TriggerAction {
     let name: String
     /// The first is what gets saved. The service takes the others for the same thing.
     let ids: [String]
+    /// Required default JSON arguments when this preset is selected (e.g. `call_mic` -> `{"state":"mute"}`).
+    let defaultArgs: [String: JSONValue]
 
-    init(_ name: String, _ ids: String...) { (self.name, self.ids) = (name, ids) }
+    init(_ name: String, _ ids: String..., defaultArgs: [String: JSONValue] = [:]) {
+        self.name = name
+        self.ids = ids
+        self.defaultArgs = defaultArgs
+    }
 
     private static let everybody = TriggerAction("Open everything your AIs show", "show_everyone")
     static let groups = [
         [TriggerAction("Start or stop Live", "toggle_live", "talk.toggle"),
-         TriggerAction("Mute your mic", "pause_mic"),
-         TriggerAction("Stop xdive talking", "audio.mute_all"),
+         TriggerAction("End call", "call_end"),
+         TriggerAction("Leave call", "call_leave"),
+         TriggerAction("Mute your mic", "call_mic", "pause_mic", defaultArgs: ["state": .string("mute")]),
+         TriggerAction("Unmute your mic", "unmute_mic", "resume_mic"),
+         TriggerAction("Stop xdive talking", "call_voice_control", "audio.mute_all", defaultArgs: ["action": .string("stop_speaking")]),
+         TriggerAction("Stop Moments", "moments_stop"),
          TriggerAction("Stop everything", "control.emergency_stop")],
         [TriggerAction("Press “Allow”", "approve_pending", "decision.approve", "decision.confirm"),
          TriggerAction("Say no to a question", "dismiss_pending", "decision.dismiss")],
@@ -31,6 +41,14 @@ struct TriggerAction {
          TriggerAction("Right-click where you look", "pointer.secondary_click_at_gaze"),
          TriggerAction("Show or hide where you look", "gaze_cursor.toggle_visibility")],
     ]
+
+    /// Required default JSON arguments for a preset operation id (empty dictionary for ops without required args).
+    static func defaultArgs(for op: String) -> [String: JSONValue] {
+        let lower = op.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "call_mic" { return ["state": .string("mute")] }
+        if lower == "call_voice_control" { return ["action": .string("stop_speaking")] }
+        return groups.joined().first(where: { $0.ids.first?.lowercased() == lower })?.defaultArgs ?? [:]
+    }
 
     /// An action from somebody's own file keeps its own words: "workspace.open_daily_notes" is "Workspace · Open daily notes".
     static func name(of id: String) -> String {
@@ -56,53 +74,68 @@ struct TriggerAction {
     }
 }
 
-/// How somebody sets a trigger off. The case's name is what gets saved.
-enum TriggerKind: String, CaseIterable {
-    case voice_phrase, silent_speech, hand_gesture, hotkey, sound
+/// Open DATA trigger modality (zero closed enums!). Any custom string modality (e.g. `"midi_cc"`,
+/// `"eye_gesture"`, `"foot_pedal"`, `"voice_phrase"`) round-trips and renders cleanly without code edits.
+struct TriggerModality: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let symbol: String
 
-    var name: String {
-        switch self {
-        case .voice_phrase: return "Say"
-        case .silent_speech: return "Mouth"
-        case .hand_gesture: return "Hand"
-        case .hotkey: return "Keys"
-        case .sound: return "Sound"
-        }
-    }
+    static let customSentinelID = "__custom_modality__"
 
-    var symbol: String {
-        switch self {
-        case .voice_phrase: return "quote.bubble"
-        case .silent_speech: return "mouth"
-        case .hand_gesture: return "hand.raised"
-        case .hotkey: return "keyboard"
-        case .sound: return "hands.clap"
-        }
-    }
+    static let presets: [TriggerModality] = [
+        TriggerModality(id: "voice_phrase", name: "Say", symbol: "quote.bubble"),
+        TriggerModality(id: "silent_speech", name: "Mouth", symbol: "mouth"),
+        TriggerModality(id: "hand_gesture", name: "Hand", symbol: "hand.raised"),
+        TriggerModality(id: "eye_gesture", name: "Eye", symbol: "eye"),
+        TriggerModality(id: "hotkey", name: "Keys", symbol: "keyboard"),
+        TriggerModality(id: "sound", name: "Sound", symbol: "hands.clap"),
+        TriggerModality(id: "hardware_button", name: "Button", symbol: "button.horizontal"),
+    ]
 
     /// The hand gestures the camera recognises.
     static let hands = [(id: "pinch", name: "Pinch"), (id: "open_palm", name: "Open palm"), (id: "wrist_flick", name: "Wrist flick"),
                         (id: "two_finger_tap", name: "Two-finger tap"), (id: "point_and_hold", name: "Point and hold")]
+
+    static func resolve(_ rawModality: String) -> TriggerModality {
+        let normalized = rawModality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let preset = presets.first(where: { $0.id == normalized }) {
+            return preset
+        }
+        let pretty = normalized
+            .split { "_-.:".contains($0) }
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
+        return TriggerModality(id: normalized, name: pretty.isEmpty ? "Custom" : pretty, symbol: "bolt")
+    }
 }
 
 extension ProfileTriggerBinding {
-    var kind: TriggerKind? { TriggerKind(rawValue: modality.trimmingCharacters(in: .whitespaces).lowercased()) }
+    var normalizedModality: String {
+        modality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
 
-    /// The word, the gesture, the keys or the sound itself.
+    var modalityInfo: TriggerModality {
+        TriggerModality.resolve(modality)
+    }
+
+    /// The word, the gesture, the keys, the sound, or any custom sensor key itself.
     func title(sounds: [TriggerSound]) -> String {
-        switch kind {
-        case .voice_phrase, .silent_speech: return "“\(match_key)”"
-        case .hand_gesture: return TriggerKind.hands.first { $0.id == match_key }?.name ?? label
-        case .hotkey: return Shortcut(match_key.lowercased())?.display ?? match_key
-        case .sound: return sounds.first { $0.id == match_key }?.name ?? label
-        case nil: return displayLabel
+        switch normalizedModality {
+        case "voice_phrase", "silent_speech": return "“\(match_key)”"
+        case "hand_gesture": return TriggerModality.hands.first { $0.id == match_key }?.name ?? displayLabel
+        case "hotkey": return Shortcut(match_key.lowercased())?.display ?? match_key
+        case "sound": return sounds.first { $0.id == match_key }?.name ?? displayLabel
+        default:
+            let trimmed = displayLabel
+            return trimmed.isEmpty ? match_key : trimmed
         }
     }
 }
 
 // MARK: - The list
 
-/// Everything that sets something off: what you say, show, press or clap, and what then happens.
+/// Everything that sets something off: what you say, show, press, clap, or wire from any custom sensor, and what then happens.
 struct TriggersSection: View {
     @ObservedWhileSeen var store: ProfileTriggersStore
     let lesson: SoundLesson
@@ -111,18 +144,27 @@ struct TriggersSection: View {
     @ViewState var open: ProfileTriggerBinding?
     @ObservedObject private var camera = MultimodalGazeGesturesStore.shared
 
+    static let emptyStateCopy = "No instant shortcuts yet. Just talk naturally to your AIs in any language, or add a custom word, sound, gesture, or hotkey that fires instantly."
+
     var body: some View {
         SettingsSection(title: "Shortcuts by voice, hand and sound") {
             if let problem = store.problem {
                 NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true, close: { store.problem = nil })
             }
             let rows = store.rows
+            if rows.isEmpty && open == nil {
+                Text(Self.emptyStateCopy)
+                    .font(T.caption)
+                    .foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
+            }
             ForEach(rows) { row in
                 if open?.id == row.id {
                     form(row, isNew: false)
                 } else {
                     let title = row.title(sounds: store.sounds)
-                    SettingsRow(title: title, subtitle: TriggerAction.name(of: row.operation), leading: AnyView(SettingsIcon(symbol: row.kind?.symbol ?? "bolt", selected: false, size: 24))) {
+                    SettingsRow(title: title, subtitle: TriggerAction.name(of: row.operation), leading: AnyView(SettingsIcon(symbol: row.modalityInfo.symbol, selected: false, size: 24))) {
                         HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                             ScreenLookTactileButton(title: "Edit", variant: .secondary, accessibilityLabelText: "Edit \(title)") { edit(row) }
                             ScreenLookSwitchButton(isOn: isOn(row), accessibilityLabel: title)
@@ -148,9 +190,9 @@ struct TriggersSection: View {
     }
 
     private func form(_ row: ProfileTriggerBinding, isNew: Bool) -> some View {
-        let others = store.bindings.filter { $0.id != row.id && $0.kind == .hotkey }.map { Shortcut($0.match_key.lowercased()) }
+        let others = store.bindings.filter { $0.id != row.id && $0.normalizedModality == "hotkey" }.map { Shortcut($0.match_key.lowercased()) }
         return TriggerForm(store: store, lesson: lesson, taken: taken + others, before: isNew ? nil : row, draft: row) { kept in
-            if let kept, isNew, kept.kind == .hand_gesture, kept.enabled, !camera.handGesturesEnabled {
+            if let kept, isNew, kept.normalizedModality == "hand_gesture", kept.enabled, !camera.handGesturesEnabled {
                 camera.setHandGesturesEnabled(true)
             }
             withAnimation(Theme.Motion.snappy) { open = nil }
@@ -160,7 +202,7 @@ struct TriggersSection: View {
 
     /// A gesture is on only while the camera looks for hands, so switching one on lets it look.
     private func isOn(_ row: ProfileTriggerBinding) -> Binding<Bool> {
-        let isGesture = row.kind == .hand_gesture
+        let isGesture = row.normalizedModality == "hand_gesture"
         return Binding(get: { row.enabled && (!isGesture || camera.handGesturesEnabled) }, set: { on in
             var row = row
             row.enabled = on
@@ -180,22 +222,28 @@ struct TriggerForm: View {
     @ViewState var draft: ProfileTriggerBinding
     @ViewState var teaches = false
     @ViewState private var newSound = ""
+    @ViewState private var customModality = false
     @ViewState private var problem: String?
     /// With the trigger that was kept, or nil.
     let close: (ProfileTriggerBinding?) -> Void
 
     private static let newSoundID = "record your own"
 
+    private var isPresetModality: Bool {
+        TriggerModality.presets.contains { $0.id == draft.normalizedModality }
+    }
+
     var body: some View {
         SettingsAddForm(press: before == nil ? "Add" : "Save", canAdd: canKeep, problem: problem ?? lesson.problem,
                         remove: before?.custom == true ? { if store.remove(id: draft.id) { close(nil) } } : nil, cancel: { close(nil) }, add: keep) {
             HStack(spacing: Theme.Space.s8) {
-                let kinds = TriggerKind.allCases.filter { $0 != .silent_speech || draft.kind == $0 || !taughtWords.isEmpty }
-                if draft.kind != nil {
-                    ScreenLookSegmentedControl(selection: kind, options: kinds.map { ($0.rawValue, $0.name) }, accessibilityLabel: "How")
-                        .frame(width: CGFloat(kinds.count) * 58)
-                }
+                let presets = TriggerModality.presets.filter { $0.id != "silent_speech" || draft.normalizedModality == $0.id || !taughtWords.isEmpty }
+                let options = presets.map { ($0.id, $0.name) } + [(TriggerModality.customSentinelID, "Custom…")]
+                ScreenLookDropdown(selection: modalitySelection, simpleOptions: options, placeholder: "How", minWidth: 112, maxWidth: 132, popoverMinWidth: 160, accessibilityLabel: "How")
                 what.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if customModality || !isPresetModality {
+                ScreenLookTextField(placeholder: "Modality (e.g. midi_cc, foot_pedal)", text: $draft.modality, onSubmit: keep)
             }
             if teaches {
                 newSoundRow
@@ -208,17 +256,17 @@ struct TriggerForm: View {
     }
 
     @ViewBuilder private var what: some View {
-        switch draft.kind {
-        case .voice_phrase: ScreenLookTextField(placeholder: "Words (e.g. good night)", text: $draft.match_key, onSubmit: keep)
-        case .silent_speech: pick("Word", taughtWords.map { ($0, $0) })
-        case .hand_gesture: pick("Gesture", TriggerKind.hands.map { ($0.id, $0.name) })
-        case .hotkey:
+        switch draft.normalizedModality {
+        case "voice_phrase": ScreenLookTextField(placeholder: "Any word or phrase", text: $draft.match_key, onSubmit: keep)
+        case "silent_speech": pick("Word", taughtWords.map { ($0, $0) })
+        case "hand_gesture": pick("Gesture", TriggerModality.hands.map { ($0.id, $0.name) })
+        case "hotkey":
             ShortcutRecorder(current: Shortcut(draft.match_key.lowercased()), others: taken, clearable: false, startsAtOnce: true) { keys in
                 problem = keys?.written == nil ? "That key can't be used here. Try another one." : nil
                 draft.match_key = keys?.written ?? ""
             }
-        case .sound: pick("Sound", store.sounds.map { ($0.id, $0.name) } + [(Self.newSoundID, "Record your own")])
-        case nil: Text(draft.displayLabel).font(T.body).foregroundStyle(P.ink)
+        case "sound": pick("Sound", store.sounds.map { ($0.id, $0.name) } + [(Self.newSoundID, "Record your own")])
+        default: ScreenLookTextField(placeholder: "Event or match key (e.g. double_blink, cc64:127)", text: $draft.match_key, onSubmit: keep)
         }
     }
 
@@ -243,21 +291,34 @@ struct TriggerForm: View {
         }
     }
 
-    private var kind: Binding<String> {
-        Binding(get: { draft.kind?.rawValue ?? "" }, set: { kind in
-            guard kind != draft.kind?.rawValue else { return }
-            lesson.stop()
-            (draft.modality, draft.match_key, teaches, problem) = (kind, kind == before?.kind?.rawValue ? before?.match_key ?? "" : "", false, nil)
-        })
+    private var modalitySelection: Binding<String> {
+        Binding(
+            get: { (customModality || !isPresetModality) ? TriggerModality.customSentinelID : draft.normalizedModality },
+            set: { next in
+                lesson.stop()
+                if next == TriggerModality.customSentinelID {
+                    customModality = true
+                    if isPresetModality { draft.modality = "" }
+                    problem = nil
+                    return
+                }
+                customModality = false
+                guard next != draft.normalizedModality else { return }
+                (draft.modality, draft.match_key, teaches, problem) = (next, next == before?.normalizedModality ? before?.match_key ?? "" : "", false, nil)
+            }
+        )
     }
 
     private var taughtWords: [String] { HeadphoneSilentSpeechBridge.shared.templates.map(\.word) }
 
     /// A key press sounds like a snap, so the sounds xdive comes with never say yes for a person.
-    private var canAllow: Bool { draft.kind != .sound || store.sounds.contains { $0.id == draft.match_key && $0.isOwn } }
+    private var canAllow: Bool { draft.normalizedModality != "sound" || store.sounds.contains { $0.id == draft.match_key && $0.isOwn } }
 
     private var canKeep: Bool {
-        !draft.match_key.trimmingCharacters(in: .whitespaces).isEmpty && !draft.operation.isEmpty && (canAllow || TriggerAction.name(of: draft.operation) != TriggerAction.name(of: "approve_pending"))
+        !draft.modality.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.match_key.trimmingCharacters(in: .whitespaces).isEmpty
+            && !draft.operation.isEmpty
+            && (canAllow || TriggerAction.name(of: draft.operation) != TriggerAction.name(of: "approve_pending"))
     }
 
     private func record() {
@@ -272,8 +333,9 @@ struct TriggerForm: View {
 
     private func keep() {
         guard canKeep else { return }
+        draft.modality = draft.modality.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.match_key = draft.match_key.trimmingCharacters(in: .whitespaces)
-        draft.label = draft.kind == nil ? draft.label : draft.title(sounds: store.sounds)
+        draft.label = isPresetModality ? draft.title(sounds: store.sounds) : (draft.label.isEmpty ? draft.match_key : draft.label)
         guard store.keep(draft) else { return }
         close(draft)
     }

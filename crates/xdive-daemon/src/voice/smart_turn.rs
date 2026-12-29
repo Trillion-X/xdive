@@ -400,6 +400,11 @@ fn optimal_smart_turn_threads() -> usize {
             }
         }
     }
+    // Whoever asks on a Mac has its time promised (`somebody_waits_a_moment`), and threads of its own wouldn't: on a busy one it waited up to
+    // three seconds for them. Alone it needs a twentieth of one, as long as the recognizer beside it.
+    if cfg!(target_os = "macos") {
+        return 1;
+    }
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
@@ -747,12 +752,12 @@ mod tests {
             let threads = optimal_smart_turn_threads();
             eprintln!("[smart_turn] ONNX loaded ok: threads={threads} prob={:.4} total_ms={total_ms:.2} (mel={mel_ms:.2}ms)", res_early.probability);
             // Physical CPU EP floor for 8.3 MB INT8 Whisper-tiny `smart-turn-v3.2-cpu.onnx` on M-series
-            // is ~14.5-15.5 ms at intra_threads=6 (down from 50.23 ms at intra_threads=1).
-            // Mel frontend itself must stay < 2 ms in release; total < 20 ms leaves zero regression headroom.
+            // is ~50 ms at intra_threads=1, which is what it gets (~15 ms at 6, but not on a busy Mac).
+            // Mel frontend itself must stay < 2 ms in release.
             let (mel_budget_ms, total_budget_ms) = if cfg!(debug_assertions) {
                 (25.0, 250.0)
             } else {
-                (2.0, 20.0)
+                (2.0, 90.0)
             };
             // A time measured on an overloaded Mac says nothing about this code.
             extern "C" {

@@ -133,6 +133,16 @@ extension OpenedScreensTests {
     try await look()
 }
 
+/// The switch of the camera's hands is one for the whole run, too. Whoever turns it is alone with it, and leaves it as it was.
+@MainActor private var handsAreTaken = false
+@MainActor func withTheHandsSwitch(_ look: (MultimodalGazeGesturesStore) async throws -> Void) async throws {
+    while handsAreTaken { try await Task.sleep(for: .milliseconds(5)) }
+    let camera = MultimodalGazeGesturesStore.shared, before = camera.handGesturesEnabled
+    handsAreTaken = true
+    defer { (camera.handGesturesEnabled, handsAreTaken) = (before, false) }
+    try await look(camera)
+}
+
 /// What a screen reader would say for each thing in the view.
 @MainActor func labels(in element: Any?, role: String? = nil, depth: Int = 0) -> [String] {
     guard let element = element as? NSObject, depth < 60 else { return [] }

@@ -100,7 +100,7 @@ private let nothing: [Any] = []
     var askedForFaces: Set<String> = []
     var stagesMade = 0
     var begins = 0
-    let busy = BusyMac(rows: BusyMac.Rows(stop: ["stop", "stop it"]))
+    let busy = BusyMac(rows: BusyMac.Rows())
     /// Seconds since this Mac was touched, and whether Escape is down where macOS doesn't tell.
     var untouched = 0.0
     var hearsKeys = true
@@ -699,17 +699,12 @@ private let nothing: [Any] = []
             stop()
             #expect(!app.moments.isOn && app.stage.asked.last == "stop", "\(way)")
         }
-        isStopped("voice") { app.moments.heard(" Stop! ") }
         isStopped("menu") { _ = app.moments.perform(#selector(Moments.stop)) }
         isStopped("service") { app.moments.hear("moment:stop", [:]) }
         isStopped("lock") { app.busy.sleeps("lock", true) }
         app.busy.sleeps("lock", false)
         isStopped("maker") { app.moments.host.stop(nil) }
         isStopped("maker's chip") { app.moments.host.stop("a") }
-        app.moments.hear("moment:stop", [:])
-        app.play("a")
-        app.moments.heard("stop by the shop on the way")
-        #expect(app.moments.isOn, "a sentence that only starts with it is no stop")
 
         // The app's own stop: its shortcut and its button.
         let state = try sample()
@@ -1065,7 +1060,7 @@ private let nothing: [Any] = []
 
     @Test func theShippedRowsCanBeRead() {
         let rows = BusyMac.shippedRows()
-        #expect(!rows.calls.isEmpty && !rows.passwords.isEmpty && rows.stop.contains("stop"))
+        #expect(!rows.calls.isEmpty && !rows.passwords.isEmpty)
     }
 
     private func sample() throws -> AppState {

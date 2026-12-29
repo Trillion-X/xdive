@@ -201,13 +201,10 @@ enum RoomKindFilter {
     }
 }
 
-/// Pure message coalescer, filler filter, and local `h:mm a` wall-clock formatter for `Room messages`.
+/// Pure message coalescer and local `h:mm a` wall-clock formatter for `Room messages`.
 enum RoomMessageCoalescer {
     static let sameSpeakerMergeWindowSeconds: TimeInterval = 45.0
     static let liveBurstCollapseThreshold: Int = 4
-    static let fillerOnlyWords: Set<String> = [
-        "so", "um", "uh", "hmm", "okay", "like", "and", "well", "actually",
-    ]
     static let internalAckPrefixes: [String] = ["Sent to ", "Heard · "]
 
     struct CoalescedMessage: Identifiable, Equatable, Sendable {
@@ -237,17 +234,7 @@ enum RoomMessageCoalescer {
         return f.string(from: date)
     }
 
-    /// True when `text` consists solely of a lone conversational filler token (e.g. `"So"`, `"Um..."`).
-    static func isFillerOnly(_ text: String) -> Bool {
-        let stripped = text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: .punctuationCharacters)
-            .lowercased()
-        guard !stripped.isEmpty else { return true }
-        return fillerOnlyWords.contains(stripped)
-    }
-
-    /// Cleans one message body, dropping internal acks and lone filler bubbles.
+    /// Cleans one message body, dropping internal daemon acks while preserving all short user replies ("okay", "yeah").
     static func sanitize(_ rawText: String, isUser: Bool, modality: String) -> String? {
         var text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
@@ -260,9 +247,6 @@ enum RoomMessageCoalescer {
             text = String(text[text.index(after: closeIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard !text.isEmpty else { return nil }
-        if isUser && modality == "voice" && isFillerOnly(text) {
-            return nil
-        }
         return text
     }
 
@@ -1385,15 +1369,15 @@ struct PopoverView: View {
 
                     if isLiveOn {
                         ScreenLookTactileButton(
-                            symbol: state.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                            symbol: state.isMicOff ? "mic.slash.fill" : "mic.fill",
                             variant: .subtle,
-                            isActive: state.isMicMuted,
-                            tint: state.isMicMuted ? P.cutaway : nil
+                            isActive: state.isMicOff,
+                            tint: state.isMicOff ? P.cutaway : nil
                         ) {
                             if !state.pressedByAnAI() { state.toggleMicMute() }
                         }
-                        .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
-                        .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+                        .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicOff))
+                        .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicOff))
                     }
                 }
 
@@ -1463,7 +1447,7 @@ struct PopoverView: View {
                     handlesTap: false,
                     contentStamp: controlsSubpanel
                 ) {
-                    controlsHoverPopoverView
+                    ScreenOpener.open("screen:xdive/controls-popover") { controlsHoverPopoverView }
                 }
                 .accessibilityLabel("Controls and settings")
                 .fixedSize(horizontal: true, vertical: false)

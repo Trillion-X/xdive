@@ -979,11 +979,11 @@ struct EveryScreenPictures {
             try await draw("voice-signature-sheet--\(name)") { VoiceSignatureEnrollmentSheet(controller: controller()) }
         }
         // The form for a trigger, once for each way to set something off.
-        let triggers = ProfileTriggersStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("xdive-pictures-\(UUID().uuidString)/profile-triggers.json"))
+        let triggers = ProfileTriggersStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("xdive-pictures-\(UUID().uuidString)/triggers.json"))
         let lesson = SoundLesson(ask: { _ in [:] }, listen: { _, _ in {} }, mayListen: { true })
-        for (kind, sign, does) in [(TriggerKind.voice_phrase, "good night", "listening.stop"), (.hand_gesture, "thumbs_up", "approve_pending"), (.hotkey, "ctrl+option+m", "audio.mute_all"), (.sound, "triple_clap", "control.emergency_stop")] {
-            let row = ProfileTriggerBinding(label: "", modality: kind.rawValue, match_key: sign, operation: does)
-            try await draw("pane-profiles--trigger-\(kind.rawValue)", .none, size: CGSize(width: 620, height: 420), turns: 20) {
+        for (modality, sign, does) in [("voice_phrase", "good night", "listening.stop"), ("hand_gesture", "thumbs_up", "approve_pending"), ("hotkey", "ctrl+option+m", "audio.mute_all"), ("sound", "triple_clap", "control.emergency_stop")] {
+            let row = ProfileTriggerBinding(label: "", modality: modality, match_key: sign, operation: does)
+            try await draw("pane-profiles--trigger-\(modality)", .none, size: CGSize(width: 620, height: 420), turns: 20) {
                 TriggerForm(store: triggers, lesson: lesson, taken: [], before: row, draft: row) { _ in }.padding(24)
             }
         }

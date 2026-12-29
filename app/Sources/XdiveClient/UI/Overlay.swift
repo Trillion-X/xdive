@@ -878,6 +878,8 @@ public final class OverlayController {
     /// What you circle yourself, to ask about it, and who gets that: chosen from your words, or only proposed.
     public let hand: HandMarks
     public var whoIsAsked: ((String) -> (actor: ActorSeen, isSure: Bool)?)?
+    /// Takes what you said out loud about something you circled. What you type goes the way of every message.
+    public var onAskAloud: ((ActorSeen, String) async -> Bool)?
     /// Somebody who comes and looks at something with you, because you waved.
     public let lookHere: LookHere
     /// A friend who wants you to look at something.
@@ -1113,7 +1115,7 @@ public final class OverlayController {
                 self.presentActorHoverGlance(for: actor, anchorRect: thing ?? CGRect(origin: Displays.pointer, size: .zero),
                                              expandMessage: true, openPanelWindow: self.opensWindows)
             }
-            guard given != nil || !words.isEmpty, isSure, let send = actorActions.onSendMessage else {
+            guard given != nil || !words.isEmpty, isSure, let send = (words.isEmpty ? nil : onAskAloud) ?? actorActions.onSendMessage else {
                 isKept()
                 return open()
             }

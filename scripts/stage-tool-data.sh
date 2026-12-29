@@ -54,7 +54,7 @@ for item in \
   share-live-screens-and-surfaces/do-work/*.mjs \
   share-live-screens-and-surfaces/read-data \
   share-live-screens-and-surfaces/show/viewer.{html,js} \
-  talk-to-my-ais-by-voice/read-data/{live-desk,modality-routing-policy}.json \
+  talk-to-my-ais-by-voice/read-data/modality-routing-policy.json \
   read-the-newest-seeds-about-a-subject/read-data/seed_citations.py
 do
   [ -e "$item" ] || { echo "FATAL: missing tool data tools/$item" >&2; exit 1; }

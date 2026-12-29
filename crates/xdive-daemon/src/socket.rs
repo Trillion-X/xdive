@@ -143,7 +143,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .and_then(|v| v.as_str().map(String::from));
     // The number of its program is in an AI's own name for its connection, and this computer knows who calls: that program, or a
     // command that this AI runs in its shell.
-    let named = client.as_deref().and_then(crate::at_work::pid_of_client);
+    let named = client.as_deref().and_then(|name| if crate::within::is_one(name) { Some(std::process::id()) } else { crate::at_work::pid_of_client(name) });
     let caller = crate::programs::at_the_other_end(&stream);
     if let (Some(named), Some(caller)) = (named, caller) {
         if named != caller && !crate::chats::ai_around(caller).is_some_and(|ai| ai.pid == named) {
@@ -217,6 +217,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false)
         });
+    let mut is_answered = None;
     if is_kick_control_op {
         if !has_explicit_target {
             if let Some(ref c) = client {
@@ -233,7 +234,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         if !c.trim().is_empty() {
             state.touch_client(c, kind.as_deref(), where_map.as_ref());
             if op == "say" && req.get("synthesize_only") != Some(&Value::Bool(true)) {
-                state.chats().spoke(c);
+                is_answered = state.is_answered_for(c);
             }
         }
     }
@@ -243,7 +244,20 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         else if caller.is_some() && crate::programs::is_the_persons(caller) { Some(crate::moments::APP.into()) }
         else { None }
     } else { who };
-    let answer = crate::computer_rpc::answering(&stream, || dispatch_op(&state, &op, &req, who.as_deref(), kind.as_deref()));
+    let answer = crate::computer_rpc::answering(&stream, || is_answered.map_or_else(|| dispatch_op(&state, &op, &req, who.as_deref(), kind.as_deref()), Ok));
+    // Record `spoke` for the raw socket client only AFTER `say` passes validation (non-stale,
+    // non-kicked, non-muted, non-dash) when `client` differs from `who`; when `client == who`,
+    // `dispatch_op("say")` already recorded it right before publication.
+    if op == "say"
+        && req.get("synthesize_only") != Some(&Value::Bool(true))
+        && answer.as_ref().is_ok_and(|v| v.get("latency_ms").is_some())
+    {
+        if let Some(ref c) = client {
+            if !c.trim().is_empty() && client.as_deref() != who.as_deref() {
+                state.chats().spoke(c);
+            }
+        }
+    }
     let response = match answer {
         Ok(val) => json!({ "value": val }),
         Err(err) => json!({ "error": err.message() }),
@@ -746,18 +760,59 @@ pub fn dispatch_op(
             .sound_gestures()
             .handle_op(op, req)
             .map_err(DaemonError::BadRequest),
-        // A gesture or silently spoken word the app noticed: do what it is bound to, else its usual action.
+        // A gesture, hotkey, or silently spoken word the app noticed: execute ALL bound operations with typed args.
         "trigger_fire" => {
             let word = |k: &str| req.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-            let operation = state
-                .sound_gestures()
-                .bound_operation(word("modality"), word("key"))
-                .or_else(|| Some(word("action").to_string()).filter(|action| !action.is_empty()))
-                .or_else(|| state.moments().takes(word("modality"), word("key")))
-                .unwrap_or_default();
-            let params = json!({ "modality": word("modality"), "key": word("key") });
-            let fired = crate::sound_gestures::dispatch_sound_gesture_operation(state, &operation, &params);
-            Ok(json!({ "ok": true, "fired": fired, "operation": operation }))
+            let modality = word("modality");
+            let key = word("key");
+            let mut ops = state.sound_gestures().bound_operations(modality, key);
+            if ops.is_empty() {
+                let fallback_op = Some(word("action").to_string())
+                    .filter(|action| !action.is_empty())
+                    .or_else(|| state.moments().takes(modality, key));
+                if let Some(op_name) = fallback_op {
+                    let fallback_args = req
+                        .get("args")
+                        .cloned()
+                        .filter(|v| v.is_object())
+                        .unwrap_or_else(|| json!({}));
+                    ops.push(crate::sound_gestures::TriggerOpCall {
+                        op: op_name,
+                        args: fallback_args,
+                    });
+                }
+            }
+            let mut results: Vec<Value> = Vec::with_capacity(ops.len());
+            let mut all_ok = true;
+            for call in &ops {
+                let mut params = json!({
+                    "modality": modality,
+                    "key": key,
+                    "args": call.args,
+                });
+                if let (Some(obj), Some(args_obj)) = (params.as_object_mut(), call.args.as_object()) {
+                    for (k, v) in args_obj {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+                let ok = crate::sound_gestures::dispatch_sound_gesture_operation(
+                    state,
+                    &call.op,
+                    &params,
+                );
+                if !ok {
+                    all_ok = false;
+                }
+                results.push(json!({ "op": call.op, "ok": ok }));
+            }
+            let first_op = ops.first().map(|c| c.op.clone()).unwrap_or_default();
+            let fired = !ops.is_empty() && all_ok;
+            Ok(json!({
+                "ok": ops.is_empty() || all_ok,
+                "fired": fired,
+                "operation": first_op,
+                "operations": results,
+            }))
         }
         // An AI says something happened ("Build failed"); the app plays the chime picked for it, if there is one.
         "chime" => {
@@ -1089,16 +1144,30 @@ pub fn dispatch_op(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .or(client);
+            // When a listening AI re-enters `listen`, retire the previous `"heard"` turn's
+            // epoch & grant so Turn 2+ replies are never fenced behind Turn 1's stale epoch.
+            if let Some(listener_id) = client.or(actor) {
+                state.retire_previous_heard_turn(listener_id);
+            }
             // Somebody who is removed while they listen hears nothing more.
             let is_out = || state.is_kicked_request(actor, req) || state.is_kicked_request(client, req);
             let heard = if is_out() { None } else { state.hear_line(actor, client, Duration::from_secs_f64(timeout_s), is_out) };
             Ok(match heard {
-                Some(heard) => json!({
-                    "heard": true,
-                    "text": heard.text,
-                    "targets": heard.target_actors,
-                    "ts_ms": heard.ts_ms,
-                }),
+                Some(heard) => {
+                    let heard_epoch = client
+                        .or(actor)
+                        .and_then(|id| state.begin_heard_turn(id, heard.origin_epoch));
+                    let mut out = json!({
+                        "heard": true,
+                        "text": heard.text,
+                        "targets": heard.target_actors,
+                        "ts_ms": heard.ts_ms,
+                    });
+                    if let Some(ep) = heard_epoch.filter(|&e| e > 0) {
+                        out["turn_epoch"] = json!(ep);
+                    }
+                    out
+                }
                 None if is_out() => json!({
                     "ok": false,
                     "kicked": true,
@@ -1127,7 +1196,23 @@ pub fn dispatch_op(
                     "words": crate::hub_ops::KICKED_REFUSAL_ERROR,
                 }));
             }
+            let req_epoch = req.get("turn_epoch").and_then(Value::as_u64);
+            let effective_epoch = req_epoch.or_else(|| client.and_then(|c| state.actor_origin_epoch(c)));
+            let is_late = || effective_epoch.is_some_and(|epoch| client.map_or_else(|| state.is_turn_epoch_stale(Some(epoch)), |client| state.has_newer_words(client, epoch)));
+            // Whatever cut it off may have been a cough, and then this still counts.
+            let (began, turn) = (std::time::Instant::now(), state.newest_words());
+            if effective_epoch.is_some() && state.is_cut_off() { state.hears_them_out(began, turn); }
+            if is_late() {
+                return Ok(json!({
+                    "ok": false,
+                    "spoken": false,
+                    "stale_turn": true,
+                    "current_epoch": state.current_turn_epoch(),
+                    "words": "Superseded by a newer turn from the person.",
+                }));
+            }
             // Use the same cursor and volume when the program speaks over its own connection.
+            let raw_client = client;
             let added = client.and_then(|id| state.chats().key_of(id)).filter(|key| key.starts_with("peer:"));
             let client = added.as_deref().or(client);
             if crate::said::is_a_dash(text) {
@@ -1153,12 +1238,19 @@ pub fn dispatch_op(
             let name = who.map(|who| who.call_name).or_else(|| said(&["speaker", "speaker_name", "name"]).map(String::from));
             // What is spoken, when that is less than what is shown.
             let aloud = req.get("aloud").and_then(|v| v.as_str()).unwrap_or(text);
-            // The words are there when the voice begins, and also when there is no voice.
-            if !synthesize_only {
+            // What its quick half says isn't what the chat itself brings.
+            if !synthesize_only && req.get("quick_half") != Some(&json!(true)) {
+                if let Some(raw_c) = raw_client.filter(|c| !c.trim().is_empty()) {
+                    state.chats().spoke(raw_c);
+                }
+            }
+            // The words are there when the voice begins, and also when there is no voice. What is said again stands there already.
+            if !synthesize_only && req.get("again") != Some(&json!(true)) {
                 let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
                 let speaker_name = name.as_deref().unwrap_or(if matches!(speaker_id, "" | "client") { "Peer" } else { speaker_id });
                 if !speaker_id.is_empty() {
-                    state.spoke_in_room(speaker_id, speaker_name, aloud);
+                    let room_words = if aloud.trim().is_empty() { text } else { aloud };
+                    state.spoke_in_room(speaker_id, speaker_name, room_words);
                 }
                 let id = format!("say:{}", crate::state::now_epoch_ms());
                 state.broadcast_ws(&json!({ "type": "desk:event", "event": {
@@ -1172,7 +1264,12 @@ pub fn dispatch_op(
                     "partial": false,
                 } }));
             }
-            let spoken = state.say_aloud(aloud, asked_voice, client, synthesize_only);
+            // While it waits for its turn, they may say something that makes it old.
+            let is_wanted = || {
+                if effective_epoch.is_some() { state.hears_them_out(began, turn); }
+                !is_late()
+            };
+            let spoken = state.say_aloud_if(aloud, asked_voice, client, synthesize_only, &is_wanted);
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
             let words = match (synthesize_only, &spoken.why) {
                 (true, _) => json!({ "ok": spoken.ok, "bytes": spoken.bytes }).to_string(),
@@ -1200,6 +1297,12 @@ pub fn dispatch_op(
             Ok(state.set_actor_muted(actor_id, op == "actor_mute"))
         }
         "kick" | "actor_kick" | "actor_leave" => Ok(state.kick_actor(req)),
+        "call_leave" => Ok(state.handle_call_leave(req, client)),
+        "call_end" => Ok(state.handle_call_end(req, client)),
+        "call_mic" => Ok(state.handle_call_mic(req, client)),
+        "call_roster" => Ok(state.handle_call_roster(req, client)),
+        "call_voice_control" => Ok(state.handle_call_voice_control(req, client)),
+        "call_chrome" => Ok(state.handle_call_chrome(req, client)),
         "unkick" | "actor_unkick" | "reinvite" | "actor_reinvite" | "invite" | "actor_invite" => {
             Ok(state.unkick_actor(req))
         }
@@ -1272,6 +1375,12 @@ pub fn dispatch_op(
                 crate::voice::room::Takers { who: allowed_targets.clone(), room: allowed_targets.clone(), ..Default::default() }
             };
             let (targets, called_by_name) = (takers.who, takers.called_by_name);
+            let is_person_turn = !crate::surfaces_party::is_an_ai(client);
+            let wakes = req.get("invoke_bridge").and_then(|v| v.as_bool()).unwrap_or(true);
+            let opened = (is_person_turn && wakes && !targets.is_empty() && crate::hub_ops::is_somebody(&targets))
+                .then(|| state.open_user_turn_for_dispatch(None, &targets, true, true));
+            let turn_epoch = opened.as_ref().map(|turn| turn.epoch)
+                .or_else(|| is_person_turn.then(|| state.revoke_user_turn()));
             let said = crate::said::Said {
                 speaker: None,
                 called_by_name,
@@ -1281,10 +1390,16 @@ pub fn dispatch_op(
                 from: client,
                 event_id: None,
                 for_all: !had_explicit_targets,
-                wakes: req.get("invoke_bridge").and_then(|v| v.as_bool()).unwrap_or(true),
+                wakes,
                 answered: false,
             };
-            let mut resp = state.hand_over(&said, &targets);
+            let mut resp = state.hand_over_with_epoch(&said, &targets, turn_epoch);
+            if let Some(opened) = &opened {
+                state.prune_inactive_turn_targets(opened, &resp);
+            }
+            if let Some(ep) = turn_epoch {
+                resp["turn_epoch"] = json!(ep);
+            }
             if !skipped_kicked.is_empty() {
                 resp["skipped_kicked"] = json!(skipped_kicked);
             }
@@ -1438,7 +1553,9 @@ mod tests {
         let back = state.answer_voice_stack_change(true, Some(&mark)).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         assert_ne!(back["active"]["voice_engine_id"], "far");
-        assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
+        assert_eq!(back["active"]["thinks_with"]["pick"], "box:m1");
+        let saved = crate::voice::fast_reply::read_coordinator_config_at(state.voice_runtime().coordinator_config_path());
+        assert!(saved["thinks_with"].is_null());
 
         // A named AI uses its own name in the notice, and a broadcast carries it too.
         let (ws_id, ws_rx) = state.subscribe_ws();
@@ -2124,6 +2241,121 @@ mod tests {
         assert!(heard_one.is_some(), "bot-one should receive broadcast line");
         assert!(heard(&state, "bot-two").is_some(), "and so does everybody else it was for");
         assert!(heard(&state, "bot-kicked").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review #7 Fault 5: Over the real Unix control socket (`handle_connection`), a rejected stale
+    /// `say` MUST NOT record `chats().spoke(...)` before stale-turn validation; an accepted non-stale
+    /// `say` DOES record `spoke_since`.
+    #[test]
+    fn review7_fault5_unix_socket_stale_say_does_not_record_spoke_since() {
+        let (state, dir) = temp_state("r7s");
+        let client_id = "mcp_r7_sock_bot";
+        state
+            .register_present(client_id, json!({ "name": "SockBot" }).as_object().unwrap())
+            .unwrap();
+        state.touch_client(client_id, None, None);
+        let key = state.line_key(client_id, &mut None);
+        let ep1 = state.open_user_turn(&[client_id.to_string()], false, false);
+        let ep2 = state.open_user_turn(&[client_id.to_string()], false, false);
+        let woken_ms = crate::state::now_epoch_ms();
+
+        let send_over_socket = |req: Value| -> Value {
+            let (mut client_sock, server_sock) = UnixStream::pair().expect("unix stream pair");
+            let st = Arc::clone(&state);
+            let shutdown = Arc::new(AtomicBool::new(false));
+            let srv = std::thread::spawn(move || handle_connection(server_sock, st, shutdown));
+            let line = format!("{}\n", serde_json::to_string(&req).unwrap());
+            client_sock.write_all(line.as_bytes()).unwrap();
+            let _ = client_sock.shutdown(std::net::Shutdown::Write);
+            let mut resp_line = String::new();
+            BufReader::new(client_sock).read_line(&mut resp_line).unwrap();
+            srv.join().unwrap();
+            serde_json::from_str(&resp_line).unwrap()
+        };
+
+        // 1. Stale `say` over Unix socket -> rejected with `stale_turn: true`, MUST NOT set `spoke_since`!
+        let stale_resp = send_over_socket(json!({
+            "op": "say",
+            "client": client_id,
+            "text": "Stale socket say",
+            "turn_epoch": ep1,
+        }));
+        assert_eq!(stale_resp["value"]["stale_turn"], true, "got: {stale_resp}");
+        assert!(
+            !state.chats().spoke_since(&key, woken_ms),
+            "rejected stale say over Unix socket MUST NOT mark spoke_since!"
+        );
+
+        // 2. Accepted current-turn `say` (isolated mock TTS engine + volume = 0 so speakers stay
+        //    100% silent!) -> DOES set `spoke_since`!
+        let (mock_tts_url, _) =
+            crate::endpoint_cfg::stand_in::server_at("127.0.0.1", |_| (200, b"{}".to_vec()));
+        let data_dir = dir.join("read-data");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(
+            data_dir.join("tts-engines.json"),
+            json!({
+                "default_selection_policy": { "fallback_engine_id": "test" },
+                "engines": [{ "id": "test", "label": "Test", "default_base_url": mock_tts_url }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut cfg_ok = DaemonConfig::default();
+        cfg_ok.socket_path = dir.join("c2.sock");
+        cfg_ok.auto_approve_rules_path = dir.join("auto-approve-rules-2.json");
+        cfg_ok.enable_native_engines = false;
+        let mut state_ok = DaemonState::new(cfg_ok);
+        let echo_ok = Arc::clone(state_ok.tts_echo());
+        state_ok.set_voice_runtime_for_test(Arc::new(
+            crate::voice::VoiceRuntime::new_with_config_path(
+                vec![dir.clone()],
+                echo_ok,
+                dir.join("voice-config.json"),
+            ),
+        ));
+        let state_ok = Arc::new(state_ok);
+        state_ok
+            .register_present(client_id, json!({ "name": "SockBot" }).as_object().unwrap())
+            .unwrap();
+        state_ok.touch_client(client_id, None, None);
+        let key_ok = state_ok.line_key(client_id, &mut None);
+        let ep_ok = state_ok.open_user_turn(&[client_id.to_string()], false, false);
+        let woken_ok_ms = crate::state::now_epoch_ms();
+        let _ = state_ok.set_voice_volume(
+            json!({ "actor_id": client_id, "volume": 0.0 })
+                .as_object()
+                .unwrap(),
+        );
+        let ok_resp = {
+            let (mut client_sock, server_sock) = UnixStream::pair().expect("unix stream pair");
+            let st = Arc::clone(&state_ok);
+            let shutdown = Arc::new(AtomicBool::new(false));
+            let srv = std::thread::spawn(move || handle_connection(server_sock, st, shutdown));
+            let line = format!(
+                "{}\n",
+                serde_json::to_string(&json!({
+                    "op": "say",
+                    "client": client_id,
+                    "text": "Valid socket say",
+                    "turn_epoch": ep_ok,
+                }))
+                .unwrap()
+            );
+            client_sock.write_all(line.as_bytes()).unwrap();
+            let _ = client_sock.shutdown(std::net::Shutdown::Write);
+            let mut resp_line = String::new();
+            BufReader::new(client_sock).read_line(&mut resp_line).unwrap();
+            srv.join().unwrap();
+            serde_json::from_str::<Value>(&resp_line).unwrap()
+        };
+        assert_ne!(ok_resp["value"]["stale_turn"], true, "got: {ok_resp}");
+        assert!(
+            state_ok.chats().spoke_since(&key_ok, woken_ok_ms),
+            "accepted non-stale say over Unix socket MUST record spoke_since!"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

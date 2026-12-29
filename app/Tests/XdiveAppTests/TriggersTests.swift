@@ -14,7 +14,7 @@ import Testing
     init() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data(#"{"templates": [{"id": "pen_click", "label": "Pen click"}]}"#.utf8).write(to: folder.appendingPathComponent("sound-gestures.json"))
-        store = ProfileTriggersStore(fileURL: folder.appendingPathComponent("profile-triggers.json"))
+        store = ProfileTriggersStore(fileURL: folder.appendingPathComponent("triggers.json"))
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }
@@ -33,11 +33,17 @@ import Testing
 
     // MARK: The list
 
-    /// It used to say each name twice, with the machine's words between them.
+    /// Fresh install has ZERO baked English starter triggers; user triggers render cleanly with open modalities (including unseen custom modalities like `midi_cc`).
     @Test func eachRowSaysItsWordOrItsHandAndWhatHappens() async throws {
+        #expect(store.bindings.isEmpty, "fresh install must have zero baked-in English starter triggers")
+        store.keep(ProfileTriggerBinding(label: "Exit", modality: "voice_phrase", match_key: "poo-poo gaga", operation: "call_end"))
+        store.keep(ProfileTriggerBinding(label: "Open palm", modality: "hand_gesture", match_key: "open_palm", operation: "pause_mic"))
         store.keep(ProfileTriggerBinding(label: "Night", modality: "hotkey", match_key: "control+option+u", operation: "party_set_mode:lock"))
+        store.keep(ProfileTriggerBinding(label: "Sustain Pedal", modality: "midi_cc", match_key: "cc64:127", operation: "call_mic"))
+        let reloaded = afterARestart
+        #expect(reloaded.bindings.contains { $0.modality == "midi_cc" && $0.match_key == "cc64:127" && $0.operation == "call_mic" })
         try await words { _, words in
-            for (title, does) in [("“undock”", "Keep xdive on the screen"), ("Open palm", "Mute your mic"), ("Wrist flick", "Say no to a question"), ("⌃⌥U", "Let nobody else in"), ("Triple clap", "Stop everything")] {
+            for (title, does) in [("“poo-poo gaga”", "End call"), ("Open palm", "Mute your mic"), ("⌃⌥U", "Let nobody else in"), ("Sustain Pedal", "Mute your mic"), ("Triple clap", "Stop everything")] {
                 #expect(words.contains(title) && words.contains(does), "\(title): \(words)")
             }
             #expect(!words.contains { $0.contains("→") || $0.contains("_") || $0.contains("party") }, "\(words)")
@@ -51,27 +57,26 @@ import Testing
         let store = ProfileTriggersStore(fileURL: blocked.appendingPathComponent("triggers.json"))
         var changed = false
         store.onChange = { changed = true }
-        var row = try #require(store.bindings.first)
-        row.enabled.toggle()
+        let row = ProfileTriggerBinding(label: "Test", modality: "voice_phrase", match_key: "poo-poo gaga", operation: "call_end")
         #expect(!store.keep(row))
-        #expect(store.bindings.first?.enabled != row.enabled && store.problem != nil && !changed)
-        #expect(!store.remove(id: row.id) && store.bindings.first?.id == row.id)
+        #expect(store.bindings.isEmpty && store.problem != nil && !changed)
     }
 
     @Test func aWordOrAHandDoesOneThing() {
-        store.keep(ProfileTriggerBinding(label: "", match_key: "Undock", operation: "toggle_live"))
+        store.keep(ProfileTriggerBinding(label: "", match_key: "poo-poo gaga", operation: "call_end"))
+        store.keep(ProfileTriggerBinding(label: "", match_key: "Poo-Poo Gaga", operation: "toggle_live"))
         store.keep(ProfileTriggerBinding(label: "", modality: "hand_gesture", match_key: "open_palm", operation: "toggle_live"))
         let saved = afterARestart
-        #expect(saved.bindings.filter { $0.match_key.lowercased() == "undock" }.map(\.operation) == ["toggle_live"])
+        #expect(saved.bindings.filter { $0.match_key.lowercased() == "poo-poo gaga" }.map(\.operation) == ["toggle_live"])
         #expect(saved.operation(forGesture: "open_palm") == "toggle_live")
-        #expect(saved.bindings.count == ProfileTriggerBinding.starterBindings.count)
+        #expect(saved.bindings.count == 2)
     }
 
     /// Three claps stop everything, whether or not somebody made a trigger for it.
     @Test func aSoundThatActsByItselfIsOnTheListAndCanBeSwitchedOff() throws {
         let acts = store.sounds.filter { !$0.action.isEmpty }
         #expect(acts.map(\.id).contains("triple_clap") && acts.allSatisfy { sound in store.rows.contains { $0.match_key == sound.id && $0.enabled } })
-        #expect(store.bindings.count == ProfileTriggerBinding.starterBindings.count, "nothing is written before the person changes something")
+        #expect(store.bindings.isEmpty, "nothing is written before the person changes something")
         var claps = try #require(store.rows.first { $0.match_key == "triple_clap" })
         claps.enabled = false
         store.keep(claps)
@@ -79,13 +84,15 @@ import Testing
     }
 
     @Test func aHandIsOnOnlyWhileTheCameraLooksForHands() async throws {
-        let camera = MultimodalGazeGesturesStore.shared, before = camera.handGesturesEnabled
-        defer { camera.handGesturesEnabled = before }
-        for looks in [false, true] {
-            camera.handGesturesEnabled = looks
-            try await words { _, words in
-                func isOn(_ title: String) -> Bool { zip(words, words.dropFirst()).contains { $0 == title && $1 == "On" } }
-                #expect(isOn("Open palm") == looks && isOn("“undock”"), "\(words)")
+        store.keep(ProfileTriggerBinding(label: "Open palm", modality: "hand_gesture", match_key: "open_palm", operation: "pause_mic"))
+        store.keep(ProfileTriggerBinding(label: "Exit", modality: "voice_phrase", match_key: "poo-poo gaga", operation: "call_end"))
+        try await withTheHandsSwitch { camera in
+            for looks in [false, true] {
+                camera.handGesturesEnabled = looks
+                try await words { _, words in
+                    func isOn(_ title: String) -> Bool { zip(words, words.dropFirst()).contains { $0 == title && $1 == "On" } }
+                    #expect(isOn("Open palm") == looks && isOn("“poo-poo gaga”"), "\(words)")
+                }
             }
         }
     }
@@ -134,7 +141,8 @@ import Testing
             try press("Remove", in: view)
         }
         #expect(!afterARestart.bindings.contains { $0.match_key == "good night" })
-        try await words(open: ProfileTriggerBinding.starterBindings[0]) { _, words in #expect(words.contains("Save") && !words.contains("Remove")) }
+        let builtinSound = ProfileTriggerBinding(id: "sound-triple_clap", label: "Triple clap", modality: "sound", match_key: "triple_clap", operation: "control.emergency_stop", custom: false)
+        try await words(open: builtinSound) { _, words in #expect(words.contains("Save") && !words.contains("Remove")) }
         try await words(open: ProfileTriggerBinding(label: "", match_key: "", operation: "")) { _, words in #expect(words.contains("Add") && !words.contains("Remove")) }
     }
 

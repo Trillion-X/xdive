@@ -11,8 +11,6 @@ import XdiveCore
         var calls: [String] = []
         /// A program in front that asks for a password.
         var passwords: [String] = []
-        /// What a person says to end everything.
-        var stop: [String] = []
     }
 
     let rows: Rows

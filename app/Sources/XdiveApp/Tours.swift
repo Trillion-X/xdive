@@ -286,12 +286,8 @@ struct ToursSection: View {
 
 /// What a tour may point at and press: `tour-words.json`, the same file the service checks a tour against.
 enum TourWords {
-    private struct Thing: Decodable { var `in`: String, query, `is`, cursor_may: String? }
-    private struct File: Decodable { var things: [Thing] }
-    private static let things: [Thing] = Bundle.xdiveClient.file("tour-words.json", in: "Tokens").flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(File.self, from: $0) }?.things ?? []
-
-    static func isField(_ name: String, on screen: String) -> Bool { things.contains { $0.in == screen && $0.query == name && $0.is == "field" } }
+    static func isField(_ name: String, on screen: String) -> Bool { OwnThing.all.contains { $0.in == screen && $0.query == name && $0.isField } }
     static func cursorMay(_ target: Tour.Target) -> Tour.Act.Does? {
-        things.first { $0.in == target.screen && $0.query == target.query }?.cursor_may.flatMap(Tour.Act.Does.init)
+        OwnThing.all.first { $0.in == target.screen && $0.query == target.query }?.cursor_may.flatMap(Tour.Act.Does.init)
     }
 }

@@ -4,13 +4,14 @@ import SwiftUI
 import Testing
 @testable import XdiveApp
 @testable import XdiveClient
-import XdiveCore
+@testable import XdiveCore
 
 /// A tour lights one thing, flies there, presses it for the person, and says in big words what came of that. It goes on when something
 /// really happened.
 @Suite(.serialized) @MainActor struct TourTests {
     private let look: TourLook = MacLook.current.rows()
     private static let popover = "screen:xdive/menu-bar-popover"
+    private static let controls = "screen:xdive/controls-popover"
 
     private static func step(_ id: String, _ more: [String: Any], ends: [String: Any]) -> [String: Any] {
         ["id": id, "title": "This is \(id).", "advance_condition": ends].merging(more) { $1 }
@@ -629,6 +630,99 @@ import XdiveCore
             await controls.write(sentence, into: field, each: .milliseconds(10))
             #expect(editor.string == sentence && changes > 1 && changes < sentence.count / 2, "\(changes) changes, \(editor.string)")
         }
+    }
+
+    /// An AI that leads somebody through xdive hears the names on the list and where they are. Each of them is there, so somebody who renames a
+    /// button or a page hears it here, and nothing that somebody wrote ever gets out.
+    @Test func anAIHearsTheNamesOnTheListAndNothingSomebodyWrote() async throws {
+        let suite = "ai.xdive.tests.tours.\(UUID().uuidString)", store = try #require(UserDefaults(suiteName: suite)), secret = "Settings for the surprise party"
+        defer { store.removePersistentDomain(forName: suite) }
+        let state = AppState(store: store), pages = "screen:xdive/settings", navigation = SettingsNavigationState()
+        state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: secret, speaking: false, provider: "claude-code", on_call: true)]
+        state.recordCoordinatorMessage(id: "desk:1", role: "user", text: secret, partial: false, modality: "typed", timestamp: Date())
+        state.coordinatorChatExpanded = true
+        let panel = NSWindow(contentViewController: AppWindows.host(Self.popover) { PopoverView(state: state).frame(width: PopoverView.fixedWidth) })
+        let settings = NSWindow(contentViewController: AppWindows.host(pages) { SettingsView(state: state, navigation: navigation).frame(minWidth: 820, maxWidth: 820, minHeight: 600, maxHeight: .infinity) })
+        settings.setContentSize(NSSize(width: 820, height: 900))
+        let card = NSWindow(contentViewController: AppWindows.host(Self.controls) { PopoverView(state: state).controlsHoverPopoverView.frame(width: 300) })
+        for window in [panel, card, settings] { window.isReleasedWhenClosed = false }
+        let was = (OwnControls.isOpen, OwnControls.isInSight, OwnControls.icon)
+        defer { (OwnControls.isOpen, OwnControls.isInSight, OwnControls.icon) = was }
+        var isClosed = false, covered: NSWindow?
+        OwnControls.isOpen = { $0 === settings || $0 === card || $0 === panel && !isClosed }
+        OwnControls.isInSight = { window, _ in window !== covered }
+        OwnControls.icon = { NSScreen.screens.first.map { CGRect(x: $0.frame.maxX - 200, y: $0.frame.maxY - 24, width: 30, height: 24) } }
+
+        let session = ClientSession(config: SessionConfig())
+        var sent = [Envelope]()
+        session.axTrusted = { false }  // what xdive says about itself needs nobody's permission
+        @MainActor func told(_ app: String, by other: ClientSession? = nil) async throws -> AXResult {
+            sent = []
+            (other ?? session).connection.sentTap = { sent.append($0) }
+            (other ?? session).answerAX(AXQuery(query_id: "q", app: app))
+            while !sent.contains(where: { $0.type == EventType.axResult }) { try await Task.sleep(for: .milliseconds(5)) }
+            return try #require(try sent.last { $0.type == EventType.axResult }?.payload(AXResult.self))
+        }
+        @MainActor func names(_ screens: Set<String>) -> Set<String> {
+            Set(OwnThing.all.filter { screens.contains($0.in) }.compactMap { $0.query?.trimmingCharacters(in: .whitespaces) })
+        }
+        /// What of these isn't there yet. A busy Mac needs longer to draw a page, so this looks again until all of it is.
+        @MainActor func missing(_ wanted: Set<String>) async throws -> Set<String> {
+            var missing = wanted
+            for _ in 0..<100 where !missing.isEmpty {
+                OwnControls.wakes()
+                for window in [panel, card, settings] { try await settle(window, 1) }
+                missing = wanted.subtracting(OwnControls.shown().compactMap { $0.thing.query?.trimmingCharacters(in: .whitespaces) })
+            }
+            return missing
+        }
+        let listed = names(["menu-bar", Self.popover, Self.controls, pages]).subtracting(["Copy the line"])  // that one is there while no AI is
+        _ = try await missing(listed)
+        let all = try await told("xdive"), there = Set(all.elements.compactMap(\.title))
+        let began = ContinuousClock.now
+        _ = OwnControls.shown()
+        print("[own things] one look took \(ContinuousClock.now - began)")
+        #expect(all.app == "xDive" && all.error == nil)
+        #expect(listed.subtracting(there).isEmpty, "named in the list and not there")
+        #expect(there.subtracting(listed.union(names([SettingsView.Pane.general.address]))).isEmpty, "there and not named in the list")
+        #expect(all.elements.allSatisfy { $0.app == "xDive" && $0.help?.isEmpty == false && $0.w > 4 && $0.h > 4 })
+        #expect(try !String(decoding: JSONEncoder().encode(all), as: UTF8.self).contains("surprise"), "what somebody wrote stays with them")
+        #expect(try await told("no-such-app").elements.isEmpty)
+        // An AI at its own desktop, or one that may only see one app, hears nothing of what is open here.
+        for elsewhere in [{ $0.desktopID = "desk:1" }, { ($0.captureMode, $0.targetApp) = (.app, "xDive") }] as [(inout SessionConfig) -> Void] {
+            var config = SessionConfig()
+            elsewhere(&config)
+            let other = ClientSession(config: config)
+            other.axTrusted = { false }
+            #expect(try await told("xDive", by: other).elements.isEmpty)
+        }
+        // Every row is on its page, also one that somebody only sees further down. Some are only there once they are seen, in one app, and once
+        // the service has said how they may interrupt.
+        settings.setContentSize(NSSize(width: 820, height: 2600))
+        (state.consent, state.captureMode) = (Disclosure.Consent(accepted: Set(state.recipients)), .app)
+        state.voiceStack.apply(try VoiceStackTests.snapshot(VoiceStackTests.answer()))
+        for page in SettingsView.Pane.allCases where OwnThing.all.contains(where: { $0.in == page.address }) {
+            navigation.open(page)
+            let gone = try await missing(names([page.address]))
+            #expect(gone.isEmpty, "\(gone) on the page \(page.rawValue)")
+        }
+
+        // It is circled where it is, and nobody but the person presses it.
+        let screens = try #require(all.elements.first { $0.title == "Screens" }), mapping = Displays.mapping(for: session.ownDisplay)
+        let spot = MarkSpotWire(x: Double(screens.x), y: Double(screens.y), w: Double(screens.w), h: Double(screens.h), table: all.table, n: screens.n)
+        let sight = MarkSight(displays: [CGRect(x: 0, y: 0, width: 10_000, height: 10_000)])
+        guard case .ok(let place, let look?) = session.checkMarkSpot(session.markSource(spot, mapping), sight: sight) else { Issue.record("it can't be circled"); return }
+        #expect(abs(place.width - Double(screens.w) * session.ownDisplay.widthPt / Double(mapping.shotW)) < 2)
+        // Whoever circles half of it gets that half.
+        let half = MarkSpotWire(x: spot.x, y: spot.y, w: spot.w / 2, h: spot.h, table: spot.table, n: spot.n)
+        guard case .ok(let part, _) = session.checkMarkSpot(session.markSource(half, mapping), sight: sight) else { Issue.record("half of it can't be circled"); return }
+        #expect(abs(part.width - place.width / 2) < 2 && abs(part.minX - place.minX) < 2)
+        covered = panel
+        guard case .hidden = look() else { Issue.record("something lies over it"); return }
+        #expect(try await told("xDive").elements.contains { $0.title == "Screens" } == false)
+        (covered, isClosed) = (nil, true)
+        guard case .gone = look() else { Issue.record("the panel is closed"); return }
+        #expect(try await !told("xDive").elements.contains { $0.title == "Screens" })
     }
 
     /// Whoever has no AI here yet finds the way right where the AIs will be, and not at the end of a page of Settings. The tour's step

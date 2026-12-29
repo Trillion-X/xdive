@@ -215,6 +215,21 @@ pub(crate) fn somebody_waits() {
     }
 }
 
+/// Somebody waits for what this thread does now, and it is done within a moment. macOS gives a thread that computes less and less, so on a busy
+/// Mac 50 ms of it take a second and more. This is the promise music programs ask for: its time comes at once.
+pub(crate) fn somebody_waits_a_moment() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: it only says how urgent this thread is, and `policy` lives until the call is over.
+    unsafe {
+        let mut base = std::mem::zeroed::<libc::mach_timebase_info>();
+        libc::mach_timebase_info(&mut base);
+        let ms = |ms: u64| (ms * 1_000_000 * u64::from(base.denom) / u64::from(base.numer.max(1))) as u32;
+        let mut policy = libc::thread_time_constraint_policy { period: ms(100), computation: ms(50), constraint: ms(100), preemptible: 1 };
+        let (words, count) = (std::ptr::addr_of_mut!(policy).cast(), (std::mem::size_of_val(&policy) / std::mem::size_of::<libc::integer_t>()) as u32);
+        if libc::thread_policy_set(libc::pthread_mach_thread_np(libc::pthread_self()), libc::THREAD_TIME_CONSTRAINT_POLICY as u32, words, count) != 0 { somebody_waits(); }
+    }
+}
+
 /// Room for a picture on its way to an AI. macOS gives a connection 8 KB, and a picture would go in many steps that each
 /// wait until the other side woke up.
 pub(crate) fn give_room(stream: &UnixStream) {

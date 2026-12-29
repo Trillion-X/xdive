@@ -104,6 +104,7 @@ def test_v30_spoken_correction_starts_workflow_and_writes_seed_run_id(tmp_path: 
             "cause_id": "cause:corr-1",
             "seed_id": "seed:corr-1",
             "hop": 0,
+            "is_correction": True,
         }
         res = v30.record_seed_and_start_correction(
             person_correction,
@@ -124,8 +125,8 @@ def test_v30_spoken_correction_starts_workflow_and_writes_seed_run_id(tmp_path: 
         assert seed_row["speaker"] == "Jibran"
         assert seed_row["cause_id"] == "cause:corr-1"
 
-        # Ordinary non-correction person line does not trigger correction workflow
-        normal_line = {"by": "person", "speaker": "Jibran", "text": "Alec check git status"}
+        # Whoever heard the line says that it is a correction. Its words alone start nothing.
+        normal_line = {**person_correction, "text": "Alec, no, change that everywhere", "is_correction": False}
         assert v30.ai_names_to_wake(normal_line, ["Alec", "Lisa"]) == ["Alec"]
         res_normal = v30.record_seed_and_start_correction(normal_line, start_workflow=fake_start, store=store)
         assert res_normal["started"] is False
@@ -144,7 +145,7 @@ def test_v30_node_mjs_parity_and_1000_check_latency_benchmark() -> None:
     const chain = lr.runChainToCap(h => h + 1);
     const writtenSeeds = [];
     const started = await lr.recordSeedAndStartCorrection(
-      {{ by: 'person', speaker: 'Jibran', seed_id: 'seed:js-1', cause_id: 'cause:js-1', text: 'Stop saying assistant, always use teammate' }},
+      {{ by: 'person', speaker: 'Jibran', seed_id: 'seed:js-1', cause_id: 'cause:js-1', text: 'Stop saying assistant, always use teammate', is_correction: true }},
       {{
         startWorkflow: async (p) => ({{ run_id: 'run:js-corr-1', workflow: p.workflow }}),
         writeSeed: async (s) => writtenSeeds.push(s),

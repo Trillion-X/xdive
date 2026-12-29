@@ -45,15 +45,61 @@ struct PartyModeDescriptor: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// Open `Trigger -> Operation` binding stored as pure JSON (infinite modalities & operations).
+/// One operation call inside a trigger's `operations` array, preserving full typed JSON arguments.
+struct TriggerOpCall: Codable, Equatable, Sendable {
+    var op: String
+    var args: [String: JSONValue]
+
+    init(op: String, args: [String: JSONValue] = [:]) {
+        self.op = op
+        self.args = args
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case op, args
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        op = try c.decode(String.self, forKey: .op)
+        args = try c.decodeIfPresent([String: JSONValue].self, forKey: .args) ?? [:]
+    }
+}
+
+/// Open `Trigger -> Operation` binding stored as pure JSON in `~/.xdive/triggers.json`
+/// (infinite modalities & operations, zero baked-in starter phrases).
 struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var label: String
-    var modality: String      // e.g. "voice_phrase", "silent_speech", "hand_gesture", "hotkey", "sound", or any custom string
-    var match_key: String     // e.g. "undock", "dock", "show everyone", "quiet mode", "pinch"
-    var operation: String     // e.g. "undock", "dock", "show_everyone", "party_set_mode:lock", or any custom op
+    var modality: String      // e.g. "voice_phrase", "silent_speech", "hand_gesture", "eye_gesture", "hotkey", "sound", "midi_cc", or any custom string
+    var match_key: String     // e.g. any user word, sound id, gesture, hotkey, or custom sensor event key
+    var operations: [TriggerOpCall]
     var enabled: Bool
     var custom: Bool
+    var match_mode: String
+    var locale: String?
+    var require_speaker_match: Bool?
+
+    /// Primary operation id (first entry of `operations`), preserving typed `args` and tail operations on edits.
+    var operation: String {
+        get { operations.first?.op ?? "" }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                if operations.count <= 1 {
+                    operations = []
+                } else {
+                    operations.removeFirst()
+                }
+                return
+            }
+            if operations.isEmpty {
+                operations = [TriggerOpCall(op: trimmed, args: TriggerAction.defaultArgs(for: trimmed))]
+            } else if operations[0].op != trimmed {
+                operations[0] = TriggerOpCall(op: trimmed, args: TriggerAction.defaultArgs(for: trimmed))
+            }
+        }
+    }
 
     init(
         id: String = UUID().uuidString,
@@ -61,31 +107,118 @@ struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
         modality: String = "voice_phrase",
         match_key: String,
         operation: String,
+        args: [String: JSONValue]? = nil,
         enabled: Bool = true,
-        custom: Bool = true
+        custom: Bool = true,
+        match_mode: String = "exact",
+        locale: String? = nil,
+        require_speaker_match: Bool? = nil
     ) {
         self.id = id
         self.label = label
         self.modality = modality
         self.match_key = match_key
-        self.operation = operation
+        let cleanOp = operation.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanOp.isEmpty {
+            self.operations = []
+        } else {
+            self.operations = [TriggerOpCall(op: cleanOp, args: args ?? TriggerAction.defaultArgs(for: cleanOp))]
+        }
         self.enabled = enabled
         self.custom = custom
+        self.match_mode = match_mode
+        self.locale = locale
+        self.require_speaker_match = require_speaker_match
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        label: String,
+        modality: String = "voice_phrase",
+        match_key: String,
+        operations: [TriggerOpCall],
+        enabled: Bool = true,
+        custom: Bool = true,
+        match_mode: String = "exact",
+        locale: String? = nil,
+        require_speaker_match: Bool? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.modality = modality
+        self.match_key = match_key
+        self.operations = operations
+        self.enabled = enabled
+        self.custom = custom
+        self.match_mode = match_mode
+        self.locale = locale
+        self.require_speaker_match = require_speaker_match
     }
 
     var displayLabel: String {
-        switch (id, label) {
-        case ("starter-undock", "Float popover"), ("starter-dock", "Dock popover to menu bar"),
-             ("starter-quiet-mode", "Lock party & mute chimes"):
-            return TriggerAction.name(of: operation)
-        default: return label
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? match_key : trimmed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, modality, match_key, operation, enabled, custom, match_mode, locale
+        case match, operations, require_speaker_match
+    }
+
+    private struct WireMatch: Codable {
+        var value: String
+        var mode: String?
+        var locale: String?
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        modality = try c.decodeIfPresent(String.self, forKey: .modality) ?? "voice_phrase"
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        custom = try c.decodeIfPresent(Bool.self, forKey: .custom) ?? true
+        require_speaker_match = try c.decodeIfPresent(Bool.self, forKey: .require_speaker_match)
+        if let wireMatch = try c.decodeIfPresent(WireMatch.self, forKey: .match) {
+            match_key = wireMatch.value
+            match_mode = wireMatch.mode ?? "exact"
+            locale = wireMatch.locale
+        } else {
+            match_key = try c.decodeIfPresent(String.self, forKey: .match_key) ?? ""
+            match_mode = try c.decodeIfPresent(String.self, forKey: .match_mode) ?? "exact"
+            locale = try c.decodeIfPresent(String.self, forKey: .locale)
+        }
+        if let ops = try c.decodeIfPresent([TriggerOpCall].self, forKey: .operations) {
+            operations = ops
+        } else {
+            let flatOp = (try c.decodeIfPresent(String.self, forKey: .operation) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            operations = flatOp.isEmpty ? [] : [TriggerOpCall(op: flatOp, args: TriggerAction.defaultArgs(for: flatOp))]
         }
     }
 
-    /// The service runs these same rows until someone changes a trigger.
-    static let starterBindings: [ProfileTriggerBinding] = ThemeTokens.loadBundledJSON(named: "starter-triggers")
-        .flatMap { try? JSONDecoder().decode([ProfileTriggerBinding].self, from: $0) }?
-        .filter { AIDesktops.areOn || $0.operation != "show_everyone" } ?? []
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(label, forKey: .label)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(modality, forKey: .modality)
+        let mode: String
+        if !match_mode.isEmpty && match_mode != "exact" {
+            mode = match_mode
+        } else {
+            switch modality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "sound": mode = "template_id"
+            case "hand_gesture", "eye_gesture", "hotkey": mode = "event_key"
+            default: mode = "exact"
+            }
+        }
+        try c.encode(WireMatch(value: match_key, mode: mode, locale: locale), forKey: .match)
+        try c.encode(operations, forKey: .operations)
+        let speakerMatch = require_speaker_match ?? (modality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "voice_phrase")
+        try c.encode(speakerMatch, forKey: .require_speaker_match)
+        try c.encode(custom, forKey: .custom)
+    }
 }
 
 /// Open N×N `(actor_scope × event_kind) -> sound` chime rule (zero closed enums).
@@ -372,12 +505,13 @@ final class ProfileTriggersStore: ObservableObject {
 
     nonisolated static var defaultFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".xdive/profile-triggers.json")
+            .appendingPathComponent(".xdive/triggers.json")
     }
 
     init(fileURL: URL = ProfileTriggersStore.defaultFileURL) {
         self.fileURL = fileURL
-        self.bindings = Self.load(from: fileURL) ?? ProfileTriggerBinding.starterBindings
+        Self.migrateLegacyProfileTriggersIfNeeded(to: fileURL)
+        self.bindings = Self.load(from: fileURL) ?? []
         self.sounds = TriggerSound.known(in: fileURL.deletingLastPathComponent())
     }
 
@@ -386,21 +520,38 @@ final class ProfileTriggersStore: ObservableObject {
     /// Every trigger that does something. A sound with an action of its own does it until the person says otherwise, so it's a row, too.
     var rows: [ProfileTriggerBinding] {
         bindings + sounds
-            .filter { sound in !sound.action.isEmpty && !bindings.contains { $0.kind == .sound && $0.match_key.lowercased() == sound.id } }
-            .map { ProfileTriggerBinding(id: "sound-\($0.id)", label: $0.name, modality: TriggerKind.sound.rawValue, match_key: $0.id, operation: $0.action, custom: false) }
+            .filter { sound in !sound.action.isEmpty && !bindings.contains { $0.normalizedModality == "sound" && $0.match_key.lowercased() == sound.id } }
+            .map { ProfileTriggerBinding(id: "sound-\($0.id)", label: $0.name, modality: "sound", match_key: $0.id, operation: $0.action, custom: false) }
     }
 
     /// One word, gesture or sound does one thing: this trigger takes the place of the one that had it.
     @discardableResult
     func keep(_ item: ProfileTriggerBinding) -> Bool {
         var bindings = self.bindings
-        bindings.removeAll { $0.id != item.id && $0.kind == item.kind && $0.match_key.lowercased() == item.match_key.lowercased() }
+        bindings.removeAll { $0.id != item.id && $0.normalizedModality == item.normalizedModality && $0.match_key.lowercased() == item.match_key.lowercased() }
         if let place = bindings.firstIndex(where: { $0.id == item.id }) { bindings[place] = item } else { bindings.append(item) }
         return save(bindings)
     }
 
-    /// Told after every change, so a new hotkey works at once.
+    /// Told after every change, so hotkeys and ResumeSpotter phrases update at once.
     var onChange: (() -> Void)?
+
+    /// Spoken phrases explicitly bound to `unmute_mic` / `resume_mic` in `~/.xdive/triggers.json`.
+    var resumePhrases: [String] {
+        var out: [String] = []
+        for item in bindings where item.enabled && item.normalizedModality == "voice_phrase" {
+            let unmutes = item.operations.contains { call in
+                ["unmute_mic", "resume_mic", "mic.unmute", "mic.resume"].contains(
+                    call.op.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                )
+            }
+            let phrase = item.match_key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if unmutes, !phrase.isEmpty, !out.contains(where: { $0.caseInsensitiveCompare(phrase) == .orderedSame }) {
+                out.append(phrase)
+            }
+        }
+        return out
+    }
 
     /// The shortcuts to listen for. A trigger can't take over one of xdive's own.
     func hotkeys(taken: [Shortcut]) -> [(shortcut: Shortcut, key: String)] {
@@ -448,14 +599,19 @@ final class ProfileTriggersStore: ObservableObject {
         save(bindings.filter { $0.id != id })
     }
 
-    /// The service reads this same file. A failed write must not change the rows or register a shortcut.
+    private struct TriggersEnvelope: Codable {
+        var schema_version: Int = 1
+        var triggers: [ProfileTriggerBinding]
+    }
+
+    /// The service reads this same file (`~/.xdive/triggers.json`). A failed write must not change the rows or register a shortcut.
     @discardableResult
     private func save(_ next: [ProfileTriggerBinding]) -> Bool {
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(next).write(to: fileURL, options: .atomic)
+            try encoder.encode(TriggersEnvelope(schema_version: 1, triggers: next)).write(to: fileURL, options: .atomic)
         } catch {
             problem = "That wasn't saved. Try again."
             return false
@@ -466,11 +622,72 @@ final class ProfileTriggersStore: ObservableObject {
         return true
     }
 
+    private static let untouchedLegacyStarterHashes: Set<UInt64> = [
+        0xef7f890e4bf4af02,
+        0xe961195d5ae69960,
+        0x3349524ceabc8e99,
+        0xb77319d493aa6b34,
+        0xc3c527d1b9f7c730,
+        0x9ccc836032bc8412,
+    ]
+
+    private static func fnv1a64(_ s: String) -> UInt64 {
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in s.utf8 {
+            h ^= UInt64(b)
+            h = h &* 0x100000001b3
+        }
+        return h
+    }
+
+    private static func isUntouchedLegacyStarter(_ row: ProfileTriggerBinding) -> Bool {
+        guard !row.custom, row.id.hasPrefix("starter-") else { return false }
+        guard row.operations.count <= 1 else { return false }
+        if let first = row.operations.first, !first.args.isEmpty { return false }
+        let fp = [
+            row.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            row.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            row.modality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            row.match_key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            row.operation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            row.enabled ? "true" : "false",
+        ].joined(separator: "|")
+        return untouchedLegacyStarterHashes.contains(fnv1a64(fp))
+    }
+
+    /// One-time lossless migration from legacy `~/.xdive/profile-triggers.json` into `~/.xdive/triggers.json`.
+    /// - Aborts cleanly on malformed/unreadable legacy JSON without writing an empty `triggers.json`.
+    /// - Drops ONLY unmodified legacy `"starter-*"` rows matching the original starter fingerprints.
+    /// - Preserves ALL user custom triggers AND user-edited `"starter-*"` rows.
+    private static func migrateLegacyProfileTriggersIfNeeded(to targetURL: URL) {
+        let fm = FileManager.default
+        guard targetURL.lastPathComponent == "triggers.json", !fm.fileExists(atPath: targetURL.path) else { return }
+        let legacyURL = targetURL.deletingLastPathComponent().appendingPathComponent("profile-triggers.json")
+        guard fm.fileExists(atPath: legacyURL.path), let legacyRows = load(from: legacyURL) else { return }
+        let userRows: [ProfileTriggerBinding] = legacyRows.compactMap { row in
+            if isUntouchedLegacyStarter(row) { return nil }
+            var kept = row
+            if kept.id.hasPrefix("starter-") { kept.custom = true }
+            return kept
+        }
+        do {
+            try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(TriggersEnvelope(schema_version: 1, triggers: userRows)).write(to: targetURL, options: .atomic)
+            let backupURL = targetURL.deletingLastPathComponent().appendingPathComponent("profile-triggers.json.migrated")
+            try? fm.moveItem(at: legacyURL, to: backupURL)
+        } catch {
+            // Non-fatal: leave legacy file untouched if migration write fails.
+        }
+    }
+
     private static func load(from url: URL) -> [ProfileTriggerBinding]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
+        if let envelope = try? decoder.decode(TriggersEnvelope.self, from: data) { return envelope.triggers }
         if let bindings = try? decoder.decode([ProfileTriggerBinding].self, from: data) { return bindings }
-        // Until Dec 2026 the service wrapped the same list in its own request.
+        // Legacy wrapper format
         struct Wrapped: Decodable { var trigger_bindings: [ProfileTriggerBinding] }
         return (try? decoder.decode(Wrapped.self, from: data))?.trigger_bindings
     }

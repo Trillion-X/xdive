@@ -248,6 +248,9 @@ public final class ClientSession {
     public private(set) var micPaused = false
     /// Called with the mic state whenever it changes (true: paused).
     public var onMicState: ((Bool) -> Void)?
+    /// Called with the exact configured resume phrase matched while muted so the app can fire
+    /// ALL operations bound to that phrase (unmute + any sibling actions).
+    public var onResumePhraseMatched: ((String) -> Void)?
     /// The resume phrases the brain sent (mic.state); the app listens on this device for them while paused.
     var micResumePhrases: [String] = []
     let spotter = ResumeSpotter()
@@ -258,16 +261,35 @@ public final class ClientSession {
         send(EventType.micSet, MicState(state: paused ? "paused" : "open", how: "app"))
     }
 
+    /// Update the on-device resume phrases immediately (e.g. when the user saves `~/.xdive/triggers.json`
+    /// while muted). Stops the recognizer immediately if the list becomes empty while paused.
+    public func updateResumePhrases(_ phrases: [String]) {
+        micResumePhrases = phrases
+        if micPaused {
+            bindResumeSpotter()
+            spotter.start(phrases: micResumePhrases)
+        }
+    }
+
     /// Paused: the local resume spotter listens (no frame leaves). Resumed: it stops.
     func applyMicPaused(_ paused: Bool) {
         micPaused = paused
         onMicState?(paused)
         if paused {
-            spotter.onMatch = { [weak self] in self?.setMicPaused(false) }
+            bindResumeSpotter()
             spotter.start(phrases: micResumePhrases)
         } else {
             spotter.stop()
         }
+    }
+
+    private func bindResumeSpotter() {
+        spotter.onMatchPhrase = { [weak self] matched in
+            guard let self else { return }
+            self.setMicPaused(false)
+            self.onResumePhraseMatched?(matched)
+        }
+        spotter.onMatch = nil
     }
 
     /// Silences whoever speaks (Esc).
@@ -978,18 +1000,30 @@ public final class ClientSession {
         let bound = config.isPrivate ? capturer?.bound : nil
         let mapping = latest ?? Displays.mapping(for: ownDisplay)
         let pointer = axPointer(on: mapping)
+        let theirs = config.desktopID == nil ? mapping.toShot(Double(Displays.pointer.x), Double(Displays.pointer.y)).map { [$0.x, $0.y] } : nil
         let trusted = axTrusted
         let t0 = Date()
+        // Whoever points at something for the person, or asks for xDive itself, hears of its own buttons too, and everybody does while the
+        // person's pointer is in there. Somebody who only works doesn't need them.
+        let mayShowOwn = !config.isPrivate && config.desktopID == nil
+        let isOwn = mayShowOwn && target?.caseInsensitiveCompare(OwnThing.app) == .orderedSame
+        let showsOwn = isOwn || mayShowOwn && (q.app == "*" || target == nil && MainActor.assumeIsolated { OwnControls.haveThePointer })
+        let wakes = showsOwn && MainActor.assumeIsolated { OwnControls.wakes() }
         axWork.async { [weak self] in
             var reply = AXResult(queryID: q.query_id, app: nil, elements: [], frame: [mapping.shotW, mapping.shotH], pointer: pointer)
+            reply.persons_pointer = theirs
             var part: AXSearch.ScreenPart?
-            if !trusted() {
+            if isOwn {
+                reply.app = OwnThing.app
+            } else if !trusted() {
                 reply.error = "accessibility_off"
             } else if target != nil {
                 let app = self?.appThere(target: target, bound: bound)
                 reply.app = app?.localizedName ?? target
                 if let app {
                     part = AXSearch.collect(of: app, mapping: mapping, limit: 600, maxNodes: 4000, until: Date().addingTimeInterval(1.0))
+                    // Its list has what is covered, too, and nobody points at that.
+                    if !AXSearch.isOnTop(app.processIdentifier, at: Displays.pointer, mapping: mapping) { reply.persons_pointer = nil }
                     reply.windows = AXSearch.windowRects(of: app, mapping: mapping)
                     reply.keyboard = AXSearch.keyboard(of: app, mapping: mapping)
                 }
@@ -1000,14 +1034,18 @@ public final class ClientSession {
                 (reply.windows, reply.closed) = (whole.windows.rects, whole.windows.closed.isEmpty ? nil : whole.windows.closed)
                 reply.keyboard = Apps.frontmost.flatMap { isClosed($0.processIdentifier) ? nil : AXSearch.keyboard(of: $0, mapping: mapping) }
             }
-            let entries = (part?.elements ?? []).map { item in
+            var entries = (part?.elements ?? []).map { item in
                 ElementEntry(info: item.info, actionable: ElementReader.actionable.contains(item.info.role), snapshot: item.snapshot, ref: item.node)
+            }
+            if showsOwn, reply.error == nil {
+                if wakes { Thread.sleep(forTimeInterval: max(0, OwnControls.wakesWithin + t0.timeIntervalSinceNow)) }
+                entries += AsksItself.onMain(within: AsksItself.longest, otherwise: []) { MainActor.assumeIsolated { OwnControls.shown() } }.compactMap { AXSearch.own($0.thing, at: $0.frame, mapping: mapping) }
             }
             let (numbered, cut) = ElementOrdering.numbered(entries, limit: AXSearch.listed)
             reply.elements = numbered.map(\.info)
             reply.truncated = (part?.truncated ?? false) || cut ? true : nil
             reply.coming = part?.coming == true ? true : nil
-            let listed = part != nil
+            let listed = part != nil || !entries.isEmpty
             DispatchQueue.main.async {
                 guard let self else { return }
                 if listed { reply.table = self.tables.add(numbered) }
@@ -1309,9 +1347,16 @@ public final class ClientSession {
         switch env.type {
         case EventType.micState:
             if let m = try? env.payload(MicState.self) {
-                micResumePhrases = m.resume_phrases ?? micResumePhrases
+                if let updated = m.resume_phrases {
+                    micResumePhrases = updated
+                }
                 // Every new session starts "open" at the service; that never undoes a pause made here.
-                if m.state == "paused" || m.how != "session.create" { applyMicPaused(m.state == "paused") }
+                if m.state == "paused" || m.how != "session.create" {
+                    applyMicPaused(m.state == "paused")
+                } else if micPaused {
+                    // Refresh or stop the on-device spotter immediately if resume phrases changed while paused.
+                    spotter.start(phrases: micResumePhrases)
+                }
             }
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session

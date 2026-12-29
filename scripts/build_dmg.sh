@@ -118,6 +118,7 @@ step "Native Rust engines (Contents/Frameworks + xdive-daemon; no bundled Python
 rm -rf "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src"
 "$HOST_PY" "$HELPER" stage-native --app "$APP"
 [ ! -f "$APP/Contents/MacOS/xdive-daemon" ] || strip -S "$APP/Contents/MacOS/xdive-daemon"
+[ ! -f "$APP/Contents/MacOS/xdive-local-session" ] || strip -S "$APP/Contents/MacOS/xdive-local-session"
 # Built every time, so the app never carries an old copy.
 ANE_PKG="$ROOT/tools/talk-to-my-ais-by-voice/do-work/coreml-ane"
 swift build -c release --package-path "$ANE_PKG" --product xdive_parakeet_ane

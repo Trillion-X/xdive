@@ -29,6 +29,7 @@ struct Pretended {
     things: Vec<Value>,
     name: Option<&'static str>,
     pointer: Option<(i32, i32)>,
+    persons_pointer: Option<(i32, i32)>,
     /// The places of the windows, front first, and which of them are closed to AIs.
     windows: Value,
     closed: Value,
@@ -59,6 +60,8 @@ struct Pretended {
     measured_in: Value,
     /// The person hasn't let it read names yet.
     reads_no_names: bool,
+    /// It has no time to say what is on the screen.
+    is_silent: bool,
     /// Why it does not change the cursors.
     changes_not: Option<&'static str>,
     seen: Vec<String>,
@@ -206,6 +209,7 @@ impl Pretended {
             "ax.query" if self.reads_no_names => {
                 hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "error": "accessibility_off", "elements": [], "frame": [1280, 827] }));
             }
+            "ax.query" if self.is_silent => {}
             "ax.query" => {
                 self.lists += 1;
                 self.looked_in = data["app"].clone();
@@ -216,7 +220,7 @@ impl Pretended {
                     thing["n"] = json!(i + 1);
                     thing
                 }).filter(|thing| !coming || thing["role"] == "AXWindow").collect();
-                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "windows": self.windows, "closed": self.closed, "pointer": self.pointer, "keyboard": self.keyboard, "coming": coming }));
+                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "windows": self.windows, "closed": self.closed, "pointer": self.pointer, "persons_pointer": self.persons_pointer, "keyboard": self.keyboard, "coming": coming }));
             }
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
@@ -364,6 +368,56 @@ fn a_number_means_one_thing_for_good() {
     // Another AI has its own numbers.
     assert_eq!(app.look(json!({ "client": "codex", "query": "pay" })), "#1 button \"Pay now\"");
     assert!(app.act("click #99").contains("#99 is no number you were given"));
+}
+
+/// "Make this one darker."
+#[test]
+fn a_list_says_what_the_person_points_at() {
+    let app = App::open(bank());
+    app.is().persons_pointer = Some((120, 210));
+    // The word on the button is the smallest thing there.
+    assert!(app.look(json!({})).starts_with("The person's pointer is on this: #6 text \"Next\"\n\n#1 button \"Delete account\"\n"), "{}", app.look(json!({})));
+    assert!(!app.look(json!({ "role": "button" })).contains("pointer"), "it asked for buttons only");
+    for nowhere in [None, Some((990, 790))] {
+        app.is().persons_pointer = nowhere;
+        assert!(app.look(json!({})).starts_with("#1 button"));
+    }
+    // It stands at the end of a very long list, on a page that has a name, too.
+    let app = App::open([vec![thing("AXGroup", "Songs", 0, 0, 1000, 800)], (0..400).map(|nth| thing("AXButton", &format!("Song {nth}"), nth % 20 * 40, nth / 20 * 30, 40, 30)).collect()].concat());
+    app.is().persons_pointer = Some((790, 590));
+    let told = app.look(json!({}));
+    assert!(told.starts_with("The person's pointer is on this: #150 button \"Song 399\"\n") && told.contains("These are 150 of 401 things."), "{told}");
+}
+
+#[test]
+fn an_ai_that_leads_somebody_through_xdive_knows_the_way() {
+    let app = App::open(bank());
+    let mut own = thing("AXButton", "Screens", 900, 60, 30, 30);
+    (own["app"], own["help"]) = (json!("xDive"), json!("Every AI's own desktop."));
+    app.is().things = vec![own];
+    app.is().name = Some("xDive");
+    let all = app.look(json!({ "app": "xDive" }));
+    assert!(all.starts_with("xDive:\n#1 button \"Screens\": Every AI's own desktop.\n\nOnly the person presses something in xDive."), "{all}");
+    assert!(all.contains("\n- Settings: ") && all.contains("\n- Drops inbox: "), "{all}");
+    // With words only what they fit, and with words that fit nothing the whole way.
+    let some = app.look(json!({ "app": "xdive", "query": "Screens" }));
+    assert!(some.contains("\n- Screens: ") && !some.contains("\n- Settings: "), "{some}");
+    assert!(app.look(json!({ "app": "xDive", "query": "the new designs" })).contains("\n- Settings: "));
+    assert!(!app.look(json!({ "app": "Bank" })).contains("Only the person presses"));
+    // It says on which page something is, also when that isn't open.
+    let hours = app.look(json!({ "app": "xDive", "query": "quiet hours" }));
+    assert!(hours.contains("\n- Voice: Sidebar row Voice. On it: Microphone, ") && !hours.contains("\n- Settings: "), "{hours}");
+
+    // What xDive last said about itself is no answer about an app that has no time.
+    app.look(json!({ "app": "xDive" }));
+    app.is().is_silent = true;
+    assert!(!app.look(json!({ "app": "Bank", "timeout_ms": 50 })).contains("Screens"));
+    assert!(app.look(json!({ "app": "xDive", "timeout_ms": 50 })).contains("button \"Screens\""));
+    app.is().is_silent = false;
+    // In Private mode the answer is about the one app AIs may see, whatever they ask for.
+    app.is().things = bank();
+    app.is().name = Some("Bank");
+    assert!(!app.look(json!({ "app": "xDive" })).contains("Only the person presses"));
 }
 
 #[test]

@@ -242,14 +242,14 @@ public struct MessageCardView: View {
             header(rows: rows, accent: accent)
 
             if notice.face != nil, !notice.title.isEmpty {
-                Text(notice.title)
+                Text(InlineMarkdown.attributed(from: notice.title))
                     .font(font(rows.titleLine))
                     .foregroundStyle(look.colour(rows.titleLine.colour, scheme: scheme))
                     .lineLimit(1)
             }
 
             if let detail = notice.detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(detail)
+                Text(InlineMarkdown.attributed(from: detail))
                     .font(font(rows.body))
                     .foregroundStyle(look.colour(rows.body.colour, scheme: scheme))
                     .lineLimit(expanded ? rows.bodyLines.expanded : rows.bodyLines.collapsed)
@@ -442,12 +442,12 @@ public struct MessageCardView: View {
             }
 
             VStack(alignment: .leading, spacing: CGFloat(rows.compact.gap)) {
-                Text(notice.title)
+                Text(InlineMarkdown.attributed(from: notice.title))
                     .font(font(rows.compact.title))
                     .foregroundStyle(look.colour(rows.compact.title.colour, scheme: scheme))
                     .lineLimit(1)
                 if let detail = notice.detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(detail)
+                    Text(InlineMarkdown.attributed(from: detail))
                         .font(font(rows.compact.detail))
                         .foregroundStyle(look.colour(rows.compact.detail.colour, scheme: scheme))
                         .lineLimit(1)

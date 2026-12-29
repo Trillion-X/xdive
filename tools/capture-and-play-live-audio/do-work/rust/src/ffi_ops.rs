@@ -16,7 +16,6 @@ use crate::output_device::{
 };
 use crate::silent_words::{classify_motion_take, evaluate_answer_value, SilentWordsModel};
 use crate::speak::{enforce_voice_policy, VoiceTiersPolicy};
-use crate::speech_speed::{self, SpeechSpeedData};
 use crate::stt::{
     language_name, loopback_url, normalize_language, pcm_seconds, pcm_to_wav, probe_local,
     voice_stays_local, DataDrivenHttpStt, StdHttpTransport, SttProviderSpec,
@@ -265,27 +264,6 @@ pub fn handle_voice_ops_json(raw: &str) -> Value {
                 Err(e) => json!({ "ok": false, "code": e.code_string(), "error": e.to_string() }),
             }
         }
-        "speech_speed_heard" => {
-            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let base_url = req.get("base_url").and_then(|v| v.as_str()).unwrap_or("");
-            let seats: Vec<String> = req
-                .get("seat_names")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let seats_path = req.get("seats_path").and_then(|v| v.as_str()).map(Path::new);
-            let data: SpeechSpeedData = req
-                .get("data")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            let timeout_s = req.get("timeout_s").and_then(|v| v.as_f64()).unwrap_or(5.0);
-            match speech_speed::heard(text, base_url, &seats, seats_path, &data, timeout_s) {
-                Ok(Some(rep)) => json!({"ok": true, "matched": true, "reply": rep}),
-                Ok(None) => json!({"ok": true, "matched": false}),
-                Err(e) => json!({"ok": false, "code": e.code_string(), "error": e.to_string()}),
-            }
-        }
         "enforce_voice_policy" => {
             let req_voice = req.get("voice").and_then(|v| v.as_str()).unwrap_or("");
             let default_voice = req
@@ -322,30 +300,6 @@ pub fn handle_voice_ops_json(raw: &str) -> Value {
                 (Err(e), _) | (_, Err(e)) => {
                     json!({"ok": false, "code": e.code_string(), "error": e.to_string()})
                 }
-            }
-        }
-        "speech_speed_parse" => {
-            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let seats: Vec<String> = req
-                .get("seat_names")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let data: SpeechSpeedData = req
-                .get("data")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            let speed = req.get("speed").and_then(|v| v.as_f64());
-            match speech_speed::parse(text, &seats, &data) {
-                Some(cmd) => json!({
-                    "ok": true,
-                    "matched": true,
-                    "command": cmd,
-                    "body": speech_speed::body(&cmd),
-                    "reply": speech_speed::reply(&cmd, &data, speed),
-                }),
-                None => json!({"ok": true, "matched": false}),
             }
         }
         "silent_words_evaluate" => {
@@ -862,22 +816,6 @@ mod tests {
         assert_eq!(joined_txt, "check the build");
         assert_eq!(joined_pcm, vec![1, 2, 3, 4]);
 
-        // Speech speed grammar
-        let data = SpeechSpeedData::default();
-        let seats = vec!["Codex".to_string(), "Claude".to_string()];
-        let cmd = speech_speed::parse("Hey Codex speak at 2.5x", &seats, &data).unwrap();
-        assert_eq!(cmd.path, "speech.seat.Codex");
-        assert_eq!(cmd.action, "set");
-        assert_eq!(cmd.value, Some(2.5));
-        assert_eq!(
-            speech_speed::reply(&cmd, &data, Some(2.5)),
-            "Codex now speaks at 2.5 times natural speed."
-        );
-
-        let join_cmd = speech_speed::parse("put claude in the fast group", &seats, &data).unwrap();
-        assert_eq!(join_cmd.kind, "join");
-        assert_eq!(join_cmd.group.as_deref(), Some("speech.group.fast"));
-
         // Silent words
         let model = SilentWordsModel {
             threshold: 0.90,
@@ -1010,13 +948,13 @@ mod tests {
         let decoded = decode_chunked_body(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n").unwrap();
         assert_eq!(decoded, b"hello world");
 
-        // Spin up a real ephemeral loopback HTTP/1.1 server handling 5 sequential requests
+        // Spin up a real ephemeral loopback HTTP/1.1 server handling 4 sequential requests
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let base_url = format!("http://127.0.0.1:{}", addr.port());
 
         let server = std::thread::spawn(move || {
-            for _ in 0..5 {
+            for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
@@ -1078,20 +1016,7 @@ mod tests {
         assert_eq!(voices.len(), 1);
         assert_eq!(voices[0].id, "kokoro-af");
 
-        // 3. speech_speed::heard HTTP apply
-        let speed_rep = speech_speed::heard(
-            "Codex speak at 2x",
-            &base_url,
-            &["Codex".to_string()],
-            None,
-            &SpeechSpeedData::default(),
-            3.0,
-        )
-        .unwrap()
-        .expect("should match speed command");
-        assert!(speed_rep.text.contains("2 times"));
-
-        // 4. LoopbackHttpChimeGenerator
+        // 3. LoopbackHttpChimeGenerator
         let gen = LoopbackHttpChimeGenerator::new(Some(format!("{base_url}/gen")), 3.0);
         let mat = gen.generate(&json!({"prompt": "soft wood click"})).unwrap();
         assert_eq!(mat.sample_rate, 24_000);

@@ -457,6 +457,46 @@ import Testing
         #expect(saved?.url?.path == "/api/peers/chat:1/identity" && model.notice == nil)
     }
 
+    /// Nobody can answer: xDive's own sentence stands on the screen with the menu closed, and one press leads to where the person changes it.
+    @Test func whenNobodyCanAnswerOnePressLeadsToWhereItCanBeChanged() async throws {
+        let stage = Stage()
+        let state = stage.state, model = state.overlay.model
+        let stuck = "I heard you, but nobody is there to answer you yet.", place = "screen:xdive/pane-models"
+        var opened: [SettingsView.Pane] = []
+        state.openSettings = { opened.append($0) }
+        func says(_ words: String, by who: String = AppState.ownAgentName, opens: String? = nil) async {
+            var line: [String: Any] = ["id": UUID().uuidString, "mine": false, "actor_id": who, "speaker_id": who, "speaker_name": who,
+                                       "text": words, "modality": "voice", "partial": false]
+            line["opens"] = opens
+            state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": line])
+            await Task { @MainActor in }.value
+            stage.now += 1
+        }
+        await says(stuck, opens: place)
+        await says(stuck, opens: place)
+        #expect(model.notices.map(\.text) == [stuck] && model.showsMiddleCard, "one card, however often they ask")
+        model.answerNotice(true, to: AppState.stuckNoticeID)
+        #expect(opened == [.models] && model.notice == nil)
+
+        await says(stuck, opens: place)
+        await says("It's Tuesday.")
+        #expect(model.notice == nil, "somebody answers again")
+
+        let picked = { (who: String) in
+            try VoiceStackTests.snapshot(VoiceStackTests.answer().replacingOccurrences(of: #""tts_voice": "af_heart","#, with: #""tts_voice": "af_heart", "thinks_with": {"pick": "\#(who)"},"#))
+        }
+        state.voiceStack.apply(try picked("one:a"))
+        await says(stuck, opens: place)
+        state.voiceStack.apply(try picked("one:a"))
+        #expect(model.notice?.text == stuck, "nothing has changed")
+        state.voiceStack.apply(try picked("two:b"))
+        #expect(model.notice == nil, "they picked somebody else")
+
+        await says("Look at your Settings.", by: "kai", opens: place)
+        await says(stuck, opens: "screen:xdive/no-such-page")
+        #expect(model.notice == nil && opened == [.models], "only xDive itself says so, and only with a page there is")
+    }
+
     @Test func voiceChangeWithoutVisibleCursorWaitsQuietlyInTheBellWithItsCount() async throws {
         let stage = Stage()
         let state = stage.state, model = state.overlay.model, cursors = state.overlay.cursors

@@ -610,13 +610,6 @@ enum Surprises: String, CaseIterable {
         if Thread.isMainThread { MainActor.assumeIsolated { state.moments.stop() } }
     }
 
-    /// "Stop", said out loud while something plays.
-    func heard(_ words: String) {
-        guard isOn else { return }
-        let said = words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        if app.busy.rows.stop.contains(said) { stop() }
-    }
-
     /// Escape in one of xDive's own windows goes from the inside out: what plays, then one thing after the other in the
     /// maker, then the maker. False: there was nothing of ours, so the window may have it.
     func stops(_ event: NSEvent) -> Bool {

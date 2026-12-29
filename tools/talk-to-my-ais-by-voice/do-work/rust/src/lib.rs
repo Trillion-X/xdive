@@ -11,14 +11,11 @@ pub mod called;
 pub mod error;
 pub mod hardware_button_router;
 pub mod known_click;
-pub mod live_desk;
 pub mod memory_store;
 pub mod placed_items;
 pub mod policy;
-pub mod realtime_visual;
 pub mod ring;
 pub mod stack_instructions;
-pub mod sub1ms_classifiers;
 pub mod talk_mode;
 pub mod voice_desk_ffi;
 
@@ -215,11 +212,6 @@ pub struct RoutingConfig {
     pub fast_tier_policy: String,
     pub anonymous_mcp_default_policy: String,
     pub session_id_keys: Vec<String>,
-    pub hand_out: HandOutRule,
-    pub all_actor_patterns: Vec<String>,
-    pub fit: FitRule,
-    pub intent_patterns: IntentPatterns,
-    pub trigger_bindings: Vec<TriggerBinding>,
 }
 
 impl Default for RoutingConfig {
@@ -235,16 +227,6 @@ impl Default for RoutingConfig {
                 "CODEX_SESSION_ID".to_string(),
                 "AGY_CONVERSATION_ID".to_string(),
             ],
-            hand_out: HandOutRule::default(),
-            all_actor_patterns: vec![
-                r"\b(?:every|all)\b(?:\s+of)?(?:\s+the)?\s+(?:ai|ais|agent|agents|assistant|assistants|(?P<you>you)|team)\b"
-                    .to_string(),
-                r"\b(?:everyone|everybody)\b".to_string(),
-                r"^\s*(?:hey\s+|hi\s+|ok(?:ay)?\s+|to\s+)?all\s*[,:!]".to_string(),
-            ],
-            fit: FitRule::default(),
-            intent_patterns: IntentPatterns::default(),
-            trigger_bindings: Vec::new(),
         }
     }
 }
@@ -399,216 +381,7 @@ fn compile_ci(pattern: &str) -> Option<Regex> {
     built
 }
 
-fn normalize_trigger_text(raw: &str) -> String {
-    let trimmed = raw.trim().trim_matches(|c: char| {
-        matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'' | '”' | '’')
-    });
-    let mut out = String::with_capacity(trimmed.len());
-    let mut prev_ws = false;
-    for ch in trimmed.chars() {
-        if ch.is_whitespace() {
-            if !prev_ws && !out.is_empty() {
-                out.push(' ');
-                prev_ws = true;
-            }
-        } else {
-            for lc in ch.to_lowercase() {
-                out.push(lc);
-            }
-            prev_ws = false;
-        }
-    }
-    while out.ends_with(' ') {
-        out.pop();
-    }
-    out
-}
-
-fn binding_matches_modality(binding: &TriggerBinding, modality: &str) -> bool {
-    let m = binding.modality.trim();
-    if m == "*" || m.eq_ignore_ascii_case(modality) {
-        return true;
-    }
-    for extra in &binding.modalities {
-        let em = extra.trim();
-        if em == "*" || em.eq_ignore_ascii_case(modality) {
-            return true;
-        }
-    }
-    false
-}
-
-fn pattern_matches(match_kind: &str, pattern: &str, raw_lc: &str, norm_lc: &str, raw_orig: &str) -> bool {
-    let pat_trimmed = pattern.trim();
-    if pat_trimmed.is_empty() {
-        return false;
-    }
-    match match_kind.trim().to_ascii_lowercase().as_str() {
-        "exact" => {
-            if raw_lc == pat_trimmed.to_lowercase() {
-                return true;
-            }
-            let pat_norm = normalize_trigger_text(pat_trimmed);
-            !pat_norm.is_empty() && norm_lc == pat_norm
-        }
-        "prefix" => {
-            let pat_norm = normalize_trigger_text(pat_trimmed);
-            if pat_norm.is_empty() {
-                return false;
-            }
-            if let Some(rest) = norm_lc.strip_prefix(pat_norm.as_str()) {
-                let pat_ends_alnum = pat_norm
-                    .chars()
-                    .next_back()
-                    .map(|c| c.is_alphanumeric())
-                    .unwrap_or(false);
-                if !pat_ends_alnum {
-                    return true;
-                }
-                rest.is_empty()
-                    || rest
-                        .chars()
-                        .next()
-                        .map(|c| !c.is_alphanumeric())
-                        .unwrap_or(true)
-            } else {
-                raw_lc.starts_with(&pat_trimmed.to_lowercase())
-            }
-        }
-        "contains" => {
-            let pat_norm = normalize_trigger_text(pat_trimmed);
-            (!pat_norm.is_empty() && norm_lc.contains(pat_norm.as_str()))
-                || raw_lc.contains(&pat_trimmed.to_lowercase())
-        }
-        "regex" => compile_ci(pat_trimmed)
-            .map(|re| re.is_match(raw_orig))
-            .unwrap_or(false),
-        _ => {
-            // Open fallback: treat unknown match_kind cleanly as exact match.
-            let pat_norm = normalize_trigger_text(pat_trimmed);
-            !pat_norm.is_empty() && norm_lc == pat_norm
-        }
-    }
-}
-
-/// Evaluate open `SignalEvent -> OperationSpec[]` trigger bindings in `<0.2 ms` across 1,000+ bindings.
-pub fn match_trigger_bindings(req: &RouteRequest) -> Vec<MatchedTrigger> {
-    let modality = {
-        let m = req.signal_modality.trim();
-        if m.is_empty() {
-            "voice_phrase"
-        } else {
-            m
-        }
-    };
-    let raw_orig = req.text.trim();
-    if raw_orig.is_empty() {
-        return Vec::new();
-    }
-    let raw_lc = raw_orig.to_lowercase();
-    let norm_lc = normalize_trigger_text(raw_orig);
-
-    let mut override_ids: HashSet<&str> = HashSet::new();
-    if !req.trigger_bindings.is_empty() && req.use_config_triggers && !req.config.trigger_bindings.is_empty() {
-        for b in &req.trigger_bindings {
-            if !b.id.is_empty() {
-                override_ids.insert(b.id.as_str());
-            }
-        }
-    }
-
-    let mut scored: Vec<(i32, usize, MatchedTrigger)> = Vec::new();
-    let mut seq = 0usize;
-
-    let mut eval_binding = |binding: &TriggerBinding| {
-        seq += 1;
-        if !binding.enabled {
-            return;
-        }
-        if binding.require_speaker_match && !req.speaker_verified {
-            return;
-        }
-        if let (Some(min_c), Some(sig_c)) = (binding.min_confidence, req.signal_confidence) {
-            if sig_c < min_c {
-                return;
-            }
-        }
-        if !binding_matches_modality(binding, modality) {
-            return;
-        }
-        let mk = if binding.match_kind.trim().is_empty() {
-            "exact"
-        } else {
-            binding.match_kind.trim()
-        };
-
-        let mut hit_pattern: Option<&str> = None;
-        if !binding.pattern.trim().is_empty()
-            && pattern_matches(mk, &binding.pattern, &raw_lc, &norm_lc, raw_orig)
-        {
-            hit_pattern = Some(binding.pattern.as_str());
-        } else {
-            for pat in &binding.patterns {
-                if !pat.trim().is_empty() && pattern_matches(mk, pat, &raw_lc, &norm_lc, raw_orig) {
-                    hit_pattern = Some(pat.as_str());
-                    break;
-                }
-            }
-        }
-
-        if let Some(matched_pat) = hit_pattern {
-            scored.push((
-                binding.priority,
-                seq,
-                MatchedTrigger {
-                    id: binding.id.clone(),
-                    operations: binding.operations.clone(),
-                    scope: if binding.scope.trim().is_empty() {
-                        "global".to_string()
-                    } else {
-                        binding.scope.clone()
-                    },
-                    modality: modality.to_string(),
-                    match_kind: mk.to_ascii_lowercase(),
-                    matched_pattern: matched_pat.to_string(),
-                },
-            ));
-        }
-    };
-
-    for binding in &req.trigger_bindings {
-        eval_binding(binding);
-    }
-    if req.use_config_triggers {
-        for binding in &req.config.trigger_bindings {
-            if !binding.id.is_empty() && override_ids.contains(binding.id.as_str()) {
-                continue;
-            }
-            eval_binding(binding);
-        }
-    }
-
-    if scored.len() > 1 {
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    }
-    scored.into_iter().map(|(_, _, m)| m).collect()
-}
-
-fn any_matches(patterns: &[String], text: &str) -> bool {
-    patterns.iter().any(|pattern| compile_ci(pattern).is_some_and(|re| re.is_match(text)))
-}
-
-/// Where everybody is named, and whether that calls them: "Everybody, stop" and "Can all of you see it?" do, "Everybody knows that" doesn't.
-fn everybody_in(patterns: &[String], text: &str) -> Option<(usize, bool)> {
-    let find = |pattern: &String| {
-        let re = compile_ci(pattern)?;
-        let all = re.find(text)?;
-        Some((all.start(), re.captures(text)?.name("you").is_some() || called::stands_like_a_call(text, all.start(), all.end())))
-    };
-    patterns.iter().filter_map(find).min_by_key(|(at, _)| *at)
-}
-
-/// Extract word tokens (`[^\W_]+` equivalent) in lowercase for whole-word name/fit matching.
+/// Extract word tokens (`[^\W_]+` equivalent) in lowercase for whole-word name matching.
 fn word_tokens(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -657,38 +430,6 @@ pub fn find_name_match(candidate: &str, text: &str) -> Option<usize> {
         }
     }
     None
-}
-
-pub fn classify_intent(text: &str, patterns: &IntentPatterns) -> IntentClassification {
-    let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if cleaned.is_empty() {
-        return IntentClassification {
-            is_voice_checkin: false,
-            is_cursor_query: false,
-            needs_pixel_vision: false,
-            is_local_only_intent: false,
-        };
-    }
-    let is_cursor_query = any_matches(&patterns.cursor_query, &cleaned)
-        && !any_matches(&patterns.cursor_pixel_action, &cleaned);
-    let needs_pixel_vision = !is_cursor_query && any_matches(&patterns.pixel_vision, &cleaned);
-    let max_words = if patterns.voice_checkin_max_words == 0 {
-        10
-    } else {
-        patterns.voice_checkin_max_words
-    };
-    let word_count = cleaned.split_whitespace().count();
-    let is_voice_checkin = word_count <= max_words
-        && !needs_pixel_vision
-        && !is_cursor_query
-        && any_matches(&patterns.voice_checkin, &cleaned);
-    let is_local_only_intent = is_voice_checkin || is_cursor_query;
-    IntentClassification {
-        is_voice_checkin,
-        is_cursor_query,
-        needs_pixel_vision,
-        is_local_only_intent,
-    }
 }
 
 fn canonical_session_key(actor: &ActorEntry) -> Option<String> {
@@ -845,7 +586,12 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     let t0 = Instant::now();
     let cfg = &req.config;
     let active = active_actors(&req.actors);
-    let intent = classify_intent(&req.text, &cfg.intent_patterns);
+    let intent = IntentClassification {
+        is_voice_checkin: false,
+        is_cursor_query: false,
+        needs_pixel_vision: false,
+        is_local_only_intent: false,
+    };
     let signal_modality = {
         let m = req.signal_modality.trim();
         if m.is_empty() {
@@ -854,7 +600,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
             m.to_string()
         }
     };
-    let matched_triggers = match_trigger_bindings(req);
+    let matched_triggers: Vec<MatchedTrigger> = Vec::new();
 
     let finish = |kind: &str,
                   ack_mode: String,
@@ -879,78 +625,51 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
     };
 
-    // 1. Hand-out syntax (`hand out: task1 | task2`)
-    if let Some(re) = compile_ci(&cfg.hand_out.prefix_pattern) {
-        if let Some(caps) = re.captures(&req.text) {
-            let body = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let delim = if cfg.hand_out.delimiter.is_empty() {
-                "|"
-            } else {
-                cfg.hand_out.delimiter.as_str()
-            };
-            let tasks: Vec<String> = body
-                .split(delim)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let routable = dedupe_targets_by_session(
-                active
+    let is_group_actor = |a: &ActorEntry| {
+        a.kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case("group"))
+    };
+    let real_active: Vec<&ActorEntry> = active.iter().copied().filter(|a| !is_group_actor(a)).collect();
+
+    // 1. Somebody (or a room-configured group call-name) is called out loud via language-agnostic
+    //    phonetic & vocative punctuation matching (`called::who_is_called`, zero English phrase lists).
+    let said = (req.spoken && req.addressed_only).then(|| called::who_is_called(&active, &req.text));
+    let to = |who: &[&ActorEntry]| {
+        dedupe_targets_by_session(
+            who.iter()
+                .filter(|a| !is_group_actor(a))
+                .map(|a| (*a, to_target(a, "addressed_name")))
+                .collect(),
+        )
+    };
+    if let Some(said) = said.as_ref().filter(|said| !said.called.is_empty()) {
+        if said.called.iter().any(|a| is_group_actor(a)) {
+            let targets = dedupe_targets_by_session(
+                real_active
                     .iter()
-                    .filter(|a| a.has_route || a.transport == "socket")
-                    .map(|a| (*a, to_target(a, "hand_out")))
+                    .map(|a| (*a, to_target(a, "group_call_name")))
                     .collect(),
             );
-            return finish(
-                "hand_out",
-                "silent_ack".to_string(),
-                routable,
-                tasks,
-                Vec::new(),
-                false,
-                "explicit_hand_out",
-            );
+            let ack = select_ack_mode(req, &intent, true, !targets.is_empty());
+            return RoutePlan {
+                line: Some(said.line.clone()),
+                ..finish("broadcast", ack, targets, Vec::new(), Vec::new(), false, "everybody_called_out_loud")
+            };
         }
-    }
-
-    // 2. Somebody is called out loud
-    let said = (req.spoken && req.addressed_only).then(|| called::who_is_called(&active, &req.text));
-    let to = |who: &[&ActorEntry]| dedupe_targets_by_session(who.iter().map(|a| (*a, to_target(a, "addressed_name"))).collect());
-    if let Some(said) = said.as_ref().filter(|said| !said.called.is_empty()) {
         let targets = to(&said.called);
         let ack = select_ack_mode(req, &intent, targets.len() > 1, true);
         return RoutePlan { line: Some(said.line.clone()), ..finish("addressed", ack, targets, Vec::new(), Vec::new(), false, "called_out_loud") };
     }
 
-    // 3. Explicit broadcast (`everyone`, `all agents`, `all, ...`), unless somebody is called before it: "Neon, tell everybody what happened"
-    let called_before = |at: usize| active.iter().any(|a| find_name_match(&a.name, &req.text).is_some_and(|name| name < at));
-    if let Some((_, is_called)) = everybody_in(&cfg.all_actor_patterns, &req.text).filter(|(at, _)| !called_before(*at)) {
-        let on_call = on_call_actors(&active, cfg);
-        let pool = if !on_call.is_empty() { on_call } else { active.clone() };
-        if !pool.is_empty() {
-            let targets = dedupe_targets_by_session(
-                pool.iter().map(|a| (*a, to_target(a, "broadcast"))).collect(),
-            );
-            let ack = select_ack_mode(req, &intent, true, !targets.is_empty());
-            return finish(
-                "broadcast",
-                ack,
-                targets,
-                Vec::new(),
-                Vec::new(),
-                false,
-                if req.spoken && is_called { "everybody_called_out_loud" } else { "explicit_broadcast" },
-            );
-        }
-    }
-
     if let Some(said) = said {
-        // Only talked about: whoever they talk with knows better.
-        let kind = if said.talked_about.is_empty() { "ignored_unaddressed" } else { "talked_about" };
+        // Only talked about (including non-vocative mention of a group call-name): whoever they talk with knows better.
         let targets = to(&said.talked_about);
+        let kind = if said.talked_about.is_empty() { "ignored_unaddressed" } else { "talked_about" };
         return finish(kind, "silent_ack".to_string(), targets, Vec::new(), Vec::new(), false, "nobody_called_out_loud");
     }
 
-    // 4. Explicit name(s) in what was written — matches 1 or K distinct actors in order of appearance!
+    // 2. Explicit name(s) in what was written — matches 1 or K distinct actors in order of appearance!
     let mut name_hits: Vec<(usize, usize, &ActorEntry)> = Vec::new();
     for actor in &active {
         let mut best_hit: Option<(usize, usize)> = None;
@@ -974,9 +693,27 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     name_hits.sort_by_key(|(pos, neg_len, _)| (*pos, *neg_len));
 
     if !name_hits.is_empty() {
+        if name_hits.iter().any(|(_, _, a)| is_group_actor(a)) {
+            let targets = dedupe_targets_by_session(
+                real_active
+                    .iter()
+                    .map(|a| (*a, to_target(a, "group_call_name")))
+                    .collect(),
+            );
+            let ack = select_ack_mode(req, &intent, true, !targets.is_empty());
+            return finish(
+                "broadcast",
+                ack,
+                targets,
+                Vec::new(),
+                Vec::new(),
+                false,
+                "everybody_called_out_loud",
+            );
+        }
         // Check socket-listener ambiguity on the first matched canonical name (V7.2)
         let first_name_lc = name_hits[0].2.name.to_lowercase();
-        let same_socket: Vec<&ActorEntry> = active
+        let same_socket: Vec<&ActorEntry> = real_active
             .iter()
             .copied()
             .filter(|a| a.transport == "socket" && a.name.to_lowercase() == first_name_lc)
@@ -1000,7 +737,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         let mut seen = HashSet::new();
         let mut pairs = Vec::new();
         for (_, _, actor) in name_hits {
-            if seen.insert(actor.id.clone()) {
+            if !is_group_actor(actor) && seen.insert(actor.id.clone()) {
                 pairs.push((actor, to_target(actor, "addressed_name")));
             }
         }
@@ -1085,38 +822,6 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     if !on_call.is_empty() {
         let scope = cfg.default_scope.trim().to_ascii_lowercase();
         let ack = select_ack_mode(req, &intent, false, true);
-
-        // Topic/work fit on spoken utterances when configured
-        if req.spoken && scope == "work_fit" {
-            let stop: HashSet<String> = cfg.fit.stop_words.iter().map(|w| w.to_lowercase()).collect();
-            let line_words: HashSet<String> = word_tokens(&req.text)
-                .into_iter()
-                .filter(|w| w.chars().count() >= cfg.fit.min_chars.max(1) && !stop.contains(w))
-                .collect();
-            if !line_words.is_empty() {
-                let fitted = dedupe_targets_by_session(
-                    on_call
-                        .iter()
-                        .filter(|a| {
-                            let blob = format!("{} {}", a.working_on.as_deref().unwrap_or(""), a.name);
-                            word_tokens(&blob).iter().any(|w| line_words.contains(w))
-                        })
-                        .map(|a| (*a, to_target(a, "work_fit")))
-                        .collect(),
-                );
-                if !fitted.is_empty() {
-                    return finish(
-                        "default",
-                        ack,
-                        fitted,
-                        Vec::new(),
-                        Vec::new(),
-                        false,
-                        "work_fit_match",
-                    );
-                }
-            }
-        }
 
         if scope == "most_recent" || scope == "conversation" {
             if let (Some(conv_id), Some(age)) = (&req.conversation_actor_id, req.conversation_age_s) {
@@ -1734,19 +1439,7 @@ mod tests {
             vec!["a1", "a3"]
         );
 
-        for (line, reason) in [("Everybody, stop.", "everybody_called_out_loud"), ("Can all of you see it?", "everybody_called_out_loud"), ("Everybody knows that.", "explicit_broadcast"), ("All agents are at work.", "explicit_broadcast")] {
-            assert_eq!(route_turn(&base_req(line, actors.clone(), cfg.clone())).reason, reason, "{line}");
-        }
-        // Broadcast "everyone" -> all on-call actors (a1, a2)
-        let r3 = route_turn(&base_req("Hey everyone, give me a quick status", actors.clone(), cfg.clone()));
-        assert_eq!(r3.kind, "broadcast");
-        assert_eq!(r3.ack_mode, "silent_ack");
-        assert_eq!(
-            r3.targets.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            vec!["a1", "a2"]
-        );
-
-        // Whoever is called before that answers
+        // Whoever is called answers (zero hardcoded English broadcast phrase lists)
         let called = route_turn(&base_req("Codex, can you tell everybody what happened?", actors.clone(), cfg.clone()));
         assert_eq!((called.kind.as_str(), called.targets[0].id.as_str(), called.targets.len()), ("addressed", "a3", 1));
 
@@ -1789,32 +1482,22 @@ mod tests {
     }
 
     #[test]
-    fn pure_checkin_and_cursor_query_get_local_only_ack_mode_while_work_always_delivers() {
+    fn zero_hardcoded_intent_or_starter_triggers_ever_hijack_speech() {
         let mut cfg = load_shipped_config();
         cfg.fast_tier_policy = "silent_on_agent_delivery".to_string();
         let actors = vec![actor("a1", "Clive", true, "socket")];
 
-        let r_checkin = route_turn(&base_req("Clive, can you hear me", actors.clone(), cfg.clone()));
-        assert_eq!(r_checkin.ack_mode, "local_only");
-        assert!(r_checkin.intent.is_voice_checkin);
-
-        let r_cursor = route_turn(&base_req("Do you see my cursor?", actors.clone(), cfg.clone()));
-        assert_eq!(r_cursor.ack_mode, "local_only");
-        assert!(r_cursor.intent.is_cursor_query);
-
         let r_work = route_turn(&base_req("Clive, run the full build", actors.clone(), cfg.clone()));
         assert_eq!(r_work.ack_mode, "silent_ack");
         assert_eq!(r_work.targets.len(), 1);
+        assert!(r_work.matched_triggers.is_empty());
 
-        // No connected external agents -> planner fallback still allows fast-tier ack_and_deliver!
-        let r_planner = route_turn(&base_req("what is the capital of france", Vec::new(), cfg.clone()));
+        let r_undock = route_turn(&base_req("Undock.", actors.clone(), cfg.clone()));
+        assert!(r_undock.matched_triggers.is_empty());
+
+        let r_planner = route_turn(&base_req("what is the capital of france", Vec::new(), cfg));
         assert_eq!(r_planner.kind, "planner");
         assert_eq!(r_planner.ack_mode, "ack_and_deliver");
-
-        // Explicit silent_ack silences even local check-ins.
-        let mut req_silent = base_req("Can you hear me?", actors, cfg);
-        req_silent.fast_tier_policy = Some("silent_ack".to_string());
-        assert_eq!(route_turn(&req_silent).ack_mode, "silent_ack");
     }
 
     #[test]
@@ -1902,208 +1585,6 @@ mod tests {
         let r_never = route_turn(&base_req("Alright, are we live?", vec![other_anon], cfg_never));
         assert!(r_never.targets.is_empty());
         assert_eq!(r_never.kind, "planner");
-    }
-
-    #[test]
-    fn matches_open_signal_triggers_across_modalities_and_enforces_speaker_verification() {
-        let cfg = load_shipped_config();
-        let actors = vec![actor("a1", "Maya", true, "socket")];
-
-        // 1. Starter DATA binding ("undock") matches immediately!
-        let r_undock = route_turn(&base_req("Undock.", actors.clone(), cfg.clone()));
-        assert_eq!(r_undock.matched_triggers.len(), 1);
-        assert_eq!(r_undock.matched_triggers[0].id, "starter:surface-undock");
-        assert_eq!(r_undock.matched_triggers[0].operations[0].op, "surface_undock");
-        assert_eq!(r_undock.matched_triggers[0].scope, "surface");
-
-        // 2. require_speaker_match blocks when speaker_verified == false, allows when true!
-        let mut req_party_unverified = base_req("party lock", actors.clone(), cfg.clone());
-        req_party_unverified.speaker_verified = false;
-        assert!(route_turn(&req_party_unverified).matched_triggers.is_empty());
-
-        let mut req_party_verified = base_req("party lock", actors.clone(), cfg.clone());
-        req_party_verified.speaker_verified = true;
-        let r_party = route_turn(&req_party_verified);
-        assert_eq!(r_party.matched_triggers.len(), 1);
-        assert_eq!(r_party.matched_triggers[0].id, "starter:party-lock");
-        assert_eq!(r_party.matched_triggers[0].scope, "party");
-
-        // 3. Open modalities + prefix/contains/regex matching
-        let custom_bindings = vec![
-            TriggerBinding {
-                id: "gesture:pinch".into(),
-                modality: "gesture".into(),
-                match_kind: "exact".into(),
-                pattern: "pinch-confirm".into(),
-                operations: vec![OperationSpec {
-                    op: "approve_suggestion".into(),
-                    params: serde_json::json!({"source": "hand"}),
-                    target: None,
-                }],
-                scope: "surface".into(),
-                require_speaker_match: false,
-                enabled: true,
-                priority: 50,
-                ..TriggerBinding::default()
-            },
-            TriggerBinding {
-                id: "silent:quiet".into(),
-                modality: "silent_speech".into(),
-                match_kind: "prefix".into(),
-                pattern: "cafe".into(),
-                operations: vec![OperationSpec {
-                    op: "profile_overlay_activate".into(),
-                    params: serde_json::json!({"overlay": "cafe"}),
-                    target: None,
-                }],
-                scope: "profile".into(),
-                require_speaker_match: false,
-                enabled: true,
-                priority: 60,
-                ..TriggerBinding::default()
-            },
-            TriggerBinding {
-                id: "hotkey:viewer".into(),
-                modality: "hotkey".into(),
-                match_kind: "contains".into(),
-                pattern: "cmd+shift+e".into(),
-                operations: vec![OperationSpec {
-                    op: "surface_viewer_toggle".into(),
-                    params: serde_json::json!({}),
-                    target: None,
-                }],
-                scope: "surface".into(),
-                require_speaker_match: false,
-                enabled: true,
-                priority: 40,
-                ..TriggerBinding::default()
-            },
-            TriggerBinding {
-                id: "vocal:bonk".into(),
-                modality: "vocal_sound".into(),
-                match_kind: "regex".into(),
-                pattern: r"^s2[-_]bonk\b".into(),
-                operations: vec![OperationSpec {
-                    op: "pause_mic".into(),
-                    params: serde_json::json!({}),
-                    target: None,
-                }],
-                scope: "global".into(),
-                require_speaker_match: true,
-                enabled: true,
-                priority: 80,
-                ..TriggerBinding::default()
-            },
-        ];
-
-        // Gesture exact
-        let mut req_g = base_req("pinch-confirm", actors.clone(), cfg.clone());
-        req_g.signal_modality = "gesture".into();
-        req_g.trigger_bindings = custom_bindings.clone();
-        let rg = route_turn(&req_g);
-        assert_eq!(rg.matched_triggers.len(), 1);
-        assert_eq!(rg.matched_triggers[0].id, "gesture:pinch");
-        assert_eq!(rg.signal_modality, "gesture");
-
-        // Silent speech prefix
-        let mut req_s = base_req("cafe posture now", actors.clone(), cfg.clone());
-        req_s.signal_modality = "silent_speech".into();
-        req_s.trigger_bindings = custom_bindings.clone();
-        let rs = route_turn(&req_s);
-        assert_eq!(rs.matched_triggers.len(), 1);
-        assert_eq!(rs.matched_triggers[0].id, "silent:quiet");
-
-        // Hotkey contains
-        let mut req_h = base_req("press cmd+shift+e", actors.clone(), cfg.clone());
-        req_h.signal_modality = "hotkey".into();
-        req_h.trigger_bindings = custom_bindings.clone();
-        let rh = route_turn(&req_h);
-        assert_eq!(rh.matched_triggers.len(), 1);
-        assert_eq!(rh.matched_triggers[0].id, "hotkey:viewer");
-
-        // Vocal sound regex + require_speaker_match
-        let mut req_v_unverified = base_req("S2-Bonk", actors.clone(), cfg.clone());
-        req_v_unverified.signal_modality = "vocal_sound".into();
-        req_v_unverified.speaker_verified = false;
-        req_v_unverified.trigger_bindings = custom_bindings.clone();
-        assert!(route_turn(&req_v_unverified).matched_triggers.is_empty());
-
-        let mut req_v_verified = req_v_unverified;
-        req_v_verified.speaker_verified = true;
-        let rv = route_turn(&req_v_verified);
-        assert_eq!(rv.matched_triggers.len(), 1);
-        assert_eq!(rv.matched_triggers[0].id, "vocal:bonk");
-    }
-
-    #[test]
-    fn matches_1000_open_trigger_bindings_within_sub_200us_budget() {
-        let cfg = load_shipped_config();
-        let actors = vec![actor("a1", "Maya", true, "socket")];
-        let mut bindings: Vec<TriggerBinding> = (0..1000)
-            .map(|i| TriggerBinding {
-                id: format!("custom:trig-{i:04}"),
-                modality: if i % 4 == 0 {
-                    "voice_phrase".into()
-                } else if i % 4 == 1 {
-                    "gesture".into()
-                } else if i % 4 == 2 {
-                    "hotkey".into()
-                } else {
-                    "silent_speech".into()
-                },
-                match_kind: if i % 3 == 0 {
-                    "exact".into()
-                } else if i % 3 == 1 {
-                    "prefix".into()
-                } else {
-                    "contains".into()
-                },
-                pattern: format!("command trigger phrase {i:04}"),
-                operations: vec![OperationSpec {
-                    op: format!("custom_op_{i}"),
-                    params: serde_json::json!({"idx": i}),
-                    target: None,
-                }],
-                scope: "surface".into(),
-                enabled: true,
-                priority: i as i32,
-                ..TriggerBinding::default()
-            })
-            .collect();
-        bindings.push(TriggerBinding {
-            id: "custom:hit-1000".into(),
-            modality: "voice_phrase".into(),
-            match_kind: "exact".into(),
-            pattern: "deploy fleet".into(),
-            operations: vec![OperationSpec {
-                op: "fleet_deploy".into(),
-                params: serde_json::json!({}),
-                target: None,
-            }],
-            scope: "global".into(),
-            enabled: true,
-            priority: 9999,
-            ..TriggerBinding::default()
-        });
-
-        let mut req = base_req("deploy fleet", actors, cfg);
-        req.trigger_bindings = bindings;
-
-        // Warm once, then measure 20 runs
-        let warm = match_trigger_bindings(&req);
-        assert_eq!(warm.len(), 1);
-        assert_eq!(warm[0].id, "custom:hit-1000");
-
-        let t0 = Instant::now();
-        for _ in 0..20 {
-            let hits = match_trigger_bindings(&req);
-            assert_eq!(hits.len(), 1);
-        }
-        let avg_us = (t0.elapsed().as_micros() as f64) / 20.0;
-        #[cfg(not(debug_assertions))]
-        assert!(avg_us < 200.0, "1001 trigger bindings took {avg_us:.1} us (> 200 us)");
-        #[cfg(debug_assertions)]
-        assert!(avg_us < 5000.0, "debug 1001 trigger bindings took {avg_us:.1} us");
     }
 
     #[test]

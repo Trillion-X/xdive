@@ -468,20 +468,10 @@ fn default_signals_map() -> HashMap<String, SignalDefinition> {
         "mouthed_word".into(),
         SignalDefinition {
             modality: "silent_speech_motion".into(),
-            pause_words: Some(
-                ["pause", "stop", "hold", "wait", "quiet"]
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect(),
-            ),
-            resume_words: Some(
-                ["resume", "go", "continue", "unpause"]
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect(),
-            ),
+            pause_words: None,
+            resume_words: None,
             min_confidence: Some(0.85),
-            action: "word_directed".into(),
+            action: "user_trigger".into(),
             ..Default::default()
         },
     );
@@ -1363,21 +1353,11 @@ impl SilentSignalHub {
         let pause_words: HashSet<String> = cfg
             .and_then(|c| c.pause_words.as_ref())
             .map(|v| v.iter().map(|w| w.to_ascii_lowercase()).collect())
-            .unwrap_or_else(|| {
-                ["pause", "stop", "hold"]
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect()
-            });
+            .unwrap_or_default();
         let resume_words: HashSet<String> = cfg
             .and_then(|c| c.resume_words.as_ref())
             .map(|v| v.iter().map(|w| w.to_ascii_lowercase()).collect())
-            .unwrap_or_else(|| {
-                ["resume", "go", "continue"]
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect()
-            });
+            .unwrap_or_default();
 
         let mut payload = Map::new();
         payload.insert("word".into(), json!(clean_word));
@@ -2184,10 +2164,11 @@ mod tests {
         let r5 = hub.on_camera_hand_pose("fist", 0.85, 3250.0, "actor:brian", None).unwrap().unwrap();
         assert_eq!(r5.state, "paused");
 
-        // 6. mouthed_word (resume)
+        // 6. mouthed_word: zero baked English control words by default (L244) — forwarded to user triggers!
         let m_ok = hub.on_mouthed_word("resume", 0.92, 3500.0, "actor:brian", None, true).unwrap();
         assert!(m_ok.accepted);
-        assert_eq!(m_ok.row.as_ref().unwrap().state, "resumed");
+        assert!(m_ok.row.is_none(), "baked English resume_words must be empty by default");
+        assert!(mouthed_hits.lock().unwrap().contains(&"resume".to_string()));
 
         // 7a. lip_motion with NON-CONTROL mouthed word ("bookmark") -> fires on_live_mouthed without dropping!
         hub.on_lip_frame(0.10, 4000.0, Some("bookmark"), 0.95, "actor:brian", None).unwrap();
@@ -2207,9 +2188,9 @@ mod tests {
         let lip_cue = hub.on_lip_frame(0.24, 5100.0, None, 0.9, "actor:brian", None).unwrap();
         assert_eq!(lip_cue.row.as_ref().unwrap().signal_kind, "lip_motion");
 
-        assert_eq!(row_hits.lock().unwrap().len(), 7);
+        assert_eq!(row_hits.lock().unwrap().len(), 6);
         let persisted = read_pause_resume_rows(&dir, DEFAULT_LOG_FILENAME).unwrap();
-        assert_eq!(persisted.len(), 7);
+        assert_eq!(persisted.len(), 6);
         let _ = fs::remove_dir_all(&dir);
     }
 

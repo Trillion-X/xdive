@@ -23,5 +23,9 @@
   "refused": "{who} didn’t accept the question, so please try asking a different way.",
   "speech": "I couldn’t speak my answer, but you can read it in the chat.",
   "live": "I can’t use that voice right now, so please choose another in Settings.",
-  "changed": "The voice changed, so please start Live again."
+  "changed": "The voice changed, so please start Live again.",
+  "opens": {
+    "screen:xdive/pane-models": ["missing", "load", "gone", "key", "bad_key", "credit", "removed", "one_left", "others", "cannot_talk", "slow"],
+    "screen:xdive/pane-voice": ["live"]
+  }
 }

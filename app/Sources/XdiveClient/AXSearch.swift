@@ -222,6 +222,15 @@ public enum AXSearch {
                     limit: limit, maxNodes: maxNodes, until: end)
     }
 
+    /// Something in a window of xdive's own, as an AI may see it: what the list calls it, and never what it is called on the screen.
+    static func own(_ thing: OwnThing, at frame: CGRect, mapping: Mapping) -> ElementEntry<AXNode>? {
+        guard let a = mapping.toShot(frame.minX, frame.minY), let b = mapping.toShot(frame.maxX, frame.maxY), let name = thing.query else { return nil }
+        let role = thing.isField ? "AXTextField" : "AXButton", me = getpid()
+        let info = AXElementInfo(role: role, title: name.trimmingCharacters(in: .whitespaces), x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y, help: thing.says, app: OwnThing.app)
+        let snapshot = ElementSnapshot(role: role, name: thing.key, frame: [frame.minX, frame.minY, frame.width, frame.height], enabled: true, pid: me)
+        return ElementEntry(info: info, actionable: true, snapshot: snapshot, ref: AXNode.application(pid: me))
+    }
+
     /// Where the walk starts in a program that was asked for by name. The Dock has no window, so it is read as a whole. And many
     /// programs only live as a small symbol at the right of the menu bar.
     static func placesByName(of root: AXNode, view: ScreenView) -> [ScreenRoot<AXNode>] {
@@ -417,6 +426,12 @@ extension AXSearch {
             return ScreenWindow(pid: pid, layer: layer, frame: frame, alpha: row[kCGWindowAlpha as String] as? Double ?? 1,
                                 shared: (row[kCGWindowSharingState as String] as? Int ?? 1) != 0)
         }
+    }
+
+    /// Whether what is seen at this place belongs to this program.
+    static func isOnTop(_ pid: pid_t, at point: CGPoint, mapping: Mapping) -> Bool {
+        let display = ScreenView(mapping: mapping).display
+        return HandSight.program(at: point, of: screenWindows(display: display), on: display) == pid
     }
 
     /// `coming`: a program was just asked for its names, and doesn't say them yet. A moment later there is more.

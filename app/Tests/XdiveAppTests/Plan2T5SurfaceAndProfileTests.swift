@@ -207,7 +207,8 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         store.add(label: "Snap", modality: "sound", matchKey: "snap", operation: "dock")
         #expect(ProfileTriggersStore(fileURL: file).bindings.last?.match_key == "snap")
 
-        let list = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+        let parsed = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+        let list = (parsed as? [String: Any])?["triggers"] ?? parsed
         try JSONSerialization.data(withJSONObject: ["op": "profile_set_triggers", "trigger_bindings": list]).write(to: file)
         #expect(ProfileTriggersStore(fileURL: file).bindings.last?.match_key == "snap")
     }
@@ -306,18 +307,20 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("triggers-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         let store = ProfileTriggersStore(fileURL: file)
-        #expect(store.operation(forGesture: "open_palm") == "pause_mic")
+        #expect(store.operation(forGesture: "open_palm") == "", "fresh install has zero baked starter triggers")
         #expect(store.operation(forGesture: "pinch") == "", "approving by accident is not a default")
+        store.setGesture("open_palm", label: "Open palm", operation: "pause_mic")
+        #expect(store.operation(forGesture: "open_palm") == "pause_mic")
         store.setGesture("pinch", label: "Pinch", operation: "approve_pending")
         store.setGesture("pinch", label: "Pinch", operation: "toggle_live")
         store.setGesture("open_palm", label: "Open palm", operation: "")
         let saved = ProfileTriggersStore(fileURL: file)
         #expect(saved.operation(forGesture: "pinch") == "toggle_live")
-        #expect(saved.bindings.filter { $0.modality == "hand_gesture" }.map(\.match_key) == ["wrist_flick", "pinch"])
+        #expect(saved.bindings.filter { $0.modality == "hand_gesture" }.map(\.match_key) == ["pinch"])
 
         let seen = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../Sources/XdiveClient/VisionMultimodalTracker.swift"), encoding: .utf8)
-        for gesture in TriggerKind.hands {
+        for gesture in TriggerModality.hands {
             #expect(seen.contains("emitIfReady(id: \"\(gesture.id)\""), "\(gesture.id)")
         }
     }

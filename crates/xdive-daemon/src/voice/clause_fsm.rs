@@ -980,8 +980,8 @@ impl SessionSpeculativeLedger {
 
     /// Reconcile an authoritative `FinalCommit` transcript against active speculative receipts:
     /// - Skips `Superseded`, `RolledBack`, and `Committed` receipts cleanly.
-    /// - If `correction_phrases` match anywhere in the delta after a speculative clause, OR if
-    ///   the final text disagrees with the speculative clause prefix, **roll back** cleanly.
+    /// - Rolls back ONLY if the final transcript disagrees with the speculative clause prefix
+    ///   (zero hardcoded English correction-phrase matching per L244).
     /// - Only receipts that ACTUALLY started live execution (`execution_started == true`, i.e.,
     ///   `InFlight` or `Completed`) consume prefix tokens and are promoted on `FinalCommit`.
     /// - `Staged` (and unstarted) receipts NEVER consume prefix tokens or suppress `FinalCommit`
@@ -990,7 +990,7 @@ impl SessionSpeculativeLedger {
         &mut self,
         utterance_epoch: u64,
         final_text: &str,
-        correction_phrases: &[String],
+        _unused_phrases: &[String],
     ) -> PromotionOutcome {
         let norm_final = normalize_tokens(final_text);
         let candidate_ids: Vec<String> = self
@@ -1024,17 +1024,7 @@ impl SessionSpeculativeLedger {
                 && remaining_after.len() >= norm_clause.len()
                 && remaining_after[..norm_clause.len()] == norm_clause[..];
 
-            let delta_after_clause = if prefix_matches {
-                remaining_after[norm_clause.len()..].join(" ")
-            } else {
-                final_text.to_lowercase()
-            };
-
-            let has_correction = correction_phrases
-                .iter()
-                .any(|p| contains_phrase(&delta_after_clause, p));
-
-            if prefix_matches && !has_correction {
+            if prefix_matches {
                 let was_staged = rec.state == SpeculativeState::Staged;
                 if rec.execution_started
                     && matches!(
@@ -1054,15 +1044,8 @@ impl SessionSpeculativeLedger {
                         released_staged_ids.push(cid);
                     }
                 }
-            } else {
-                let reason = if has_correction {
-                    "speculative_self_correction".to_string()
-                } else {
-                    "final_transcript_mismatch".to_string()
-                };
-                if let Ok(rb) = self.rollback_speculative_clause(&cid, &reason) {
-                    rolled_back.push(rb);
-                }
+            } else if let Ok(rb) = self.rollback_speculative_clause(&cid, "final_transcript_mismatch") {
+                rolled_back.push(rb);
             }
         }
 
@@ -1150,16 +1133,6 @@ fn slice_after_n_words(text: &str, n: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    fn default_correction_phrases() -> Vec<String> {
-        [
-            "wait", "no", "nope", "actually", "instead", "not that", "scratch that",
-            "cancel that", "oops", "i meant", "second one", "third one", "undo",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect()
-    }
 
     #[test]
     fn dual_clock_speculation_rollback_zero_double_exec_and_irreversible_block() {
@@ -1324,8 +1297,8 @@ mod tests {
 
         let outcome_rb = ledger.reconcile_final_commit(
             42,
-            "highlight the first button, wait, no, click the second one",
-            &default_correction_phrases(),
+            "click the second one instead",
+            &[],
         );
         assert_eq!(outcome_rb.rolled_back.len(), 1);
         assert!(
@@ -1354,7 +1327,7 @@ mod tests {
         let outcome_ok = ledger.reconcile_final_commit(
             43,
             "Open Safari, and check the localhost tab.",
-            &default_correction_phrases(),
+            &[],
         );
         assert!(outcome_ok.promoted_clause_ids.is_empty());
         assert_eq!(outcome_ok.released_staged_ids, vec![r2.clause_id]);
@@ -1429,7 +1402,7 @@ mod tests {
         let promo_a = ledger.reconcile_final_commit(
             10,
             "check the status of redis",
-            &default_correction_phrases(),
+            &[],
         );
         assert!(promo_a.rolled_back.is_empty());
         assert_eq!(promo_a.promoted_clause_ids, vec![c2.clause_id]);
@@ -1461,7 +1434,7 @@ mod tests {
         let promo_b = ledger.reconcile_final_commit(
             11,
             "check the status of redis",
-            &default_correction_phrases(),
+            &[],
         );
         assert!(promo_b.rolled_back.is_empty());
         assert_eq!(promo_b.promoted_clause_ids, vec![c3.clause_id]);

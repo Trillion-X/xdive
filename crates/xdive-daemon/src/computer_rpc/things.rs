@@ -4,12 +4,12 @@
 use super::line::{on, On};
 use super::{make_rpc_envelope, text, who, yes, ComputerRpcHub, NEXT_QUERY_SEQ};
 use crate::element_store::{AxElementRecord, AxSnapshotTable};
-use crate::look_up::{is_a, kind_of, line, look_up, said, same_thing, says, unclear, For, Found};
+use crate::look_up::{is_a, kind_of, line, look_up, said, same_thing, says, unclear, For, Found, XDIVE};
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{load_target_resolver_policy, resolved_target_to_json, AttemptReceipt, ResolvedTarget, ResolverPipeline, TargetResolverPolicy};
 use serde_json::{json, Map, Value};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::{mpsc, LazyLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -132,7 +132,9 @@ impl ComputerRpcHub {
         let mut g = self.lock();
         g.pending_ax_waiters.remove(&id);
         let is_now = now.is_some();
-        (now.or_else(|| g.element_store.latest().cloned()), is_now)
+        // What xDive last said about itself is no answer about anybody else.
+        let fits = |list: &&AxSnapshotTable| is_xdive(app) || !(list.is_one_app && list.elements.iter().any(is_of_xdive));
+        (now.or_else(|| g.element_store.latest().filter(fits).cloned()), is_now)
     }
 
     /// The same, but what is looked for may still be on its way (a menu that opens, a page that loads), so it looks again for
@@ -250,14 +252,20 @@ impl ComputerRpcHub {
         let mut things: Vec<AxElementRecord> = list.iter().flat_map(|list| &list.elements).filter(fits).cloned().collect();
         let count = things.len();
         let in_words = yes(req, "in_words");
-        things.truncate(if in_words { LISTED } else { LISTED_AS_DATA });
+        let at_most = if in_words { LISTED } else { LISTED_AS_DATA };
+        // What the person points at is never what a long list leaves out.
+        if let Some(theirs) = list.as_ref().and_then(|list| under_the_pointer(&things, list)).filter(|theirs| *theirs >= at_most) { things.swap(at_most - 1, theirs); }
+        things.truncate(at_most);
         if let Some(list) = &list {
             self.show(&who, &mut things, list);
         }
         if in_words {
             let list = list.ok_or_else(|| DaemonError::BadRequest(NOTHING_TO_READ.to_string()))?;
             let nothing = || self.nothing_fits(&who, role, query, &list, &policy);
-            return Ok(Value::String(if things.is_empty() { nothing() } else { told(&things, count, &list, is_now, &policy) }));
+            let is_there = if things.is_empty() { nothing() } else { told(&things, count, &list, is_now, &policy) };
+            // In Private mode the list is always about the one app AIs may see.
+            let is_about_xdive = is_xdive(text(req, "app")) && list.elements.iter().all(is_of_xdive);
+            return Ok(Value::String(if is_about_xdive { format!("{is_there}\n\n{}", ways_in_xdive(query)) } else { is_there }));
         }
         let g = self.lock();
         Ok(json!({
@@ -308,7 +316,40 @@ impl ComputerRpcHub {
     }
 }
 
-/// The things as an AI reads them, app by app, the front one first.
+/// What the person points at: the smallest thing under their pointer.
+fn under_the_pointer(things: &[AxElementRecord], list: &AxSnapshotTable) -> Option<usize> {
+    let (x, y) = list.persons_pointer?;
+    let is_there = |el: &AxElementRecord| (el.x..el.x + el.w).contains(&x) && (el.y..el.y + el.h).contains(&y) && !el.display_name().is_empty();
+    (0..things.len()).filter(|nth| is_there(&things[*nth])).min_by_key(|nth| i64::from(things[*nth].w) * i64::from(things[*nth].h))
+}
+
+fn is_xdive(app: Option<&str>) -> bool {
+    app.is_some_and(|app| app.eq_ignore_ascii_case(XDIVE))
+}
+
+fn is_of_xdive(el: &AxElementRecord) -> bool {
+    is_xdive(el.app.as_deref())
+}
+
+/// Every screen of xDive, how somebody gets there and what is on it, for an AI that leads them. With `query` only those with these words, when
+/// there are any.
+fn ways_in_xdive(query: Option<&str>) -> String {
+    static WAYS: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let file: Value = serde_json::from_str(include_str!("../../../../screens-in-this-project.json")).expect("the list of xDive's screens can't be read");
+        let way = |screen: &Value| {
+            let on_it: Vec<&str> = crate::tours::words("things").iter().filter(|thing| thing["in"] == screen["address"]).filter_map(|thing| thing["query"].as_str()).map(str::trim).collect();
+            let on_it = if on_it.is_empty() { String::new() } else { format!(". On it: {}", on_it.join(", ")) };
+            Some(format!("- {}: {}{on_it}", screen["title"].as_str()?, screen["opened_by"].as_str()?))
+        };
+        file["screens"].as_array().into_iter().flatten().filter_map(way).collect()
+    });
+    let words = query.unwrap_or_default().to_lowercase();
+    let fits: Vec<&str> = WAYS.iter().filter(|way| way.to_lowercase().contains(&words)).map(String::as_str).collect();
+    let ways = if fits.is_empty() { WAYS.iter().map(String::as_str).collect() } else { fits };
+    format!("Only the person presses something in xDive. Where things are in it, and how they get there. What isn't in the list above is on a page that isn't open, or further down on it:\n{}", ways.join("\n"))
+}
+
+/// The things as an AI reads them, app by app, the front one first. Above them stands what the person points at, unless it asked for some only.
 fn told(things: &[AxElementRecord], count: usize, list: &AxSnapshotTable, is_now: bool, policy: &TargetResolverPolicy) -> String {
     let mut apps: Vec<&Option<String>> = Vec::new();
     for el in things {
@@ -316,7 +357,8 @@ fn told(things: &[AxElementRecord], count: usize, list: &AxSnapshotTable, is_now
             apps.push(&el.app);
         }
     }
-    let mut out: Vec<String> = Vec::new();
+    let points_at = if is_now && count == list.elements.len() { under_the_pointer(things, list) } else { None };
+    let mut out: Vec<String> = points_at.map(|thing| format!("The person's pointer is on this: {}\n", line(&things[thing], policy))).into_iter().collect();
     for app in apps {
         let gap = if out.is_empty() { "" } else { "\n" };
         out.extend(app.iter().map(|app| format!("{gap}{app}:")));

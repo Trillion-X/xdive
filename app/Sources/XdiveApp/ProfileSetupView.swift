@@ -1576,7 +1576,7 @@ struct ProfileSetupView: View {
     private func returnableSetupRow(_ kind: ProfileSetupKind) -> some View {
         let gesturesOff = kind == .customGestures && !camera.handGesturesEnabled
         let status: ProfileSetupStatus = kind == .customGestures
-            ? (TriggerKind.hands.contains { !triggers.operation(forGesture: $0.id).isEmpty } ? .ready : .empty)
+            ? (TriggerModality.hands.contains { !triggers.operation(forGesture: $0.id).isEmpty } ? .ready : .empty)
             : activeProfile?.status(for: kind) ?? .empty
         let buttonTitle: String = {
             switch kind {
@@ -2660,7 +2660,7 @@ struct CustomGesturesSetupSheet: View {
                 SettingsToggleRow(title: "Hand gestures", isOn: Binding(get: { camera.handGesturesEnabled }, set: { camera.setHandGesturesEnabled($0) }))
             }
             SettingsGroupCard {
-                ForEach(TriggerKind.hands, id: \.id) { gesture in
+                ForEach(TriggerModality.hands, id: \.id) { gesture in
                     let chosen = triggers.operation(forGesture: gesture.id)
                     SettingsRow(title: gesture.name) {
                         ScreenLookDropdown(

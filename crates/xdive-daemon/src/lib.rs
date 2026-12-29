@@ -12,6 +12,7 @@ pub mod check_verifier;
 pub mod cli_ops;
 pub mod computer_rpc;
 pub mod context_pointer;
+mod cut_off;
 pub mod decision_exec;
 pub mod device_sync;
 pub mod doctor;
@@ -27,6 +28,9 @@ pub mod hub_ops;
 pub mod identities;
 pub mod lists;
 pub mod litert_coreai;
+pub mod live_half;
+mod within;
+mod acp;
 pub mod live_pictures;
 pub mod look_up;
 pub mod mcp_ops;
@@ -101,6 +105,7 @@ impl DaemonHandle {
         state.set_actual_http_port(http_addr.port());
 
         let socket_server = SocketServer::bind(socket_path.clone())?;
+        crate::live_half::clears_papers(&state);
 
         let st_sock = Arc::clone(&state);
         let sd_sock = Arc::clone(&shutdown);

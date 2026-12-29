@@ -55,6 +55,14 @@ impl DaemonState {
         rows
     }
 
+    /// What stands in the record of the chat that has one of these names, or only what is new there since that mark. It is for the program
+    /// that kept it, and nobody else gets it.
+    pub(crate) fn record_of_chat(&self, names: &[String], letters: usize, since: Option<&str>) -> Option<Value> {
+        if cfg!(test) { return None; }
+        let ask = |name: &String| self.ask_the_records(&json!({ "record": name, "letters": letters, "since": since })).ok();
+        names.iter().filter_map(ask).find(|record| record["program"].is_string())
+    }
+
     /// Exactly what one AI is doing. For the owner's own app.
     pub fn about_ai(&self, id: &str) -> Result<Value, DaemonError> {
         let answer = self.ask_what_ais_do(&json!({ "about": id })).map_err(DaemonError::Internal)?;

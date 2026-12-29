@@ -64,7 +64,10 @@ enum Told {
 }
 
 fn now() -> Now {
-    let ms = now_epoch_ms();
+    at(now_epoch_ms())
+}
+
+fn at(ms: i64) -> Now {
     let seconds = ms.div_euclid(1000) as libc::time_t;
     // Safe: an all-zero `tm` is valid, and the call only writes into it.
     let ahead = unsafe {
@@ -73,6 +76,13 @@ fn now() -> Now {
         tm.tm_gmtoff
     };
     Now { ms, ahead: ahead / 60 }
+}
+
+/// What the clock on the person's wall showed then, like 17:05.
+pub(crate) fn clock_at(ms: i64) -> String {
+    let then = at(ms);
+    let minutes = (then.ms.div_euclid(60_000) + i64::from(then.ahead)).rem_euclid(24 * 60);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 impl Moments {
