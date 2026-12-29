@@ -17,51 +17,186 @@ enum SurfaceViewerChrome {
     static let trafficLightLeadingClearance: CGFloat = 68
 }
 
-// MARK: - Direct-on-Surface Drawing State (Normalized `0...1` Coordinates Per Actor Surface)
+// MARK: - Direct-on-Surface Drawing State & Persisted Pinned Annotations (Normalized `0...1` Coordinates)
 
-/// One freehand stroke drawn directly over an actor's live surface preview in normalized `0...1` coordinates.
-struct SurfaceDrawingStroke: Equatable, Sendable, Identifiable {
+/// One freehand stroke drawn directly over a live screen surface in normalized `0...1` coordinates.
+struct SurfaceDrawingStroke: Codable, Equatable, Sendable, Identifiable {
+    struct Point: Codable, Equatable, Sendable {
+        let x: Double
+        let y: Double
+        var cgPoint: CGPoint { CGPoint(x: x, y: y) }
+        init(_ pt: CGPoint) { (x, y) = (Double(pt.x), Double(pt.y)) }
+    }
+
     let id: UUID
     let colorHex: String
     let lineWidth: CGFloat
     var points: [CGPoint]
+    var authorID: String?
+    var authorName: String?
+    var createdAt: Date?
 
-    init(id: UUID = UUID(), colorHex: String, lineWidth: CGFloat = 3.0, points: [CGPoint] = []) {
+    enum CodingKeys: String, CodingKey {
+        case id, colorHex, lineWidth, points, authorID, authorName, createdAt
+    }
+
+    init(
+        id: UUID = UUID(),
+        colorHex: String,
+        lineWidth: CGFloat = 3.0,
+        points: [CGPoint] = [],
+        authorID: String? = nil,
+        authorName: String? = nil,
+        createdAt: Date? = nil
+    ) {
         self.id = id
         self.colorHex = colorHex
         self.lineWidth = lineWidth
         self.points = points
+        self.authorID = authorID
+        self.authorName = authorName
+        self.createdAt = createdAt
     }
 
-    func serialized() -> [String: Any] {
-        [
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        colorHex = try c.decode(String.self, forKey: .colorHex)
+        lineWidth = CGFloat(try c.decode(Double.self, forKey: .lineWidth))
+        points = try c.decode([Point].self, forKey: .points).map(\.cgPoint)
+        authorID = try c.decodeIfPresent(String.self, forKey: .authorID)
+        authorName = try c.decodeIfPresent(String.self, forKey: .authorName)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(colorHex, forKey: .colorHex)
+        try c.encode(Double(lineWidth), forKey: .lineWidth)
+        try c.encode(points.map(Point.init), forKey: .points)
+        try c.encodeIfPresent(authorID, forKey: .authorID)
+        try c.encodeIfPresent(authorName, forKey: .authorName)
+        try c.encodeIfPresent(createdAt, forKey: .createdAt)
+    }
+
+    func serialized(authorID fallbackAuthorID: String? = nil, authorName fallbackAuthorName: String? = nil) -> [String: Any] {
+        var out: [String: Any] = [
             "id": id.uuidString,
             "color": colorHex,
             "width": Double(lineWidth),
             "normalized": true,
             "points": points.map { [Double(($0.x * 10000).rounded() / 10000), Double(($0.y * 10000).rounded() / 10000)] },
         ]
+        if let aid = authorID ?? fallbackAuthorID { out["author_id"] = aid }
+        if let aname = authorName ?? fallbackAuthorName { out["author_name"] = aname }
+        if let createdAt { out["created_at"] = ISO8601DateFormatter().string(from: createdAt) }
+        return out
     }
 }
 
-/// Pure, unit-testable state machine for direct-on-surface drawing inside `ActorSurfaceTileView`.
+/// One sent drawing pinned on a screen surface (shared between Wall thumbnails, Computer View, and Actor View).
+struct PinnedSurfaceDrawing: Codable, Equatable, Sendable, Identifiable {
+    let id: UUID
+    let surfaceKey: String
+    let authorID: String
+    let authorName: String
+    let colorHex: String
+    let createdAt: Date
+    let expiresAt: Date
+    let strokes: [SurfaceDrawingStroke]
+    let note: String?
+
+    init(
+        id: UUID = UUID(),
+        surfaceKey: String,
+        authorID: String,
+        authorName: String,
+        colorHex: String? = nil,
+        createdAt: Date = Date(),
+        expiresAt: Date? = nil,
+        strokes: [SurfaceDrawingStroke],
+        note: String? = nil
+    ) {
+        self.id = id
+        self.surfaceKey = surfaceKey
+        self.authorID = authorID
+        self.authorName = authorName
+        self.colorHex = colorHex ?? strokes.first?.colorHex ?? SurfaceDrawingState.swatches[0].hex
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt ?? createdAt.addingTimeInterval(24 * 3600)
+        self.strokes = strokes
+        self.note = note
+    }
+
+    func isActive(at now: Date = Date()) -> Bool {
+        expiresAt > now && !strokes.isEmpty
+    }
+}
+
+/// Pure geometry helpers for clamping whisper-quiet author attribution pills inside any screen canvas.
+enum SurfaceDrawingLayout {
+    /// Bounding box of all points in normalized `0...1` coordinates.
+    static func normalizedBounds(of strokes: [SurfaceDrawingStroke]) -> CGRect? {
+        var minX = CGFloat.infinity, minY = CGFloat.infinity
+        var maxX = -CGFloat.infinity, maxY = -CGFloat.infinity
+        var any = false
+        for stroke in strokes {
+            for pt in stroke.points {
+                any = true
+                minX = min(minX, pt.x)
+                minY = min(minY, pt.y)
+                maxX = max(maxX, pt.x)
+                maxY = max(maxY, pt.y)
+            }
+        }
+        guard any else { return nil }
+        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+    }
+
+    /// Top-left origin for the author pill, anchored neatly near the drawing's top-left corner and strictly
+    /// clamped inside `[inset, max(inset, canvas.width - pill.width - inset)]` so edge strokes never clip off-frame.
+    static func authorTagOrigin(
+        for strokes: [SurfaceDrawingStroke],
+        in canvasSize: CGSize,
+        pillSize: CGSize,
+        inset: CGFloat = 8
+    ) -> CGPoint {
+        let maxX = max(inset, canvasSize.width - pillSize.width - inset)
+        let maxY = max(inset, canvasSize.height - pillSize.height - inset)
+        guard let box = normalizedBounds(of: strokes) else {
+            return CGPoint(x: inset, y: inset)
+        }
+        let rawX = box.minX * canvasSize.width
+        let aboveY = box.minY * canvasSize.height - pillSize.height - 6
+        let preferredY = aboveY >= inset ? aboveY : (box.maxY * canvasSize.height + 6)
+        let clampedX = min(maxX, max(inset, rawX))
+        let clampedY = min(maxY, max(inset, preferredY))
+        return CGPoint(x: clampedX, y: clampedY)
+    }
+}
+
+/// Pure, unit-testable state machine for direct-on-surface drawing shared across `ActorSurfaceTileView` & `ComputerCard`.
 struct SurfaceDrawingState: Equatable, Sendable {
     struct Swatch: Equatable, Sendable, Identifiable {
         let id: String
         let label: String
         let hex: String
         let srgb: UInt32
+        var needsDarkRing: Bool = false
     }
 
+    /// Brand-locked 4 readable ink swatches across both light and dark screens:
+    /// ethös Gold (`#FFC629`), Vermilion (`#E04A3A`), Cobalt Ink (`#2D6BE4`), Crisp White (`#FFFFFF`).
     static let swatches: [Swatch] = [
-        Swatch(id: "red", label: "Red ink", hex: "#FF3B30", srgb: 0xFF3B30),
-        Swatch(id: "amber", label: "Amber ink", hex: "#F59E0B", srgb: 0xF59E0B),
-        Swatch(id: "sky", label: "Blue ink", hex: "#0EA5E9", srgb: 0x0EA5E9),
-        Swatch(id: "green", label: "Green ink", hex: "#22C55E", srgb: 0x22C55E),
+        Swatch(id: "gold", label: "Gold ink", hex: "#FFC629", srgb: 0xFFC629),
+        Swatch(id: "red", label: "Red ink", hex: "#E04A3A", srgb: 0xE04A3A),
+        Swatch(id: "blue", label: "Blue ink", hex: "#2D6BE4", srgb: 0x2D6BE4),
+        Swatch(id: "white", label: "White ink", hex: "#FFFFFF", srgb: 0xFFFFFF, needsDarkRing: true),
     ]
 
     var selectedColorHex: String = swatches[0].hex
-    var lineWidth: CGFloat = 3.0
+    var lineWidth: CGFloat = 3.2
     var strokes: [SurfaceDrawingStroke] = []
     var activeStroke: SurfaceDrawingStroke? = nil
 
@@ -71,6 +206,14 @@ struct SurfaceDrawingState: Equatable, Sendable {
 
     var strokeCount: Int {
         strokes.count + (activeStroke != nil ? 1 : 0)
+    }
+
+    var allStrokes: [SurfaceDrawingStroke] {
+        var all = strokes
+        if let active = activeStroke, !active.points.isEmpty {
+            all.append(active)
+        }
+        return all
     }
 
     static func clampNormalized(_ pt: CGPoint) -> CGPoint {
@@ -125,12 +268,8 @@ struct SurfaceDrawingState: Equatable, Sendable {
         strokes.removeAll()
     }
 
-    func serializedPayload() -> [[String: Any]] {
-        var all = strokes
-        if let active = activeStroke, !active.points.isEmpty {
-            all.append(active)
-        }
-        return all.map { $0.serialized() }
+    func serializedPayload(authorID: String? = nil, authorName: String? = nil) -> [[String: Any]] {
+        allStrokes.map { $0.serialized(authorID: authorID, authorName: authorName) }
     }
 
     static func color(forHex hex: String) -> Color {
@@ -143,7 +282,16 @@ struct SurfaceDrawingState: Equatable, Sendable {
                 blue: Double(h & 0xFF) / 255.0
             )
         }
-        return Color(.sRGB, red: 1.0, green: 0.23, blue: 0.19)
+        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        if cleaned.count == 6, let parsed = UInt32(cleaned, radix: 16) {
+            return Color(
+                .sRGB,
+                red: Double((parsed >> 16) & 0xFF) / 255.0,
+                green: Double((parsed >> 8) & 0xFF) / 255.0,
+                blue: Double(parsed & 0xFF) / 255.0
+            )
+        }
+        return Color(.sRGB, red: 1.0, green: 0.776, blue: 0.161)
     }
 }
 
@@ -194,6 +342,10 @@ final class SurfaceViewerController: ObservableObject {
     /// How many stand on the wall. With thousands, more come when the last of them is in sight.
     @Published private(set) var most = SurfaceViewerController.page
     private static let page = 120
+
+    /// Pinned sent drawings per canonical surface key (`DesktopWall.annotationKey`), persisted across Wall navigation and reopen.
+    @Published private(set) var pinnedDrawings: [String: [PinnedSurfaceDrawing]] = [:]
+    private static let pinnedDrawingsKey = "xdive.wall.pinnedDrawings.v1"
 
     /// You stepped back into the room: it is for people, and there everybody has at least a face.
     var isRoom = false
@@ -263,6 +415,7 @@ final class SurfaceViewerController: ObservableObject {
         self.mine = mine
         self.boards = Dictionary(uniqueKeysWithValues: WallOrder.allCases.map { ($0, SpatialCanvasState(store: store, key: "wallPlaces.\($0.rawValue)")) })
         self.order = store.string(forKey: Self.orderKey).flatMap(WallOrder.init) ?? .everyone
+        self.pinnedDrawings = Self.loadPinnedDrawings(from: store)
         bindHub(hub)
         bindActors(appState)
         hub.computers.ais = { [weak appState] in appState?.displayedActors.compactMap { $0.activity?.pid } ?? [] }
@@ -891,6 +1044,92 @@ final class SurfaceViewerController: ObservableObject {
         appState?.overlay.actorHoverGlance.dismissImmediately()
     }
 
+    // MARK: Persisted Surface Drawings (survive Wall <-> Screen navigation & reopen)
+
+    var localAuthorName: String { appState?.localAuthorName ?? "You" }
+    var localAuthorID: String { appState?.localAuthorID ?? "actor:local" }
+
+    func drawings(for tile: SurfaceTile, at now: Date = Date()) -> [PinnedSurfaceDrawing] {
+        let key = DesktopWall.annotationKey(for: tile)
+        return (pinnedDrawings[key] ?? []).filter { $0.isActive(at: now) }
+    }
+
+    @discardableResult
+    func pinDrawing(
+        for tile: SurfaceTile,
+        strokes: [SurfaceDrawingStroke],
+        authorID: String? = nil,
+        authorName: String? = nil,
+        note: String? = nil,
+        ttl: TimeInterval = 24 * 3600
+    ) -> PinnedSurfaceDrawing? {
+        let nonEmpty = strokes.filter { !$0.points.isEmpty }
+        guard !nonEmpty.isEmpty else { return nil }
+        let key = DesktopWall.annotationKey(for: tile)
+        let resolvedID = authorID ?? localAuthorID
+        let resolvedName = authorName ?? localAuthorName
+        let now = Date()
+        let attributed = nonEmpty.map { stroke in
+            SurfaceDrawingStroke(
+                id: stroke.id,
+                colorHex: stroke.colorHex,
+                lineWidth: stroke.lineWidth,
+                points: stroke.points,
+                authorID: stroke.authorID ?? resolvedID,
+                authorName: stroke.authorName ?? resolvedName,
+                createdAt: stroke.createdAt ?? now
+            )
+        }
+        let pinned = PinnedSurfaceDrawing(
+            surfaceKey: key,
+            authorID: resolvedID,
+            authorName: resolvedName,
+            colorHex: attributed.first?.colorHex,
+            createdAt: now,
+            expiresAt: now.addingTimeInterval(ttl),
+            strokes: attributed,
+            note: note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? note : nil
+        )
+        var list = (pinnedDrawings[key] ?? []).filter { $0.isActive(at: now) }
+        list.append(pinned)
+        pinnedDrawings[key] = list
+        savePinnedDrawings()
+        return pinned
+    }
+
+    func clearDrawing(id: UUID, for tile: SurfaceTile) {
+        let key = DesktopWall.annotationKey(for: tile)
+        guard var list = pinnedDrawings[key] else { return }
+        list.removeAll { $0.id == id }
+        pinnedDrawings[key] = list.isEmpty ? nil : list
+        savePinnedDrawings()
+    }
+
+    func clearAllDrawings(for tile: SurfaceTile) {
+        let key = DesktopWall.annotationKey(for: tile)
+        guard pinnedDrawings[key] != nil else { return }
+        pinnedDrawings.removeValue(forKey: key)
+        savePinnedDrawings()
+    }
+
+    private func savePinnedDrawings() {
+        guard let store = appState?.defaults else { return }
+        let now = Date()
+        let active = pinnedDrawings.mapValues { $0.filter { $0.isActive(at: now) } }.filter { !$0.value.isEmpty }
+        if let data = try? JSONEncoder().encode(active) {
+            store.set(data, forKey: Self.pinnedDrawingsKey)
+        }
+    }
+
+    private static func loadPinnedDrawings(from store: UserDefaults) -> [String: [PinnedSurfaceDrawing]] {
+        guard let data = store.data(forKey: Self.pinnedDrawingsKey),
+              let decoded = try? JSONDecoder().decode([String: [PinnedSurfaceDrawing]].self, from: data) else {
+            return [:]
+        }
+        let now = Date()
+        return decoded.mapValues { $0.filter { $0.isActive(at: now) } }.filter { !$0.value.isEmpty }
+    }
+
     private func capture(_ actors: [ActorSeen], _ desktops: [String], _ care: (edge: Int, fps: Int), _ again: Bool) {
         let now = actors.map(\.id) + desktops + ["\(care.edge)"]
         guard again || now != captured else { return }
@@ -1210,6 +1449,8 @@ private struct OnScreen: NSViewRepresentable {
 struct SurfaceViewerView: View {
     let state: AppState
     @ObservedObject var controller: SurfaceViewerController
+    var initialDrawing: Bool = false
+    var initialDraftStrokes: [SurfaceDrawingStroke] = []
 
     @Environment(\.popoverShotStatic) private var shotStatic
 
@@ -1253,7 +1494,15 @@ struct SurfaceViewerView: View {
     @ViewBuilder
     private func opened(_ spot: WallSpot) -> some View {
         if spot.tile.isComputer, let computer = spot.tile.computer {
-            ComputerCard(spot: spot, computer: computer, controller: controller, avatarKeys: avatarKeys)
+            ComputerCard(
+                spot: spot,
+                computer: computer,
+                state: state,
+                controller: controller,
+                avatarKeys: avatarKeys,
+                initialDrawing: initialDrawing,
+                initialDraftStrokes: initialDraftStrokes
+            )
         } else {
             actorTile(spot)
         }
@@ -1272,12 +1521,23 @@ struct SurfaceViewerView: View {
             screenRecordingGranted: controller.screenRecordingGranted,
             steppedIn: controller.steppedIn,
             cursors: controller.cursors,
-            onTalk: { text in
-                await state.steerActor(actor, text: text)
+            pinnedDrawings: controller.drawings(for: tile),
+            authorName: controller.localAuthorName,
+            initialDrawing: initialDrawing,
+            initialDraftStrokes: initialDraftStrokes,
+            onTalk: { text, imageData in
+                if let imageData, !imageData.isEmpty {
+                    return await state.sendQuickDrop(to: actor, text: text, strokes: [], imageData: imageData)
+                }
+                return await state.steerActor(actor, text: text)
             },
-            onDrop: { note, strokes, imageData in
-                await state.sendQuickDrop(to: actor, text: note, strokes: strokes, imageData: imageData)
+            onSendDrawing: { strokes in
+                let serialized = strokes.map { $0.serialized(authorID: controller.localAuthorID, authorName: controller.localAuthorName) }
+                controller.pinDrawing(for: tile, strokes: strokes)
+                return await state.sendQuickDrop(to: actor, text: "", strokes: serialized, imageData: nil)
             },
+            onClearDrawing: { id in controller.clearDrawing(id: id, for: tile) },
+            onClearAllDrawings: { controller.clearAllDrawings(for: tile) },
             onInput: { controller.input($0, at: $1, $2, on: tile) },
             onStepIn: { controller.steppedIn ? controller.handBack() : controller.stepIn() },
             onGiveDesktop: {
@@ -1418,7 +1678,7 @@ final class SurfaceDrawInputNSView: NSView {
     }
 }
 
-private struct SurfaceDrawInputOverlay: NSViewRepresentable {
+struct SurfaceDrawInputOverlay: NSViewRepresentable {
     let onBegin: (CGPoint) -> Void
     let onDrag: (CGPoint) -> Void
     let onEnd: () -> Void
@@ -1441,267 +1701,23 @@ private struct SurfaceDrawInputOverlay: NSViewRepresentable {
     }
 }
 
-// MARK: - One picture, open: talk to the AI, draw on its screen, drop something, or step in
+// MARK: - Shared Canonical Drawing Canvas, Author Attribution Pills, Floating Capsule Dock & Talk Composer
 
-struct ActorSurfaceTileView: View {
-    let actor: ActorSeen
-    let tile: SurfaceTile
-    /// "on Mac 2"
-    let place: String?
-    let avatarKey: String
-    let attachment: ActorSurfaceAttachment?
-    let availableWindows: [ActorSurfaceWindowCandidate]
-    let canGiveDesktop: Bool
-    let screenRecordingGranted: Bool
-    /// The person has the hands here.
-    let steppedIn: Bool
-    let cursors: LiveCursors?
-    let onTalk: (String) async -> Bool
-    let onDrop: (String, [[String: Any]], Data?) async -> Bool
-    let onInput: (SurfaceInputEventKind, CGPoint?, StepInNSView.More) -> Void
-    let onStepIn: () -> Void
-    let onGiveDesktop: () -> Void
-    let onCloseDesktop: () -> Void
-    let windowsHere: () -> [PlacedWindow]
-    let onTakeBack: (PlacedWindow) -> Void
-    let onAttachWindow: (ActorSurfaceWindowCandidate) -> Void
-    let onDetachSurface: () -> Void
-    let onRefreshWindows: () -> Void
-
-    @ViewState private var activeComposer: String = "" // "" | "talk" | "drop"
-    @ViewState private var draftText: String = ""
-    @ViewState private var attachedImageData: Data? = nil
-    @ViewState private var attachedImagePreview: NSImage? = nil
-    @ViewState private var sending: Bool = false
-    @ViewState private var flashNote: String? = nil
-    @ViewState private var flashIsError: Bool = false
-    @ViewState private var isDrawingOnSurface: Bool = false
-    @ViewState private var drawingState = SurfaceDrawingState()
-    @ViewState private var escMonitor: Any? = nil
-    @Environment(\.popoverShotStatic) private var shotStatic
-
-    private var canSubmitComposer: Bool {
-        if sending { return false }
-        let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if activeComposer == "drop" {
-            return hasText || drawingState.hasStrokes || (attachedImageData?.isEmpty == false)
-        }
-        return hasText
-    }
-
-    private var projection: ActorHoverGlanceProjection {
-        ActorHoverGlanceProjection.make(
-            for: actor,
-            windowTitle: tile.title,
-            hasLiveThumbnail: tile.frameImage != nil || tile.shared != nil,
-            hasVirtualDisplay: tile.desktop != nil
-        )
-    }
+/// Renders freehand normalized `0...1` strokes cleanly over any screen surface or thumbnail.
+struct SurfaceStrokesCanvas: View {
+    let strokes: [SurfaceDrawingStroke]
+    var lineScale: CGFloat = 1.0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ZStack {
-                if tile.hasScreen {
-                    DesktopPicture(tile: tile, cursors: cursors)
-                        .allowsHitTesting(!isDrawingOnSurface)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    withoutAScreen
-                }
-
-                // Rendered freehand strokes directly over this actor's live surface preview
-                if drawingState.hasStrokes {
-                    surfaceStrokesCanvas
-                        .allowsHitTesting(false)
-                }
-
-                // Active direct-on-surface input capture (only for this actor's preview, never user's main desktop)
-                if isDrawingOnSurface && !shotStatic {
-                    SurfaceDrawInputOverlay(
-                        onBegin: { pt in drawingState.beginStroke(at: pt) },
-                        onDrag: { pt in drawingState.appendPoint(pt) },
-                        onEnd: { drawingState.finishStroke() },
-                        onEscape: { exitDrawingMode() }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if steppedIn && !shotStatic {
-                    StepInOverlay(send: onInput).frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                // Open and only looking: one more click and the person is in.
-                if !steppedIn, !isDrawingOnSurface, tile.supportsInputRouting, !shotStatic {
-                    Color.clear.contentShape(Rectangle()).onTapGesture(perform: onStepIn)
-                }
-
-                if isDrawingOnSurface {
-                    surfaceDrawingControlsBar
-                        .padding(8)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-            }
-            .overlay {
-                if isDrawingOnSurface || steppedIn {
-                    DesktopPicture.shape
-                        .strokeBorder(P.canopy, lineWidth: 2)
-                        .allowsHitTesting(false)
-                }
-            }
-            .clipShape(DesktopPicture.shape)
-            // The size of the picture itself, so a drawing and a click land where they were made.
-            .aspectRatio(tile.bounds.streamW / tile.bounds.streamH, contentMode: .fit)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: Theme.Space.s8) {
-                    if tile.hasScreen { face(24) }
-                    VStack(alignment: .leading, spacing: 2) {
-                        (Text(tile.desktop?.name ?? projection.spokenName).font(T.headline).foregroundStyle(P.ink)
-                            + Text(place.map { " " + $0 } ?? "").font(T.body).foregroundStyle(P.ink3)).lineLimit(1)
-                        if tile.hasScreen, let doing = DesktopWall.doing(tile) { Text(doing).font(T.callout).foregroundStyle(P.ink2).lineLimit(1) }
-                    }
-                    .layoutPriority(2)
-
-                    Spacer(minLength: Theme.Space.s4)
-
-                    tileActionControlsRow
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                }
-
-                if !activeComposer.isEmpty {
-                    HStack(spacing: 6) {
-                        TextField(
-                            activeComposer == "drop" ? "Drop note for \(projection.spokenName)…" : "Talk to \(projection.spokenName)…",
-                            text: $draftText
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12))
-                        .onSubmit { submitComposer() }
-                        .disabled(sending)
-
-                        if activeComposer == "drop" {
-                            ScreenLookTactileButton(
-                                symbol: "photo",
-                                variant: .subtle,
-                                isActive: attachedImageData != nil,
-                                tooltip: "Attach photo or screenshot to drop",
-                                accessibilityLabelText: "Attach image"
-                            ) {
-                                pickDropImage()
-                            }
-
-                            ScreenLookTactileButton(
-                                symbol: "doc.on.clipboard",
-                                variant: .subtle,
-                                tooltip: "Paste image from clipboard",
-                                accessibilityLabelText: "Paste image"
-                            ) {
-                                pasteDropImageFromClipboard()
-                            }
-
-                            ScreenLookTactileButton(
-                                title: drawButtonLabel,
-                                symbol: isDrawingOnSurface ? "checkmark" : "pencil.tip",
-                                variant: .subtle,
-                                isActive: isDrawingOnSurface,
-                                tooltip: isDrawingOnSurface
-                                    ? "Finish drawing on \(projection.spokenName)'s screen (Esc)"
-                                    : "Draw directly on \(projection.spokenName)'s screen"
-                            ) {
-                                toggleDrawingMode()
-                            }
-                        }
-
-                        ScreenLookTactileButton(
-                            title: sending ? "…" : (activeComposer == "drop" ? "Drop" : "Send"),
-                            variant: .primary
-                        ) {
-                            submitComposer()
-                        }
-                        .disabledWhen(!canSubmitComposer)
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                if activeComposer == "drop", let preview = attachedImagePreview {
-                    HStack(spacing: 6) {
-                        Image(nsImage: preview)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 28, height: 28)
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        Text("Image attached")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(P.ink2)
-                        Spacer(minLength: 4)
-                        ScreenLookTactileButton(
-                            symbol: "xmark",
-                            variant: .subtle,
-                            accessibilityLabelText: "Remove attached image"
-                        ) {
-                            attachedImageData = nil
-                            attachedImagePreview = nil
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(P.glassHover))
-                }
-
-                if let flashNote {
-                    HStack(spacing: 5) {
-                        Image(systemName: flashIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(flashNote)
-                            .font(T.caption)
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(flashIsError ? P.hold : P.landed)
-                    .transition(.opacity)
-                }
-            }
-            .padding(.top, Theme.Space.s12)
-        }
-        .onDisappear {
-            exitDrawingMode()
-        }
-    }
-
-    private func face(_ size: CGFloat) -> some View {
-        ActorIdentityStack(actorId: avatarKey, size: size, status: projection.status, speechLevel: actor.speaking ? 0.5 : 0, provider: projection.providerSlug)
-    }
-
-    /// Nothing to look at: who it is, and what they do instead.
-    private var withoutAScreen: some View {
-        VStack(spacing: Theme.Space.s16) {
-            face(96)
-            if let doing = DesktopWall.doing(tile) {
-                Text(doing).font(T.title).foregroundStyle(P.ink).multilineTextAlignment(.center).lineLimit(4).frame(maxWidth: 420)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var drawButtonLabel: String {
-        if isDrawingOnSurface { return "Done" }
-        let count = drawingState.strokeCount
-        return count > 0 ? "Draw (\(count))" : "Draw"
-    }
-
-    private var surfaceStrokesCanvas: some View {
         Canvas { context, size in
             guard size.width > 1, size.height > 1 else { return }
-            var all = drawingState.strokes
-            if let active = drawingState.activeStroke {
-                all.append(active)
-            }
-            for stroke in all {
+            for stroke in strokes {
                 guard !stroke.points.isEmpty else { continue }
                 let color = SurfaceDrawingState.color(forHex: stroke.colorHex)
+                let width = max(1.2, stroke.lineWidth * lineScale)
                 if stroke.points.count == 1, let only = stroke.points.first {
                     let pt = CGPoint(x: only.x * size.width, y: only.y * size.height)
-                    let r = stroke.lineWidth * 0.75
+                    let r = width * 0.75
                     context.fill(
                         Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
                         with: .color(color)
@@ -1720,15 +1736,137 @@ struct ActorSurfaceTileView: View {
                 context.stroke(
                     path,
                     with: .color(color),
-                    style: StrokeStyle(lineWidth: stroke.lineWidth, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
                 )
             }
         }
     }
+}
 
-    private var surfaceDrawingControlsBar: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 5) {
+/// Renders all pinned drawings for a screen. Wall thumbnails render clean strokes ONLY (`showsAuthorTags = false`);
+/// opened screens show one whisper-quiet clamped author pill per drawing group with hover `×` clear.
+struct SurfacePinnedDrawingsView: View {
+    let drawings: [PinnedSurfaceDrawing]
+    var showsAuthorTags: Bool = true
+    var lineScale: CGFloat = 1.0
+    var onClearDrawing: ((UUID) -> Void)? = nil
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            SurfaceStrokesCanvas(strokes: drawings.flatMap(\.strokes), lineScale: lineScale)
+                .allowsHitTesting(false)
+
+            if showsAuthorTags, !drawings.isEmpty {
+                GeometryReader { geo in
+                    ForEach(drawings) { drawing in
+                        PinnedDrawingAuthorPill(
+                            drawing: drawing,
+                            canvasSize: geo.size,
+                            onClear: onClearDrawing.map { clear in { clear(drawing.id) } }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whisper-quiet author attribution pill: `11px` medium (`"You"` / `"Sam"`), `5px` ink dot on left,
+/// subtle warm backing, strictly clamped `>= 8pt` from all 4 canvas edges, hover reveals `×` clear button.
+private struct PinnedDrawingAuthorPill: View {
+    let drawing: PinnedSurfaceDrawing
+    let canvasSize: CGSize
+    let onClear: (() -> Void)?
+
+    @Environment(\.colorScheme) private var scheme
+    @ViewState private var hovered = false
+    @ViewState private var pillSize = CGSize(width: 64, height: 22)
+
+    var body: some View {
+        let dark = scheme == .dark
+        let origin = SurfaceDrawingLayout.authorTagOrigin(
+            for: drawing.strokes,
+            in: canvasSize,
+            pillSize: pillSize,
+            inset: 8
+        )
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let backing = dark
+            ? Color(.sRGB, red: 0.078, green: 0.078, blue: 0.086, opacity: 0.78)
+            : Color(.sRGB, red: 1.0, green: 0.992, blue: 0.957, opacity: 0.92)
+        let ink = dark
+            ? Color(.sRGB, red: 0.97, green: 0.96, blue: 0.94, opacity: 0.96)
+            : Color(.sRGB, red: 0.098, green: 0.098, blue: 0.098, opacity: 0.92)
+        let swatch = SurfaceDrawingState.color(forHex: drawing.colorHex)
+        let isWhiteSwatch = drawing.colorHex.caseInsensitiveCompare("#FFFFFF") == .orderedSame
+
+        HStack(spacing: 5) {
+            Circle()
+                .fill(swatch)
+                .frame(width: 5, height: 5)
+                .overlay {
+                    if isWhiteSwatch && !dark {
+                        Circle().strokeBorder(Color.black.opacity(0.35), lineWidth: 0.5)
+                    }
+                }
+            Text(drawing.authorName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+            if hovered, let onClear {
+                Button(action: onClear) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(ink.opacity(0.75))
+                        .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear drawing by \(drawing.authorName)")
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3.5)
+        .background(shape.fill(backing))
+        .overlay(shape.strokeBorder(dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 0.5))
+        .shadow(color: .black.opacity(dark ? 0.28 : 0.08), radius: 4, y: 1)
+        .onGeometryChange(for: CGSize.self, of: \.size) { size in
+            if size.width > 1, size.height > 1 { pillSize = size }
+        }
+        .position(x: origin.x + pillSize.width / 2, y: origin.y + pillSize.height / 2)
+        .onHover { hovered = $0 }
+        .contextMenu {
+            if let onClear {
+                Button("Clear drawing by \(drawing.authorName)", role: .destructive, action: onClear)
+            }
+        }
+        .xdiveTooltip("Drawn by \(drawing.authorName)")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Drawn by \(drawing.authorName)")
+    }
+}
+
+/// Shared Brand-locked warm tactile studio capsule dock for active direct-on-screen drawing.
+/// Enforces `one-primary` discipline: `Cancel` when empty; `Cancel` + ONE primary `Send drawing` once a stroke lands.
+struct SurfaceDrawDockBar: View {
+    @Binding var drawingState: SurfaceDrawingState
+    var sending: Bool = false
+    let onCancel: () -> Void
+    let onSend: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let capsuleFill = dark
+            ? Color(.sRGB, red: 0.11, green: 0.11, blue: 0.122, opacity: 0.96) // #1C1C1F
+            : Color(.sRGB, red: 1.0, green: 0.992, blue: 0.957, opacity: 0.98) // #FFFDF4 Warm Ivory
+        let rim = dark
+            ? Color.white.opacity(0.14)
+            : Color.black.opacity(0.10)
+
+        HStack(spacing: Theme.Space.s8) {
+            HStack(spacing: 6) {
                 ForEach(SurfaceDrawingState.swatches) { swatch in
                     let selected = drawingState.selectedColorHex.caseInsensitiveCompare(swatch.hex) == .orderedSame
                     Button {
@@ -1736,34 +1874,43 @@ struct ActorSurfaceTileView: View {
                     } label: {
                         Circle()
                             .fill(SurfaceDrawingState.color(forHex: swatch.hex))
-                            .frame(width: 12, height: 12)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(Color.white.opacity(selected ? 0.95 : 0.2), lineWidth: selected ? 1.8 : 0.5)
-                            )
-                            .frame(width: 18, height: 18)
+                            .frame(width: 14, height: 14)
+                            .overlay {
+                                if swatch.needsDarkRing {
+                                    Circle().strokeBorder(Color.black.opacity(dark ? 0.35 : 0.28), lineWidth: 0.75)
+                                }
+                            }
+                            .padding(2.5)
+                            .overlay {
+                                if selected {
+                                    Circle().strokeBorder(dark ? Color.white.opacity(0.92) : P.ink.opacity(0.85), lineWidth: 1.5)
+                                }
+                            }
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .xdiveTooltip(swatch.label)
                     .accessibilityLabel(swatch.label)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
 
-            Divider().frame(height: 12)
+            Divider().frame(height: 14)
 
             ScreenLookTactileButton(
                 symbol: "arrow.uturn.backward",
                 variant: .subtle,
-                tooltip: "Undo last stroke",
+                tooltip: "Undo stroke",
                 accessibilityLabelText: "Undo stroke"
             ) {
                 drawingState.undo()
             }
-            .disabled(!drawingState.hasStrokes)
+            .disabledWhen(!drawingState.hasStrokes)
 
             ScreenLookTactileButton(
                 symbol: "trash",
-                variant: .destructive,
+                variant: .subtle,
                 tooltip: "Clear strokes",
                 accessibilityLabelText: "Clear strokes"
             ) {
@@ -1771,41 +1918,356 @@ struct ActorSurfaceTileView: View {
             }
             .disabledWhen(!drawingState.hasStrokes)
 
+            Divider().frame(height: 14)
+
             ScreenLookTactileButton(
-                title: "Done",
-                variant: .primary,
-                tooltip: "Finish drawing (Esc)",
+                title: "Cancel",
+                variant: .subtle,
+                tooltip: "Cancel drawing (Esc)",
                 tooltipShortcut: "Esc",
-                accessibilityLabelText: "Finish drawing"
-            ) {
-                exitDrawingMode()
+                accessibilityLabelText: "Cancel drawing",
+                action: onCancel
+            )
+
+            if drawingState.hasStrokes {
+                ScreenLookTactileButton(
+                    title: sending ? "Sending…" : "Send drawing",
+                    variant: .primary,
+                    accessibilityLabelText: "Send drawing",
+                    action: onSend
+                )
+                .disabledWhen(sending)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.6))
+        .padding(.horizontal, Theme.Space.s12)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(capsuleFill))
+        .overlay(Capsule().strokeBorder(rim, lineWidth: 1))
+        .shadow(color: .black.opacity(dark ? 0.45 : 0.14), radius: 16, y: 6)
+    }
+}
+
+/// Shared clean borderless talk composer row (`ScreenLookTextField` + optional photo attach/paste + ONE `Send` button).
+struct SurfaceTalkComposerRow: View {
+    let prompt: String
+    @Binding var text: String
+    @Binding var attachedImageData: Data?
+    @Binding var attachedImagePreview: NSImage?
+    var sending: Bool
+    var allowsPhoto: Bool = true
+    let onSend: () -> Void
+
+    private var canSend: Bool {
+        !sending && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (attachedImageData?.isEmpty == false))
     }
 
-    private func toggleDrawingMode() {
-        if isDrawingOnSurface {
-            exitDrawingMode()
-        } else {
-            enterDrawingMode()
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s6) {
+            HStack(spacing: Theme.Space.s6) {
+                ScreenLookTextField(
+                    placeholder: prompt,
+                    text: $text,
+                    height: ScreenLookControlMetrics.height,
+                    cornerRadius: 8
+                ) {
+                    if canSend { onSend() }
+                }
+                .disabled(sending)
+
+                if allowsPhoto {
+                    ScreenLookTactileButton(
+                        symbol: "photo",
+                        variant: .subtle,
+                        isActive: attachedImageData != nil,
+                        tooltip: "Attach photo",
+                        accessibilityLabelText: "Attach photo"
+                    ) {
+                        pickImage()
+                    }
+
+                    ScreenLookTactileButton(
+                        symbol: "doc.on.clipboard",
+                        variant: .subtle,
+                        tooltip: "Paste image",
+                        accessibilityLabelText: "Paste image"
+                    ) {
+                        pasteImage()
+                    }
+                }
+
+                ScreenLookTactileButton(
+                    title: sending ? "…" : "Send",
+                    variant: .primary,
+                    action: onSend
+                )
+                .disabledWhen(!canSend)
+            }
+
+            if let preview = attachedImagePreview {
+                HStack(spacing: Theme.Space.s6) {
+                    Image(nsImage: preview)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    Text("Image attached")
+                        .font(T.caption)
+                        .foregroundStyle(P.ink2)
+                    Spacer(minLength: 4)
+                    ScreenLookTactileButton(
+                        symbol: "xmark",
+                        variant: .subtle,
+                        accessibilityLabelText: "Remove attached image"
+                    ) {
+                        attachedImageData = nil
+                        attachedImagePreview = nil
+                    }
+                }
+                .padding(.horizontal, Theme.Space.s8)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(P.glassWell))
+            }
         }
+    }
+
+    private func pickImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .tiff]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK,
+              let url = panel.url,
+              let raw = try? Data(contentsOf: url),
+              let image = NSImage(data: raw) else {
+            return
+        }
+        attachedImageData = raw
+        attachedImagePreview = image
+    }
+
+    private func pasteImage() {
+        let pb = NSPasteboard.general
+        if let png = pb.data(forType: .png), let img = NSImage(data: png) {
+            attachedImageData = png
+            attachedImagePreview = img
+            return
+        }
+        if let tiff = pb.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]),
+           let img = NSImage(data: png) {
+            attachedImageData = png
+            attachedImagePreview = img
+        }
+    }
+}
+
+// MARK: - One picture, open: talk to the AI, draw on its screen, or step in
+
+struct ActorSurfaceTileView: View {
+    let actor: ActorSeen
+    let tile: SurfaceTile
+    /// "on Mac 2"
+    let place: String?
+    let avatarKey: String
+    let attachment: ActorSurfaceAttachment?
+    let availableWindows: [ActorSurfaceWindowCandidate]
+    let canGiveDesktop: Bool
+    let screenRecordingGranted: Bool
+    /// The person has the hands here.
+    let steppedIn: Bool
+    let cursors: LiveCursors?
+    var pinnedDrawings: [PinnedSurfaceDrawing] = []
+    var authorName: String = "You"
+    var initialDrawing: Bool = false
+    var initialDraftStrokes: [SurfaceDrawingStroke] = []
+    let onTalk: (String, Data?) async -> Bool
+    let onSendDrawing: ([SurfaceDrawingStroke]) async -> Bool
+    var onClearDrawing: ((UUID) -> Void)? = nil
+    var onClearAllDrawings: (() -> Void)? = nil
+    let onInput: (SurfaceInputEventKind, CGPoint?, StepInNSView.More) -> Void
+    let onStepIn: () -> Void
+    let onGiveDesktop: () -> Void
+    let onCloseDesktop: () -> Void
+    let windowsHere: () -> [PlacedWindow]
+    let onTakeBack: (PlacedWindow) -> Void
+    let onAttachWindow: (ActorSurfaceWindowCandidate) -> Void
+    let onDetachSurface: () -> Void
+    let onRefreshWindows: () -> Void
+
+    @ViewState private var talking: Bool = false
+    @ViewState private var draftText: String = ""
+    @ViewState private var attachedImageData: Data? = nil
+    @ViewState private var attachedImagePreview: NSImage? = nil
+    @ViewState private var sending: Bool = false
+    @ViewState private var flashNote: String? = nil
+    @ViewState private var flashIsError: Bool = false
+    @ViewState private var isDrawingOnSurface: Bool = false
+    @ViewState private var drawingState = SurfaceDrawingState()
+    @ViewState private var seededInitial = false
+    @ViewState private var escMonitor: Any? = nil
+    @Environment(\.popoverShotStatic) private var shotStatic
+
+    private var projection: ActorHoverGlanceProjection {
+        ActorHoverGlanceProjection.make(
+            for: actor,
+            windowTitle: tile.title,
+            hasLiveThumbnail: tile.frameImage != nil || tile.shared != nil,
+            hasVirtualDisplay: tile.desktop != nil
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                if tile.hasScreen {
+                    DesktopPicture(
+                        tile: tile,
+                        cursors: cursors,
+                        pinnedDrawings: pinnedDrawings,
+                        showsAuthorTags: true,
+                        onClearDrawing: onClearDrawing
+                    )
+                    .allowsHitTesting(!isDrawingOnSurface)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    withoutAScreen
+                }
+
+                // Active unsent draft strokes directly over this screen preview.
+                if drawingState.hasStrokes {
+                    SurfaceStrokesCanvas(strokes: drawingState.allStrokes)
+                        .allowsHitTesting(false)
+                }
+
+                // Active direct-on-surface input capture (only for this preview, never user's main desktop).
+                if isDrawingOnSurface && !shotStatic {
+                    SurfaceDrawInputOverlay(
+                        onBegin: { pt in drawingState.beginStroke(at: pt) },
+                        onDrag: { pt in drawingState.appendPoint(pt) },
+                        onEnd: { drawingState.finishStroke() },
+                        onEscape: { cancelDrawingMode() }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if steppedIn && !shotStatic {
+                    StepInOverlay(send: onInput).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                // Open and only looking: one more click and the person is in.
+                if !steppedIn, !isDrawingOnSurface, tile.supportsInputRouting, !shotStatic {
+                    Color.clear.contentShape(Rectangle()).onTapGesture(perform: onStepIn)
+                }
+
+                if isDrawingOnSurface {
+                    SurfaceDrawDockBar(
+                        drawingState: $drawingState,
+                        sending: sending,
+                        onCancel: { cancelDrawingMode() },
+                        onSend: { submitDrawing() }
+                    )
+                    .padding(10)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+            .overlay {
+                if isDrawingOnSurface {
+                    DesktopPicture.shape
+                        .strokeBorder(Color(.sRGB, red: 1.0, green: 0.776, blue: 0.161, opacity: 0.65), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                } else if steppedIn {
+                    DesktopPicture.shape
+                        .strokeBorder(P.canopy, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(DesktopPicture.shape)
+            // The size of the picture itself, so a drawing and a click land where they were made.
+            .aspectRatio(tile.bounds.streamW / tile.bounds.streamH, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(alignment: .leading, spacing: Theme.Space.s8) {
+                HStack(spacing: Theme.Space.s8) {
+                    if tile.hasScreen { face(24) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        (Text(tile.desktop?.name ?? projection.spokenName).font(T.headline).foregroundStyle(P.ink)
+                            + Text(place.map { " " + $0 } ?? "").font(T.body).foregroundStyle(P.ink3)).lineLimit(1)
+                        if tile.hasScreen, let doing = DesktopWall.doing(tile) { Text(doing).font(T.callout).foregroundStyle(P.ink2).lineLimit(1) }
+                    }
+                    .layoutPriority(2)
+
+                    Spacer(minLength: Theme.Space.s4)
+
+                    tileActionControlsRow
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+
+                if talking {
+                    SurfaceTalkComposerRow(
+                        prompt: "Write to \(projection.spokenName)…",
+                        text: $draftText,
+                        attachedImageData: $attachedImageData,
+                        attachedImagePreview: $attachedImagePreview,
+                        sending: sending,
+                        onSend: { submitTalk() }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                if let flashNote {
+                    HStack(spacing: 5) {
+                        Image(systemName: flashIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(flashNote)
+                            .font(T.caption)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(flashIsError ? P.hold : P.landed)
+                    .transition(.opacity)
+                }
+            }
+            .padding(.top, Theme.Space.s12)
+        }
+        .onAppear {
+            if !seededInitial {
+                seededInitial = true
+                if initialDrawing { isDrawingOnSurface = true }
+                if !initialDraftStrokes.isEmpty { drawingState.strokes = initialDraftStrokes }
+            }
+        }
+        .onDisappear {
+            removeEscMonitor()
+        }
+    }
+
+    private func face(_ size: CGFloat) -> some View {
+        ActorIdentityStack(actorId: avatarKey, size: size, status: projection.status, speechLevel: actor.speaking ? 0.5 : 0, provider: projection.providerSlug)
+    }
+
+    /// Nothing to look at: who it is, and what they do instead.
+    private var withoutAScreen: some View {
+        VStack(spacing: Theme.Space.s16) {
+            face(96)
+            if let doing = DesktopWall.doing(tile) {
+                Text(doing).font(T.title).foregroundStyle(P.ink).multilineTextAlignment(.center).lineLimit(4).frame(maxWidth: 420)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func enterDrawingMode() {
         withAnimation(Theme.Motion.snappy) {
+            talking = false
             isDrawingOnSurface = true
         }
         installEscMonitor()
     }
 
-    private func exitDrawingMode() {
+    private func cancelDrawingMode() {
         removeEscMonitor()
-        guard isDrawingOnSurface else { return }
-        drawingState.finishStroke()
+        drawingState.clear()
         withAnimation(Theme.Motion.snappy) {
             isDrawingOnSurface = false
         }
@@ -1816,7 +2278,7 @@ struct ActorSurfaceTileView: View {
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 { // Escape exits direct-on-surface draw mode cleanly
                 DispatchQueue.main.async {
-                    self.exitDrawingMode()
+                    self.cancelDrawingMode()
                 }
                 return nil
             }
@@ -1832,39 +2294,44 @@ struct ActorSurfaceTileView: View {
     }
 
     private var tileActionControlsRow: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Theme.Space.s6) {
             // A friend is spoken to in the room, not here.
             if tile.shared == nil {
                 pictureMenu
 
-                tileActionButton(
-                    icon: "bubble.left",
-                    label: "Talk",
-                    active: activeComposer == "talk",
-                    tooltip: "Send a message to \(projection.spokenName)"
+                ScreenLookTactileButton(
+                    title: "Talk",
+                    symbol: "bubble.left",
+                    variant: .subtle,
+                    isActive: talking,
+                    tooltip: "Write to \(projection.spokenName)",
+                    accessibilityLabelText: "Talk to \(projection.spokenName)"
                 ) {
                     withAnimation(Theme.Motion.snappy) {
-                        if activeComposer == "talk" {
-                            activeComposer = ""
+                        if talking {
+                            talking = false
                         } else {
-                            exitDrawingMode()
-                            activeComposer = "talk"
+                            if isDrawingOnSurface { cancelDrawingMode() }
+                            talking = true
                         }
                     }
                 }
 
-                tileActionButton(
-                    icon: "scribble.variable",
-                    label: "Drop",
-                    active: activeComposer == "drop",
-                    tooltip: "Drop a note or draw on \(projection.spokenName)'s screen"
-                ) {
-                    withAnimation(Theme.Motion.snappy) {
-                        if activeComposer == "drop" {
-                            exitDrawingMode()
-                            activeComposer = ""
+                if tile.hasScreen {
+                    ScreenLookTactileButton(
+                        title: "Draw",
+                        symbol: "pencil.tip",
+                        variant: .subtle,
+                        isActive: isDrawingOnSurface,
+                        tooltip: isDrawingOnSurface
+                            ? "Drawing on \(projection.spokenName)'s screen"
+                            : "Draw on \(projection.spokenName)'s screen",
+                        accessibilityLabelText: "Draw on \(projection.spokenName)'s screen"
+                    ) {
+                        if isDrawingOnSurface {
+                            cancelDrawingMode()
                         } else {
-                            activeComposer = "drop"
+                            enterDrawingMode()
                         }
                     }
                 }
@@ -1886,6 +2353,10 @@ struct ActorSurfaceTileView: View {
     /// What this picture shows, and the way out of it.
     private var pictureMenu: some View {
         Menu {
+            if !pinnedDrawings.isEmpty, let onClearAllDrawings {
+                Button("Clear drawings", role: .destructive, action: onClearAllDrawings)
+                Divider()
+            }
             if tile.desktop != nil {
                 ForEach(windowsHere(), id: \.windowID) { window in
                     Button("Take back \(window.appName)\(window.title.isEmpty || window.title == window.appName ? "" : ": \(window.title)")") { onTakeBack(window) }
@@ -1922,101 +2393,47 @@ struct ActorSurfaceTileView: View {
         .accessibilityLabel("More for \(tile.title)")
     }
 
-    private func tileActionButton(
-        icon: String,
-        label: String,
-        active: Bool,
-        tooltip: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        ScreenLookTactileButton(
-            title: label,
-            symbol: icon,
-            variant: .subtle,
-            isActive: active,
-            tooltip: tooltip,
-            accessibilityLabelText: "\(label) \(projection.spokenName)",
-            action: action
-        )
-    }
-
-    private func pickDropImage() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .tiff]
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK,
-              let url = panel.url,
-              let raw = try? Data(contentsOf: url),
-              let image = NSImage(data: raw) else {
-            return
-        }
-        attachedImageData = raw
-        attachedImagePreview = image
-    }
-
-    private func pasteDropImageFromClipboard() {
-        let pb = NSPasteboard.general
-        if let png = pb.data(forType: .png), let img = NSImage(data: png) {
-            attachedImageData = png
-            attachedImagePreview = img
-            return
-        }
-        if let tiff = pb.data(forType: .tiff),
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]),
-           let img = NSImage(data: png) {
-            attachedImageData = png
-            attachedImagePreview = img
-        }
-    }
-
-    private func submitComposer() {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let mode = activeComposer
-        let strokesPayload = (mode == "drop") ? drawingState.serializedPayload() : []
-        let imagePayload = (mode == "drop") ? attachedImageData : nil
-        let hasText = !trimmed.isEmpty
-        let hasStrokes = !strokesPayload.isEmpty
-        let hasImage = (imagePayload?.isEmpty == false)
-        guard !sending, (hasText || (mode == "drop" && (hasStrokes || hasImage))) else { return }
-
-        if isDrawingOnSurface {
-            exitDrawingMode()
-        }
+    private func submitDrawing() {
+        drawingState.finishStroke()
+        let strokes = drawingState.allStrokes
+        guard !sending, !strokes.isEmpty else { return }
+        removeEscMonitor()
         sending = true
         flashIsError = false
 
         Task { @MainActor in
-            let ok = mode == "drop"
-                ? await onDrop(trimmed, strokesPayload, imagePayload)
-                : await onTalk(trimmed)
+            let ok = await onSendDrawing(strokes)
+            sending = false
+            drawingState.clear()
+            withAnimation(Theme.Motion.snappy) {
+                isDrawingOnSurface = false
+            }
+            flashIsError = !ok
+            flashNote = ok ? "Drawing sent" : "Pinned on screen — could not reach \(projection.spokenName)"
+            try? await Task.sleep(for: .milliseconds(2000))
+            flashNote = nil
+            flashIsError = false
+        }
+    }
+
+    private func submitTalk() {
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let imagePayload = attachedImageData
+        let hasImage = (imagePayload?.isEmpty == false)
+        guard !sending, (!trimmed.isEmpty || hasImage) else { return }
+        sending = true
+        flashIsError = false
+
+        Task { @MainActor in
+            let ok = await onTalk(trimmed, imagePayload)
             sending = false
             if ok {
                 draftText = ""
-                if mode == "drop" {
-                    drawingState.clear()
-                    attachedImageData = nil
-                    attachedImagePreview = nil
-                }
-                activeComposer = ""
+                attachedImageData = nil
+                attachedImagePreview = nil
+                talking = false
                 flashIsError = false
-                if mode == "drop" {
-                    if hasImage && hasText {
-                        flashNote = "Dropped photo & note to \(projection.spokenName)"
-                    } else if hasImage {
-                        flashNote = "Dropped photo to \(projection.spokenName)"
-                    } else if hasText && hasStrokes {
-                        flashNote = "Dropped note & sketch to \(projection.spokenName)"
-                    } else if hasStrokes {
-                        flashNote = "Dropped sketch to \(projection.spokenName)"
-                    } else {
-                        flashNote = "Dropped to \(projection.spokenName)"
-                    }
-                } else {
-                    flashNote = "Sent to \(projection.spokenName)"
-                }
+                flashNote = hasImage ? "Sent photo to \(projection.spokenName)" : "Sent to \(projection.spokenName)"
             } else {
                 flashIsError = true
                 flashNote = "Could not reach \(projection.spokenName) — try again"

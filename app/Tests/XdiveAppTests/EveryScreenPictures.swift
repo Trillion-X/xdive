@@ -662,6 +662,99 @@ struct EveryScreenPictures {
         viewer.makingNew = true
         try await draw("surface-viewer--new-desktop", size: CGSize(width: 980, height: 620), turns: 14) { SurfaceViewerView(state: viewed, controller: viewer) }
         viewer.makingNew = false
+
+        // Fixture scenes for Computer View calm rail, active Draw capsule dock + clamped author pill, and persisted Wall thumbnail strokes.
+        do {
+            var studioKai = Self.ai("Kai", "openai", "Running tests", model: "gpt-6-luna", harness: "codex", title: "Release checklist")
+            studioKai.sessionId = "Kai"
+            studioKai.atWork = true
+            var studioMina = Self.ai("Mina", "gemini", nil, model: "gemini-4-pro", harness: "t3-code", title: "Review notes")
+            studioMina.sessionId = "Mina"
+            let studioPeople = [studioKai, studioMina]
+            let studioState = try state(studioPeople)
+            let answerScript = """
+                while read -r q; do
+                    echo '{"busy":30,"jobs":[{"what":"job.sh","chat":"Kai","lines":["FAIL frame 67","/var/tmp/runner/frame_67.log","exit 1"],"seconds":420},{"what":"sync.sh","chat":"Mina","lines":["waiting"],"seconds":90}],"programs":[{"name":"Xcode","share":24,"seconds":300},{"name":"Safari","share":6,"seconds":90}],"ready":["small"],"picture":0}'
+                done
+                """
+            let studioMacEntry = OwnComputer(name: "Studio Mac", ssh: ["/bin/sh", "-c", answerScript], screen: true)
+            let studioComputers = OwnComputers([studioMacEntry], script: "")
+            studioComputers.look(.wall(seen: ["Studio Mac"]))
+            for _ in 0..<400 where studioComputers.all.first?.state != .answers { try await Task.sleep(for: .milliseconds(5)) }
+            studioComputers.look(.nobody)
+            studioComputers.all[0].last?.picture = PretendMac.picture("Build")
+            let studioMac = PretendMac()
+            let studioViewer = SurfaceViewerController(
+                appState: studioState,
+                surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops.pretend(studioMac), computers: studioComputers, captureBackend: studioMac)
+            )
+            defer { studioViewer.stop() }
+            studioViewer.order = .computers
+            let studioSpot = try #require(studioViewer.wall().screens.first)
+
+            // (a) Computer View default collapsed rail + Knock / Draw / Talk action row (Standard + House).
+            studioViewer.open(studioSpot)
+            try await draw("surface-viewer--computer", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer)
+            }
+            try await draw("surface-viewer--computer--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer)
+                    .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+            }
+
+            // (b) Active Draw capsule dock with strokes + whisper-quiet clamped author pill ("Sam").
+            let pinnedHiStrokes: [SurfaceDrawingStroke] = [
+                // Near top-left corner to prove >= 8pt clamping of the author pill.
+                SurfaceDrawingStroke(
+                    colorHex: "#FFC629", lineWidth: 3.5,
+                    points: [CGPoint(x: 0.03, y: 0.04), CGPoint(x: 0.03, y: 0.16)],
+                    authorID: "person:sam", authorName: "Sam"
+                ),
+                SurfaceDrawingStroke(
+                    colorHex: "#FFC629", lineWidth: 3.5,
+                    points: [CGPoint(x: 0.03, y: 0.10), CGPoint(x: 0.09, y: 0.10)],
+                    authorID: "person:sam", authorName: "Sam"
+                ),
+                SurfaceDrawingStroke(
+                    colorHex: "#FFC629", lineWidth: 3.5,
+                    points: [CGPoint(x: 0.09, y: 0.04), CGPoint(x: 0.09, y: 0.16)],
+                    authorID: "person:sam", authorName: "Sam"
+                ),
+                SurfaceDrawingStroke(
+                    colorHex: "#FFC629", lineWidth: 3.5,
+                    points: [CGPoint(x: 0.13, y: 0.08), CGPoint(x: 0.13, y: 0.16)],
+                    authorID: "person:sam", authorName: "Sam"
+                ),
+            ]
+            studioViewer.pinDrawing(for: studioSpot.tile, strokes: pinnedHiStrokes, authorID: "person:sam", authorName: "Sam")
+
+            let activeDraftStrokes: [SurfaceDrawingStroke] = [
+                SurfaceDrawingStroke(
+                    colorHex: "#E04A3A", lineWidth: 3.5,
+                    points: [CGPoint(x: 0.36, y: 0.34), CGPoint(x: 0.48, y: 0.31), CGPoint(x: 0.62, y: 0.36), CGPoint(x: 0.60, y: 0.56), CGPoint(x: 0.38, y: 0.57), CGPoint(x: 0.36, y: 0.34)],
+                    authorID: "actor:local", authorName: "You"
+                )
+            ]
+            try await draw("surface-viewer--draw-active", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, initialDrawing: true, initialDraftStrokes: activeDraftStrokes)
+            }
+            try await draw("surface-viewer--draw-active--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, initialDrawing: true, initialDraftStrokes: activeDraftStrokes)
+                    .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+            }
+
+            // (c) Persisted strokes on the Wall thumbnail (clean strokes ONLY, zero tiny author pills).
+            studioViewer.pinDrawing(for: studioSpot.tile, strokes: activeDraftStrokes, authorID: "actor:local", authorName: "You")
+            studioViewer.showWall()
+            try await draw("surface-viewer--wall-pinned", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer)
+            }
+            try await draw("surface-viewer--wall-pinned--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer)
+                    .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+            }
+        }
+
         viewer.landing = .desktop(first)
         let layout = ShelfLayout(count: viewer.takers().count, screenWidth: 1728)
         try await draw("hand-over-shelf", .none) { HandOverShelfView(controller: viewer, layout: layout).padding(24) }

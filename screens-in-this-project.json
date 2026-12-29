@@ -57,6 +57,26 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "SurfaceStrokesCanvas",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "SurfacePinnedDrawingsView",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "PinnedDrawingAuthorPill",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "SurfaceDrawDockBar",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "SurfaceTalkComposerRow",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
       "symbol": "WallSign",
       "part_of": "screen:xdive/surface-viewer"
     },

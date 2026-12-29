@@ -1075,4 +1075,155 @@ extension PlacedWindow {
         viewer.dismissHoverGlance()
         #expect(!state.overlay.actorHoverGlance.isPresented)
     }
+
+    // MARK: - Computer View & Drawing UX Fixes (Calm Rail, Interactive Computer View, Unified Draw, Author Pill, Persistence)
+
+    @Test func computerSummaryHidesRawScriptsPathsAndErrorLogs() {
+        let entry = OwnComputer(name: "Studio Mac", ssh: [], screen: true)
+        let noisyJob = ComputerAnswer.Job(
+            what: "job.sh",
+            seconds: 420,
+            lines: ["FAIL frame 67", "/var/tmp/runner/frame_67.log", "exit 1"]
+        )
+        let noisy = ComputerNow(entry: entry, state: .answers, last: ComputerAnswer(jobs: [noisyJob]))
+        let summary = DesktopWall.humanComputerSummary(noisy)
+        #expect(summary.headline == "Working on a task")
+        #expect(summary.detail == "Running for 7 min")
+        #expect(summary.hasRawDetails)
+        #expect(!summary.headline.contains("job.sh") && !summary.headline.contains("FAIL") && !summary.headline.contains("/var/tmp"))
+
+        let clean = ComputerNow(entry: entry, state: .answers, last: ComputerAnswer(jobs: [.init(what: "Night build", seconds: 1900, lines: [])]))
+        let cleanSummary = DesktopWall.humanComputerSummary(clean)
+        #expect(cleanSummary.headline == "Night build")
+        #expect(cleanSummary.detail == "Running for 31 min")
+
+        let appsOnly = ComputerNow(
+            entry: entry,
+            state: .answers,
+            last: ComputerAnswer(programs: [.init(name: "Safari", share: 12, seconds: 60), .init(name: "Notes", share: 4, seconds: 30)])
+        )
+        #expect(DesktopWall.humanComputerSummary(appsOnly).headline == "2 apps open")
+
+        let idle = ComputerNow(entry: entry, state: .answers, last: ComputerAnswer())
+        #expect(DesktopWall.humanComputerSummary(idle).headline == "Nothing running right now")
+    }
+
+    @Test func knockOnComputerSendsPartyKnockAndFallsBackToSteer() async {
+        let kai = ai("Kai", "Building")
+        let (state, _, _, _, done) = make([kai])
+        defer { done() }
+        let computer = ComputerNow(entry: OwnComputer(name: "Studio Mac", ssh: [], screen: true), state: .answers, last: ComputerAnswer())
+
+        var sentOps: [[String: Any]] = []
+        state.controlSocketSend = { _, payload, _ in
+            sentOps.append(payload)
+            return ["ok": true]
+        }
+        let knocked = await state.knockOnComputer(computer, people: [kai])
+        #expect(knocked)
+        #expect((sentOps.first?["op"] as? String) == "party_knock")
+        #expect((sentOps.first?["to_actor_id"] as? String) == kai.id)
+        #expect((sentOps.first?["from_name"] as? String)?.isEmpty == false)
+
+        // When party_knock returns ok: false, knock falls back cleanly to steerActor.
+        sentOps.removeAll()
+        state.controlSocketSend = { _, payload, _ in
+            sentOps.append(payload)
+            if (payload["op"] as? String) == "party_knock" { return ["ok": false] }
+            return ["ok": true]
+        }
+        let fallback = await state.knockOnComputer(computer, people: [kai])
+        #expect(fallback)
+        #expect(sentOps.contains { ($0["op"] as? String) == "actor_steer" })
+    }
+
+    @Test func drawingDockUsesFourBrandLockedReadableSwatchesAndClampsAuthorPill() {
+        #expect(SurfaceDrawingState.swatches.map(\.hex) == ["#FFC629", "#E04A3A", "#2D6BE4", "#FFFFFF"])
+        #expect(SurfaceDrawingState.swatches.last?.needsDarkRing == true)
+
+        let canvas = CGSize(width: 640, height: 400)
+        let pill = CGSize(width: 68, height: 22)
+        let topLeftStroke = SurfaceDrawingStroke(
+            colorHex: "#FFC629", lineWidth: 3.5,
+            points: [CGPoint(x: 0.0, y: 0.0), CGPoint(x: 0.04, y: 0.02)],
+            authorID: "actor:local", authorName: "Sam"
+        )
+        let tlOrigin = SurfaceDrawingLayout.authorTagOrigin(for: [topLeftStroke], in: canvas, pillSize: pill, inset: 8)
+        #expect(tlOrigin.x >= 8 && tlOrigin.y >= 8)
+        #expect(tlOrigin.x + pill.width <= canvas.width - 8)
+        #expect(tlOrigin.y + pill.height <= canvas.height - 8)
+
+        let bottomRightStroke = SurfaceDrawingStroke(
+            colorHex: "#E04A3A", lineWidth: 3.5,
+            points: [CGPoint(x: 0.96, y: 0.95), CGPoint(x: 1.0, y: 1.0)],
+            authorID: "actor:local", authorName: "Sam"
+        )
+        let brOrigin = SurfaceDrawingLayout.authorTagOrigin(for: [bottomRightStroke], in: canvas, pillSize: pill, inset: 8)
+        #expect(brOrigin.x >= 8 && brOrigin.y >= 8)
+        #expect(brOrigin.x + pill.width <= canvas.width - 8)
+        #expect(brOrigin.y + pill.height <= canvas.height - 8)
+    }
+
+    @Test func pinnedDrawingsSurviveClosingAndShareCanonicalKeyBetweenComputerAndActor() async throws {
+        let kai = ai("Kai", "Building")
+        let own = try await answered([remote("Studio Mac", screen: true, chats: ["Kai"])])
+        own.all[0].last?.picture = PretendMac.picture("Build")
+        let (state, viewer, _, _, done) = make([kai], own)
+        defer { done() }
+
+        viewer.order = .computers
+        let computerSpot = try #require(viewer.wall().screens.first)
+        viewer.focusActor(kai)
+        let actorTileOnStudio = try #require(viewer.openTile())
+        #expect(!actorTileOnStudio.isComputer && actorTileOnStudio.computer?.id == "Studio Mac" && computerSpot.tile.isComputer)
+        #expect(DesktopWall.annotationKey(for: computerSpot.tile) == DesktopWall.annotationKey(for: actorTileOnStudio))
+        #expect(DesktopWall.annotationKey(for: computerSpot.tile) == "computer:Studio Mac")
+
+        let stroke = SurfaceDrawingStroke(
+            colorHex: "#FFC629", lineWidth: 3.5,
+            points: [CGPoint(x: 0.25, y: 0.30), CGPoint(x: 0.45, y: 0.55)],
+            authorID: "actor:local", authorName: "Sam"
+        )
+        let pinned = try #require(viewer.pinDrawing(for: actorTileOnStudio, strokes: [stroke], authorID: "actor:local", authorName: "Sam"))
+        #expect(viewer.drawings(for: computerSpot.tile).count == 1)
+        #expect(viewer.drawings(for: actorTileOnStudio).first?.authorName == "Sam")
+
+        // Simulate leaving to Wall and reopening a brand-new SurfaceViewerController backed by the same UserDefaults.
+        let reopened = SurfaceViewerController(appState: state, surfaceHub: viewer.surfaceHub)
+        defer { reopened.stop() }
+        #expect(reopened.drawings(for: computerSpot.tile).count == 1)
+        #expect(reopened.drawings(for: actorTileOnStudio).first?.id == pinned.id)
+
+        // Clearing immediately removes strokes from both tiles and persists the removal.
+        reopened.clearDrawing(id: pinned.id, for: computerSpot.tile)
+        #expect(reopened.drawings(for: computerSpot.tile).isEmpty)
+        #expect(reopened.drawings(for: actorTileOnStudio).isEmpty)
+        let afterClear = SurfaceViewerController(appState: state, surfaceHub: viewer.surfaceHub)
+        defer { afterClear.stop() }
+        #expect(afterClear.drawings(for: computerSpot.tile).isEmpty)
+    }
+
+    @Test func sendQuickDropAttachesAuthorMetadataWhilePreservingActorLocalDefault() async throws {
+        let kai = ai("Kai", "Building")
+        let (state, _, _, _, done) = make([kai])
+        defer { done() }
+        var captured: [String: Any]?
+        state.controlSocketSend = { _, payload, _ in
+            captured = payload
+            return ["ok": true]
+        }
+        let ok = await state.sendQuickDrop(
+            to: kai,
+            text: "Look here",
+            strokes: [SurfaceDrawingStroke(colorHex: "#FFC629", lineWidth: 3.5, points: [CGPoint(x: 0.2, y: 0.2), CGPoint(x: 0.4, y: 0.4)]).serialized(authorID: "actor:local", authorName: "Sam")],
+            imageData: nil,
+            authorName: "Sam"
+        )
+        #expect(ok)
+        #expect((captured?["from_actor_id"] as? String) == "actor:local")
+        #expect((captured?["from_name"] as? String) == "Sam")
+        let payload = try #require(captured?["payload"] as? [String: Any])
+        #expect((payload["author_name"] as? String) == "Sam")
+        #expect((payload["author_id"] as? String) == "actor:local")
+    }
 }

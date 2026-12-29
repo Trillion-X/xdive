@@ -103,14 +103,63 @@ enum DesktopWall {
         return state(computer, peopled: !spot.people.isEmpty)
     }
 
+    /// Canonical surface key shared by Wall thumbnails, Computer View, and Actor View so drawings
+    /// made on "Crokon on Mac 2" and "Mac 2" stay visibly pinned on the same surface.
+    static func annotationKey(for tile: SurfaceTile) -> String {
+        if let computer = tile.computer { return "computer:\(computer.id)" }
+        if let desktop = tile.desktop { return "desktop:\(desktop.id)" }
+        if let shared = tile.shared { return "shared:\(shared.id)" }
+        return tile.id
+    }
+
+    /// True only when a job title is clean human English (never a script filename, path, PID, tool ID, or raw error code).
+    static func isPlainHumanJobTitle(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3, trimmed.contains(" ") else { return false }
+        let lower = trimmed.lowercased()
+        let bannedFragments = ["/", "\\", ".sh", ".py", ".js", ".mjs", ".ts", ".rs", ".swift", "_", "::", "fail ", "error:", "stderr", "exit ", "pid=", "pid "]
+        if bannedFragments.contains(where: { lower.contains($0) }) { return false }
+        return true
+    }
+
+    /// Calm, plain-English summary for Computer View's right rail — guarantees raw terminal logs,
+    /// file paths, shell scripts, PIDs, tool names, and exit codes never leak into the human summary.
+    static func humanComputerSummary(_ computer: ComputerNow) -> (headline: String, detail: String?, hasRawDetails: Bool) {
+        let hasRaw = computer.last.map { !$0.jobs.isEmpty || !$0.programs.isEmpty || !$0.ready.isEmpty } == true
+        if computer.entry.isThisMac {
+            return ("This Mac", "Your live desktop", hasRaw)
+        }
+        guard computer.state != .asking else { return ("Checking in…", nil, false) }
+        guard let last = computer.last else { return ("Not answering right now", nil, false) }
+        guard computer.state == .answers else {
+            return ("No answer since \(last.at.formatted(date: .omitted, time: .shortened))", nil, hasRaw)
+        }
+        if let plainJob = last.jobs.first(where: { isPlainHumanJobTitle($0.what) }) {
+            let duration = plainJob.seconds.map { "Running for \(time($0))" }
+            return (plainJob.what, duration, hasRaw)
+        }
+        if let anyJob = last.jobs.first {
+            let headline = last.jobs.count == 1 ? "Working on a task" : "Working on \(last.jobs.count) tasks"
+            let duration = anyJob.seconds.map { "Running for \(time($0))" }
+            return (headline, duration, hasRaw)
+        }
+        if !last.programs.isEmpty {
+            let count = last.programs.count
+            let headline = count == 1 ? "1 app open" : "\(count) apps open"
+            let longest = last.programs.map(\.seconds).max().map { "Active for \(time($0))" }
+            return (headline, longest, hasRaw)
+        }
+        return ("Nothing running right now", nil, hasRaw)
+    }
+
     /// What stands under a computer's name. Nil when the names of those who work there say it all.
     static func state(_ computer: ComputerNow, peopled: Bool = false) -> String? {
         if computer.entry.isThisMac { return nil }
         guard computer.state != .asking else { return "Asking…" }
         guard let last = computer.last else { return "It doesn't answer" }
         guard computer.state == .answers else { return "No answer since \(last.at.formatted(date: .omitted, time: .shortened))" }
-        // The name of a file tells a person nothing. Only what somebody said in words stands here; the rest is there once it's open.
-        if let job = last.jobs.first(where: { $0.what.contains(" ") }) { return [job.what, job.seconds.map(time)].compactMap { $0 }.joined(separator: ", ") }
+        // The name of a file or raw log line tells a person nothing. Only plain human words stand here.
+        if let job = last.jobs.first(where: { isPlainHumanJobTitle($0.what) }) { return [job.what, job.seconds.map(time)].compactMap { $0 }.joined(separator: ", ") }
         return peopled ? nil : computer.isAtWork ? "At work" : "Nothing to do right now"
     }
 
@@ -557,8 +606,16 @@ struct WallSpotView: View {
     private func screenSpotBody(called: (first: String, place: String?), does: String?) -> some View {
         let liftScale: CGFloat = lit ? 1.03 : (hovered && !reduceMotion && !Theme.Motion.reduce ? 1.008 : 1.0)
         return VStack(alignment: .leading, spacing: Theme.Space.s12) {
-            DesktopPicture(tile: tile, cursors: controller.cursors, screens: controller.ownScreens, marks: controller.marks, fills: true)
-                .allowsHitTesting(false)
+            DesktopPicture(
+                tile: tile,
+                cursors: controller.cursors,
+                screens: controller.ownScreens,
+                marks: controller.marks,
+                fills: true,
+                pinnedDrawings: controller.drawings(for: tile),
+                showsAuthorTags: false
+            )
+            .allowsHitTesting(false)
                 .aspectRatio(1.6, contentMode: .fit)
                 .landingRing(lit)
                 .overlay {
@@ -741,6 +798,10 @@ struct DesktopPicture: View {
     var marks: LiveMarks?
     /// One that nearly has the shape of its place fills it. What is cut off is less than the bars beside it would show.
     var fills = false
+    /// Sent drawings pinned on this surface. Wall thumbnails show clean strokes only (`showsAuthorTags = false`).
+    var pinnedDrawings: [PinnedSurfaceDrawing] = []
+    var showsAuthorTags = false
+    var onClearDrawing: ((UUID) -> Void)? = nil
     static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous) }
 
     var body: some View {
@@ -777,6 +838,15 @@ struct DesktopPicture: View {
                 WaitRing()
             } else if case .noAttachedSurface(let why) = tile.feedState.status {
                 Text(why).font(T.callout).foregroundStyle(P.ink3).multilineTextAlignment(.center).padding(Theme.Space.s16)
+            }
+
+            if !pinnedDrawings.isEmpty {
+                SurfacePinnedDrawingsView(
+                    drawings: pinnedDrawings,
+                    showsAuthorTags: showsAuthorTags,
+                    lineScale: showsAuthorTags ? 1.0 : 0.75,
+                    onClearDrawing: onClearDrawing
+                )
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
@@ -888,39 +958,336 @@ private struct ComputerTerminal: View {
     }
 }
 
-/// One of the person's computers, opened: its screen, who works there, and what runs. Nothing on it can be pressed or typed.
+/// One of the person's computers, opened: live interactive screen (Knock / Draw / Talk),
+/// calm plain-English activity card, people working there, and collapsed technical details disclosure.
 struct ComputerCard: View {
     let spot: WallSpot
     let computer: ComputerNow
+    let state: AppState
     @ObservedObject var controller: SurfaceViewerController
     let avatarKeys: [String: String]
+    var initialDrawing: Bool = false
+    var initialDraftStrokes: [SurfaceDrawingStroke] = []
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.popoverLookOverride) private var lookOverride
+    @Environment(\.popoverShotStatic) private var shotStatic
+    @ObservedObject private var lookStore = PopoverLookStore.shared
+
+    @ViewState private var showDetails = false
+    @ViewState private var knockedRecently = false
+    @ViewState private var isDrawingOnSurface = false
+    @ViewState private var drawingState = SurfaceDrawingState()
+    @ViewState private var talking = false
+    @ViewState private var selectedActorID: String? = nil
+    @ViewState private var draftText = ""
+    @ViewState private var attachedImageData: Data? = nil
+    @ViewState private var attachedImagePreview: NSImage? = nil
+    @ViewState private var sending = false
+    @ViewState private var flashNote: String? = nil
+    @ViewState private var flashIsError = false
+    @ViewState private var seededInitial = false
+    @ViewState private var escMonitor: Any? = nil
+
+    private var isDark: Bool { scheme == .dark }
+    private var isHouse: Bool { (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID }
+    private var pinnedDrawings: [PinnedSurfaceDrawing] { controller.drawings(for: spot.tile) }
+    private var targetActor: ActorSeen? {
+        if let selectedActorID, let match = spot.people.first(where: { $0.id == selectedActorID }) { return match }
+        return spot.people.first
+    }
 
     var body: some View {
-        let hasScreen = computer.entry.hasScreen, saysMore = computer.last.map { !$0.jobs.isEmpty || !$0.programs.isEmpty || !$0.ready.isEmpty } == true
+        let hasScreen = computer.entry.hasScreen
+        let summary = DesktopWall.humanComputerSummary(computer)
+
         HStack(alignment: .top, spacing: Theme.Space.s20) {
             if hasScreen {
                 VStack(alignment: .leading, spacing: Theme.Space.s12) {
-                    DesktopPicture(tile: spot.tile, cursors: controller.cursors, screens: controller.ownScreens, marks: controller.marks)
+                    ZStack {
+                        DesktopPicture(
+                            tile: spot.tile,
+                            cursors: controller.cursors,
+                            screens: controller.ownScreens,
+                            marks: controller.marks,
+                            pinnedDrawings: pinnedDrawings,
+                            showsAuthorTags: true,
+                            onClearDrawing: { id in controller.clearDrawing(id: id, for: spot.tile) }
+                        )
+                        .allowsHitTesting(!isDrawingOnSurface)
+
+                        if drawingState.hasStrokes {
+                            SurfaceStrokesCanvas(strokes: drawingState.allStrokes)
+                                .allowsHitTesting(false)
+                        }
+
+                        if isDrawingOnSurface && !shotStatic {
+                            SurfaceDrawInputOverlay(
+                                onBegin: { pt in drawingState.beginStroke(at: pt) },
+                                onDrag: { pt in drawingState.appendPoint(pt) },
+                                onEnd: { drawingState.finishStroke() },
+                                onEscape: { cancelDrawingMode() }
+                            )
+                        }
+
+                        if isDrawingOnSurface {
+                            SurfaceDrawDockBar(
+                                drawingState: $drawingState,
+                                sending: sending,
+                                onCancel: { cancelDrawingMode() },
+                                onSend: { submitDrawing() }
+                            )
+                            .padding(10)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        }
+                    }
+                    .aspectRatio(shape, contentMode: .fit)
+                    .overlay {
+                        DesktopPicture.shape.strokeBorder(
+                            isDrawingOnSurface
+                                ? Color(.sRGB, red: 1.0, green: 0.776, blue: 0.161, opacity: isDark ? 0.58 : 0.76)
+                                : (isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)),
+                            lineWidth: isDrawingOnSurface ? 1.5 : 0.5
+                        )
                         .allowsHitTesting(false)
-                        .aspectRatio(shape, contentMode: .fit)
-                    name
+                    }
+                    .clipShape(DesktopPicture.shape)
+                    .shadow(color: .black.opacity(isDark ? 0.42 : 0.12), radius: 18, y: 7)
+
+                    footerBar(summary: summary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            if !spot.people.isEmpty || saysMore || !hasScreen {
-                VStack(alignment: .leading, spacing: Theme.Space.s16) {
-                    if !hasScreen { name }
-                    if !spot.people.isEmpty {
-                        ViewThatFits(in: .vertical) {
-                            people
-                            ScrollView { people }
-                        }
-                    }
-                    if saysMore { ComputerTerminal(computer: computer) }
-                }
-                .frame(maxWidth: hasScreen ? 260 : .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            rightRail(summary: summary, hasScreen: hasScreen)
+                .frame(maxWidth: hasScreen ? 268 : .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .onAppear {
+            if !seededInitial {
+                seededInitial = true
+                if initialDrawing { isDrawingOnSurface = true }
+                if !initialDraftStrokes.isEmpty { drawingState.strokes = initialDraftStrokes }
             }
         }
+        .onDisappear {
+            removeEscMonitor()
+        }
+    }
+
+    private func footerBar(summary: (headline: String, detail: String?, hasRawDetails: Bool)) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s8) {
+            HStack(spacing: Theme.Space.s8) {
+                computerIdentity(summary: summary)
+                Spacer(minLength: Theme.Space.s8)
+                actionControls
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            if talking {
+                if spot.people.count > 1 {
+                    HStack(spacing: Theme.Space.s6) {
+                        ForEach(spot.people) { person in
+                            let chosen = targetActor?.id == person.id
+                            ScreenLookTactileButton(
+                                title: ActiveActors.shortName(for: person.name),
+                                variant: .subtle,
+                                isActive: chosen
+                            ) {
+                                selectedActorID = person.id
+                            }
+                        }
+                    }
+                }
+                let recipient = targetActor.map { ActiveActors.shortName(for: $0.name) } ?? computer.entry.name
+                SurfaceTalkComposerRow(
+                    prompt: "Write to \(recipient)…",
+                    text: $draftText,
+                    attachedImageData: $attachedImageData,
+                    attachedImagePreview: $attachedImagePreview,
+                    sending: sending,
+                    allowsPhoto: targetActor != nil,
+                    onSend: { submitTalk() }
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if let flashNote {
+                HStack(spacing: 5) {
+                    Image(systemName: flashIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(flashNote)
+                        .font(T.caption)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(flashIsError ? P.hold : P.landed)
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private var actionControls: some View {
+        HStack(spacing: Theme.Space.s6) {
+            if !pinnedDrawings.isEmpty {
+                Menu {
+                    Button("Clear drawings", role: .destructive) {
+                        controller.clearAllDrawings(for: spot.tile)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(P.ink2)
+                        .frame(width: ScreenLookControlMetrics.height, height: ScreenLookControlMetrics.height)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("More for \(computer.entry.name)")
+            }
+
+            if !computer.entry.isThisMac {
+                ScreenLookTactileButton(
+                    title: knockedRecently ? "Knocked" : "Knock",
+                    symbol: knockedRecently ? "checkmark" : "hand.raised",
+                    variant: .subtle,
+                    isActive: knockedRecently,
+                    tint: knockedRecently ? P.landed : nil,
+                    tooltip: "Knock on \(computer.entry.name)",
+                    accessibilityLabelText: knockedRecently ? "Knocked on \(computer.entry.name)" : "Knock on \(computer.entry.name)"
+                ) {
+                    performKnock()
+                }
+            }
+
+            if computer.entry.hasScreen {
+                ScreenLookTactileButton(
+                    title: "Draw",
+                    symbol: "pencil.tip",
+                    variant: .subtle,
+                    isActive: isDrawingOnSurface,
+                    tooltip: isDrawingOnSurface
+                        ? "Drawing on \(computer.entry.name)"
+                        : "Draw on \(computer.entry.name)",
+                    accessibilityLabelText: "Draw on \(computer.entry.name)"
+                ) {
+                    if isDrawingOnSurface {
+                        cancelDrawingMode()
+                    } else {
+                        enterDrawingMode()
+                    }
+                }
+            }
+
+            if !spot.people.isEmpty {
+                ScreenLookTactileButton(
+                    title: "Talk",
+                    symbol: "bubble.left",
+                    variant: .subtle,
+                    isActive: talking,
+                    tooltip: "Write to who is on \(computer.entry.name)",
+                    accessibilityLabelText: "Talk on \(computer.entry.name)"
+                ) {
+                    withAnimation(Theme.Motion.snappy) {
+                        if talking {
+                            talking = false
+                        } else {
+                            if isDrawingOnSurface { cancelDrawingMode() }
+                            talking = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func rightRail(summary: (headline: String, detail: String?, hasRawDetails: Bool), hasScreen: Bool) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s16) {
+            if !hasScreen {
+                footerBar(summary: summary)
+            }
+
+            calmActivityCard(summary: summary)
+
+            if !spot.people.isEmpty {
+                VStack(alignment: .leading, spacing: Theme.Space.s8) {
+                    Text("Working here")
+                        .font(T.caption)
+                        .foregroundStyle(P.ink3)
+                    ViewThatFits(in: .vertical) {
+                        people
+                        ScrollView { people }
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if summary.hasRawDetails {
+                VStack(alignment: .leading, spacing: Theme.Space.s8) {
+                    if showDetails {
+                        ComputerTerminal(computer: computer)
+                            .frame(maxHeight: 240)
+                            .transition(.opacity)
+                    }
+
+                    Button {
+                        withAnimation(Theme.Motion.snappy) { showDetails.toggle() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: showDetails ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(showDetails ? "Hide details" : "Show details")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(P.ink2)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showDetails ? "Hide technical details" : "Show technical details")
+                }
+            }
+        }
+    }
+
+    private func calmActivityCard(summary: (headline: String, detail: String?, hasRawDetails: Bool)) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let cardFill: Color = {
+            if isHouse {
+                return isDark
+                    ? Color(.sRGB, red: 0.165, green: 0.215, blue: 0.275, opacity: 0.92)
+                    : Color(.sRGB, red: 0.99, green: 0.975, blue: 0.94, opacity: 0.94)
+            }
+            return isDark ? Color.white.opacity(0.052) : P.surface.opacity(0.90)
+        }()
+        let rim = isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
+        let isWorking = computer.state == .answers && computer.isAtWork
+        let statusColor: Color = computer.state == .silent ? P.hold : isWorking ? P.landed : P.ink3
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: Theme.Space.s8) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+                Text(summary.headline)
+                    .font(T.headline)
+                    .foregroundStyle(P.ink)
+                    .lineLimit(2)
+            }
+            if let detail = summary.detail {
+                Text(detail)
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+                    .padding(.leading, 15)
+            }
+        }
+        .padding(.horizontal, Theme.Space.s12)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(cardFill))
+        .overlay(shape.strokeBorder(rim, lineWidth: 0.5))
+        .shadow(color: .black.opacity(isDark ? 0.18 : 0.06), radius: 6, y: 2)
     }
 
     /// As wide against its height as the screen itself, so nothing empty stands around it.
@@ -931,18 +1298,121 @@ struct ComputerCard: View {
     }
 
     private var people: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s12) {
+        VStack(alignment: .leading, spacing: Theme.Space.s8) {
             ForEach(spot.people) { WallSpotView(spot: WallSpot(tile: .fromLocal(actor: $0, feedState: nil, frame: nil, attachment: nil)), side: .everyone, controller: controller, avatarKeys: avatarKeys) }
         }
     }
 
-    private var name: some View {
+    private func computerIdentity(summary: (headline: String, detail: String?, hasRawDetails: Bool)) -> some View {
         HStack(spacing: Theme.Space.s8) {
             Image(systemName: DesktopWall.symbol(spot.tile)).font(T.title).foregroundStyle(computer.state == .silent ? P.hold : P.ink2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(DesktopWall.name(spot, from: .computers).first).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
-                if let state = DesktopWall.state(computer, peopled: !spot.people.isEmpty) { Text(state).font(T.callout).foregroundStyle(P.ink2).lineLimit(1) }
+                if !computer.entry.isThisMac {
+                    Text(summary.headline).font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
+                }
             }
+        }
+    }
+
+    private func enterDrawingMode() {
+        withAnimation(Theme.Motion.snappy) {
+            talking = false
+            isDrawingOnSurface = true
+        }
+        installEscMonitor()
+    }
+
+    private func cancelDrawingMode() {
+        removeEscMonitor()
+        drawingState.clear()
+        withAnimation(Theme.Motion.snappy) {
+            isDrawingOnSurface = false
+        }
+    }
+
+    private func installEscMonitor() {
+        guard !shotStatic, escMonitor == nil else { return }
+        escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 {
+                DispatchQueue.main.async { self.cancelDrawingMode() }
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeEscMonitor() {
+        if let monitor = escMonitor {
+            NSEvent.removeMonitor(monitor)
+            escMonitor = nil
+        }
+    }
+
+    private func performKnock() {
+        Task { @MainActor in
+            _ = await state.knockOnComputer(computer, people: spot.people)
+            withAnimation(Theme.Motion.snappy) { knockedRecently = true }
+            try? await Task.sleep(for: .milliseconds(2000))
+            withAnimation(Theme.Motion.snappy) { knockedRecently = false }
+        }
+    }
+
+    private func submitDrawing() {
+        drawingState.finishStroke()
+        let strokes = drawingState.allStrokes
+        guard !sending, !strokes.isEmpty else { return }
+        removeEscMonitor()
+        sending = true
+        flashIsError = false
+        controller.pinDrawing(for: spot.tile, strokes: strokes)
+        let serialized = strokes.map { $0.serialized(authorID: controller.localAuthorID, authorName: controller.localAuthorName) }
+
+        Task { @MainActor in
+            let ok = await state.sendComputerDrawing(on: computer, people: spot.people, strokes: serialized)
+            sending = false
+            drawingState.clear()
+            withAnimation(Theme.Motion.snappy) { isDrawingOnSurface = false }
+            flashIsError = !ok
+            flashNote = ok ? "Drawing sent" : "Pinned on \(computer.entry.name)"
+            try? await Task.sleep(for: .milliseconds(2000))
+            flashNote = nil
+            flashIsError = false
+        }
+    }
+
+    private func submitTalk() {
+        guard let target = targetActor else { return }
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let imagePayload = attachedImageData
+        let hasImage = (imagePayload?.isEmpty == false)
+        guard !sending, (!trimmed.isEmpty || hasImage) else { return }
+        sending = true
+        flashIsError = false
+
+        Task { @MainActor in
+            let ok: Bool
+            if let imagePayload, hasImage {
+                ok = await state.sendQuickDrop(to: target, text: trimmed, strokes: [], imageData: imagePayload)
+            } else {
+                ok = await state.steerActor(target, text: trimmed)
+            }
+            sending = false
+            let spoken = ActiveActors.shortName(for: target.name)
+            if ok {
+                draftText = ""
+                attachedImageData = nil
+                attachedImagePreview = nil
+                talking = false
+                flashIsError = false
+                flashNote = hasImage ? "Sent photo to \(spoken)" : "Sent to \(spoken)"
+            } else {
+                flashIsError = true
+                flashNote = "Could not reach \(spoken) — try again"
+            }
+            try? await Task.sleep(for: .milliseconds(2000))
+            flashNote = nil
+            flashIsError = false
         }
     }
 }

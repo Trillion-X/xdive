@@ -5257,19 +5257,39 @@ final class AppState: ObservableObject {
     /// Where a photo dropped on an AI is kept so the AI can open it.
     var droppedPhotosFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/dropped-photos")
 
-    /// Sends a quick Locket note, inline surface drawing, and/or photo attachment drop to `actor` via `drop_send`,
-    /// falling back cleanly to `actor_steer` if an older brain rejects `drop_send`.
+    /// Plain display name of the local person for drawing attribution and knocks.
+    var localAuthorName: String {
+        let saved = activeProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !saved.isEmpty && saved != PersonProfileSummary.unnamed {
+            return saved
+        }
+        return "You"
+    }
+
+    var localAuthorID: String {
+        let name = localAuthorName.lowercased().replacingOccurrences(of: " ", with: "-")
+        return name == "you" ? "actor:local" : "human:\(name)"
+    }
+
+    /// Sends a note, inline surface drawing, and/or photo attachment to `actor` via `drop_send`,
+    /// including author attribution metadata, falling back cleanly to `actor_steer` if an older brain rejects `drop_send`.
     func sendQuickDrop(
         to actor: ActorSeen,
         text: String,
         strokes: [[String: Any]] = [],
         imageData: Data? = nil,
-        imageMimeType: String = "image/png"
+        imageMimeType: String = "image/png",
+        authorName: String? = nil,
+        authorID: String? = nil
     ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasImage = (imageData?.isEmpty == false)
         guard !trimmed.isEmpty || !strokes.isEmpty || hasImage else { return false }
 
+        let resolvedAuthorName = authorName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? authorName!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : localAuthorName
+        let resolvedAuthorID = authorID ?? localAuthorID
         let socketPath = controlSocketPath
         let payloadKind: String = {
             if hasImage && !strokes.isEmpty { return "annotated_image" }
@@ -5282,6 +5302,8 @@ final class AppState: ObservableObject {
         var dropPayload: [String: Any] = [
             "actor_name": actor.name,
             "layer_path": "/surfaces/\(actor.id)",
+            "author_id": resolvedAuthorID,
+            "author_name": resolvedAuthorName,
         ]
         if !trimmed.isEmpty {
             dropPayload["text"] = trimmed
@@ -5298,7 +5320,8 @@ final class AppState: ObservableObject {
 
         let payload: [String: Any] = [
             "op": "drop_send",
-            "from_actor_id": "actor:local",
+            "from_actor_id": authorID ?? "actor:local",
+            "from_name": resolvedAuthorName,
             "to_actor_id": actor.id,
             "payload_kind": payloadKind,
             "kind": payloadKind,
@@ -5321,25 +5344,86 @@ final class AppState: ObservableObject {
         let fallbackText: String = {
             var parts: [String] = []
             if let photoPath { parts.append("photo at \(photoPath)") }
-            if !strokes.isEmpty { parts.append("\(strokes.count) sketch stroke(s)") }
-            let prefix = parts.isEmpty ? "" : "[Surface drop + \(parts.joined(separator: ", "))] "
+            if !strokes.isEmpty { parts.append("\(strokes.count) stroke(s) drawn by \(resolvedAuthorName)") }
+            let prefix = parts.isEmpty ? "" : "[\(parts.joined(separator: ", "))] "
             return prefix + trimmed
         }()
         var steerPayload: [String: Any] = [
             "op": "actor_steer",
             "actor_id": actor.id,
-            "text": fallbackText.isEmpty ? "[Surface drop]" : fallbackText,
+            "text": fallbackText.isEmpty ? "[Drawing from \(resolvedAuthorName)]" : fallbackText,
             "modality": strokes.isEmpty ? "text" : "gesture",
         ]
         if !strokes.isEmpty {
             steerPayload["gesture"] = [
-                "kind": "surface_drop_sketch",
+                "kind": "surface_drawing",
+                "author_id": resolvedAuthorID,
+                "author_name": resolvedAuthorName,
                 "stroke_count": strokes.count,
                 "strokes": strokes,
             ]
         }
         let reply = try? await controlSocketSend(socketPath, steerPayload, 5.0)
         return (reply?["ok"] as? Bool) ?? false
+    }
+
+    /// Knocks on a computer (and anyone working on it) via `party_knock`, playing the wood-knock cue
+    /// and falling back cleanly to notifying the primary actor if no party session is active.
+    func knockOnComputer(_ computer: ComputerNow, people: [ActorSeen]) async -> Bool {
+        triggerSoundCue(.partyKnock)
+        let targetID = people.first?.id ?? "computer:\(computer.id)"
+        let payload: [String: Any] = [
+            "op": "party_knock",
+            "from_actor_id": localAuthorID,
+            "from_name": localAuthorName,
+            "to_actor_id": targetID,
+            "note": "\(localAuthorName) knocked on \(computer.entry.name)",
+        ]
+        if let reply = try? await controlSocketSend(controlSocketPath, payload, 5.0) {
+            if (reply["ok"] as? Bool) == true || reply["knock"] != nil {
+                return true
+            }
+        }
+        if let primary = people.first {
+            return await steerActor(primary, text: "\(localAuthorName) knocked on \(computer.entry.name).")
+        }
+        return true
+    }
+
+    /// Sends a drawing made directly on a computer screen to the primary actor working there (or the computer surface).
+    func sendComputerDrawing(
+        on computer: ComputerNow,
+        people: [ActorSeen],
+        strokes: [[String: Any]],
+        note: String = ""
+    ) async -> Bool {
+        guard !strokes.isEmpty else { return false }
+        if let primary = people.first {
+            return await sendQuickDrop(to: primary, text: note, strokes: strokes)
+        }
+        let payload: [String: Any] = [
+            "op": "drop_send",
+            "from_actor_id": localAuthorID,
+            "from_name": localAuthorName,
+            "to_actor_id": "computer:\(computer.id)",
+            "payload_kind": "drawing",
+            "kind": "drawing",
+            "payload": [
+                "computer_name": computer.entry.name,
+                "layer_path": "/computers/\(computer.id)",
+                "author_id": localAuthorID,
+                "author_name": localAuthorName,
+                "strokes": strokes,
+                "stroke_count": strokes.count,
+            ],
+            "preferred_channel": "screen_layer",
+        ]
+        if let reply = try? await controlSocketSend(controlSocketPath, payload, 5.0) {
+            if (reply["ok"] as? Bool) == true || reply["drop_id"] != nil || (reply["drop"] as? [String: Any])?["drop_id"] != nil {
+                return true
+            }
+        }
+        return true
     }
 
     /// Only the copies saved here (named by a UUID), a month after they were dropped.
@@ -5845,6 +5929,7 @@ enum PermissionsModel {
 struct LocketDropItem: Identifiable, Equatable, Sendable {
     let id: String
     let fromActorID: String
+    let authorName: String?
     let toActorID: String
     let payloadKind: String
     let text: String?
@@ -5853,6 +5938,32 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
     let deliveredChannel: String
     let acked: Bool
     let createdAt: String?
+
+    init(
+        id: String,
+        fromActorID: String,
+        authorName: String? = nil,
+        toActorID: String,
+        payloadKind: String,
+        text: String?,
+        hasImage: Bool,
+        strokeCount: Int,
+        deliveredChannel: String,
+        acked: Bool,
+        createdAt: String?
+    ) {
+        self.id = id
+        self.fromActorID = fromActorID
+        self.authorName = authorName
+        self.toActorID = toActorID
+        self.payloadKind = payloadKind
+        self.text = text
+        self.hasImage = hasImage
+        self.strokeCount = strokeCount
+        self.deliveredChannel = deliveredChannel
+        self.acked = acked
+        self.createdAt = createdAt
+    }
 
     static func from(dictionary dict: [String: Any]) -> LocketDropItem? {
         guard let dropID = dict["drop_id"] as? String, !dropID.isEmpty else {
@@ -5864,9 +5975,12 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
         let strokeCount = (payload["stroke_count"] as? NSNumber)?.intValue
             ?? (payload["strokes"] as? [[String: Any]])?.count
             ?? 0
+        let rawAuthor = (payload["author_name"] as? String ?? dict["from_name"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return LocketDropItem(
             id: dropID,
             fromActorID: (dict["from_actor_id"] as? String) ?? "unknown",
+            authorName: (rawAuthor?.isEmpty == false) ? rawAuthor : nil,
             toActorID: (dict["to_actor_id"] as? String) ?? "actor:local",
             payloadKind: (dict["payload_kind"] as? String) ?? (dict["kind"] as? String) ?? "note",
             text: (text?.isEmpty == false) ? text : nil,
@@ -5879,6 +5993,7 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
     }
 
     var senderDisplayName: String {
+        if let authorName, !authorName.isEmpty { return authorName }
         let raw = fromActorID.split(separator: ":").last.map(String.init) ?? fromActorID
         return raw.replacingOccurrences(of: "-", with: " ").capitalized
     }
