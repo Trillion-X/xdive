@@ -689,10 +689,10 @@ fn rollback_active_speculative_epochs(
     out
 }
 
-/// What the app is told anew for: who is there, what they are called, and how they are right now. Not what they work on, which
+/// What the app is told anew for: who is there, what they are called and sound like, and how they are right now. Not what they work on, which
 /// changes every two seconds, so that a face under the pointer never flickers.
 fn what_counts_as_a_change(actors: &Value) -> Value {
-    let of = |row: &Value| ["id", "name", "status", "speaking", "rests", "at_work"].map(|field| row[field].clone());
+    let of = |row: &Value| ["id", "name", "voice", "status", "speaking", "rests", "at_work"].map(|field| row[field].clone());
     actors.as_array().into_iter().flatten().map(|row| json!(of(row))).collect()
 }
 
@@ -7037,5 +7037,7 @@ mod tests {
         assert_ne!(row(true, false, ""), row(false, true, ""));
         assert_ne!(row(false, false, ""), row(false, true, ""));
         assert_eq!(row(false, true, "a"), row(false, true, "b"));
+        let sounds = |voice: &str| what_counts_as_a_change(&json!([{ "id": "t3:drew", "name": "Drew", "voice": voice }]));
+        assert_ne!(sounds("v1"), sounds("v2"), "another engine was picked, and the menu checks another voice");
     }
 }
