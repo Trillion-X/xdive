@@ -2742,12 +2742,20 @@ impl DaemonState {
             // Support Cargo `--build-dir` / `CARGO_BUILD_BUILD_DIR` split during `cargo test`,
             // where test runners live in `<build-dir>/<profile>/deps/` while package binaries
             // live in `<CARGO_MANIFEST_DIR>/target/<profile>/`. Never active in production!
-            let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-            ["debug", "release"].iter().any(|profile| {
-                let expected = manifest_target.join(profile);
-                let expected_canon = std::fs::canonicalize(&expected).unwrap_or(expected);
-                dir == expected_canon
-            })
+            #[cfg(test)]
+            {
+                let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+                return ["debug", "release"].iter().any(|profile| {
+                    let expected = manifest_target.join(profile);
+                    let expected_canon = std::fs::canonicalize(&expected).unwrap_or(expected);
+                    dir == expected_canon
+                });
+            }
+            #[cfg(not(test))]
+            {
+                let _ = dir;
+                false
+            }
         };
         resolved_canon.parent().is_some_and(dir_matches)
             || resolved.parent().is_some_and(dir_matches)
@@ -5419,9 +5427,12 @@ impl DaemonState {
                     if let Some(parent) = dir.parent() {
                         search_dirs.push(parent.to_path_buf());
                     }
-                    let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-                    search_dirs.push(manifest_target.join("debug"));
-                    search_dirs.push(manifest_target.join("release"));
+                    #[cfg(test)]
+                    {
+                        let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+                        search_dirs.push(manifest_target.join("debug"));
+                        search_dirs.push(manifest_target.join("release"));
+                    }
                 }
             }
         }

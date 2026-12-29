@@ -957,6 +957,7 @@ pub fn search_path(path_env: Option<&str>, rules: &Value) -> String {
             if let Some(parent) = dir.parent() {
                 raw_entries.push(parent.to_string_lossy().into_owned());
             }
+            #[cfg(test)]
             if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
                 let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
                 raw_entries.push(manifest_target.join("debug").to_string_lossy().into_owned());

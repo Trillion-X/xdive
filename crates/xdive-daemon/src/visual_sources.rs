@@ -641,6 +641,9 @@ fn spawn_stream_watchdog(
         })
 }
 
+const EMBEDDED_LOOK_FROM_HERE_PY: &str =
+    include_str!("../../../app/Sources/XdiveClient/Resources/look-from-here.py");
+
 fn find_look_from_here_script() -> Option<String> {
     let mut candidates = vec![
         PathBuf::from("/Applications/xdive.app/Contents/Resources/xdive_XdiveClient.bundle/look-from-here.py"),
@@ -650,16 +653,12 @@ fn find_look_from_here_script() -> Option<String> {
             candidates.push(dir.join("../Resources/xdive_XdiveClient.bundle/look-from-here.py"));
         }
     }
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../app/Sources/XdiveClient/Resources/look-from-here.py"),
-    );
     for p in candidates {
         if let Ok(s) = std::fs::read_to_string(p) {
             return Some(s);
         }
     }
-    None
+    Some(EMBEDDED_LOOK_FROM_HERE_PY.to_string())
 }
 
 fn shell_single_quote(s: &str) -> String {
