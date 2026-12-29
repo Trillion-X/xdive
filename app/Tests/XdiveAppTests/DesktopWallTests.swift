@@ -93,14 +93,20 @@ extension PlacedWindow {
 
     private func friendTile(_ computer: String?, _ who: String) -> SurfaceTile { .fromShared(friend(computer, who)) }
 
-    private func make(_ actors: [ActorSeen]) -> (AppState, SurfaceViewerController, AIDesktops, PretendMac, () -> Void) {
+    private func computer(_ name: String, ssh: [String]? = ["/usr/bin/false"], screen: Bool = false, _ state: ComputerNow.State = .answers, _ last: ComputerAnswer? = ComputerAnswer()) -> ComputerNow {
+        ComputerNow(entry: OwnComputer(name: name, ssh: ssh, screen: screen), state: state, last: last)
+    }
+
+    private func job(_ what: String, _ seconds: Double?, _ lines: [String] = []) -> ComputerAnswer.Job { .init(what: what, seconds: seconds, lines: lines) }
+
+    private func make(_ actors: [ActorSeen], _ computers: OwnComputers? = nil) -> (AppState, SurfaceViewerController, AIDesktops, PretendMac, () -> Void) {
         let suite = "ai.xdive.desktops.\(UUID().uuidString)"
         let store = UserDefaults(suiteName: suite)!
         let state = AppState(store: store)
         state.actors = actors
         let mac = PretendMac()
         let desktops = AIDesktops.pretend(mac)
-        let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: desktops, captureBackend: mac))
+        let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: desktops, computers: computers, captureBackend: mac))
         return (state, viewer, desktops, mac, { withExtendedLifetime(state) { viewer.stop() }; store.removePersistentDomain(forName: suite) })
     }
 
@@ -114,6 +120,130 @@ extension PlacedWindow {
         let columns = DesktopWall.columns([friendTile("Studio", "Sam"), mine, friendTile(nil, "Ana"), friendTile("Studio", "Sam 2")])
         #expect(columns.map(\.title) == ["This Mac", "Ana's computer", "Studio"])
         #expect(columns.map(\.tiles.count) == [1, 1, 2])
+    }
+
+    @Test func thePersonsOwnComputersStandInTheirOrderBeforeFriends() {
+        let mine = SurfaceTile.fromDesktop(AIDesktop(id: "desktop:1", name: "Inbox"), owner: nil, feedState: nil, frame: nil)
+        let own = [computer("Windows PC"), computer("Laptop", ssh: nil), computer("Build 1")].map(SurfaceTile.fromComputer)
+        let columns = DesktopWall.columns([friendTile("Attic", "Sam"), mine] + own)
+        #expect(columns.map(\.title) == ["This Mac", "Windows PC", "Build 1", "Attic"])
+        #expect(columns.map(\.tiles.count) == [2, 1, 1, 1], "this Mac's own entry stands with its desktops")
+    }
+
+    @Test func underAComputerStandsWhatItDoesAndSinceWhen() {
+        func says(_ state: ComputerNow.State, _ last: ComputerAnswer?) -> [String?] {
+            let lines = DesktopWall.lines(.fromComputer(computer("Build 1", state, last)))
+            return [lines.first, lines.second]
+        }
+        let programs = ["swift-frontend", "node", "clang", "ld"].enumerated().map { ComputerAnswer.Program(name: $1, share: 90, seconds: Double(60 * (4 + $0))) }
+        let answered = ComputerAnswer(jobs: [job("Night build", 32 * 60)])
+        #expect(says(.answers, answered) == ["Night build", "32 min"])
+        #expect(says(.answers, ComputerAnswer(jobs: [job("Night build", 32 * 60), job("Tests", 5), job("Upload", nil)], programs: programs)) == ["Night build", "32 min, and 2 more"])
+        #expect(says(.answers, ComputerAnswer(jobs: [job("Night build", nil)])) == ["Night build", nil])
+        #expect(says(.answers, ComputerAnswer(programs: programs)) == ["At work: swift-frontend, node, clang", "7 min"])
+        #expect(says(.answers, ComputerAnswer(ready: ["Listening"])) == ["Nothing to do right now", nil])
+        #expect(says(.asking, nil) == ["Asking…", nil])
+        #expect(says(.silent, answered) == ["No answer since \(answered.at.formatted(date: .omitted, time: .shortened))", nil])
+        #expect(says(.silent, nil) == ["It doesn't answer", nil])
+    }
+
+    @Test func timesAreSaidAsAPersonSaysThem() {
+        let said: [(Double, String)] = [(-5, "under a minute"), (59, "under a minute"), (60, "1 min"), (7 * 60 + 50, "7 min"), (3600, "1 h"), (3 * 3600 + 1800, "3 h"), (86400, "1 day"), (2.5 * 86400, "2 days")]
+        for (seconds, words) in said { #expect(DesktopWall.time(seconds) == words) }
+        #expect(DesktopWall.time(.greatestFiniteMagnitude).hasSuffix("days"), "another computer can say any number")
+    }
+
+    @Test func underAnAIsPictureStandsWhatItDoesAndThenWho() {
+        let busy = SurfaceTile.fromDesktop(AIDesktop(id: "desktop:1", name: "Inbox"), owner: ai("n", "Nova", "Answering Acme"), feedState: nil, frame: nil)
+        let quiet = SurfaceTile.fromDesktop(AIDesktop(id: "desktop:2", name: "Budget"), owner: nil, feedState: nil, frame: nil)
+        #expect(DesktopWall.lines(busy).first == DesktopWall.doing(busy) && DesktopWall.lines(busy).second == "Inbox")
+        #expect(DesktopWall.lines(quiet).first == "Budget" && DesktopWall.lines(quiet).second == nil)
+        #expect(DesktopWall.lines(quiet, words: "Notes is here now").first == "Notes is here now")
+    }
+
+    @Test func searchFindsAComputerByItsNameAndItsWork() {
+        let busy = DesktopWall.words(for: .fromComputer(computer("Build 1", .answers, ComputerAnswer(jobs: [job("Night build", 60), job("Upload", 5)], programs: [.init(name: "node", share: 80, seconds: 9)]))), status: .idle)
+        for typed in ["build 1", "night", "upload", "node", "working"] { #expect(DesktopWall.matches(typed, busy), "\(typed)") }
+        #expect(!DesktopWall.matches("resting", busy) && !DesktopWall.matches("idle", busy))
+        let idle = DesktopWall.words(for: .fromComputer(computer("Build 2")), status: .idle)
+        #expect(DesktopWall.matches("resting", idle) && DesktopWall.matches("idle", idle) && !DesktopWall.matches("working", idle))
+        let silent = DesktopWall.words(for: .fromComputer(computer("Build 2", .silent)), status: .idle)
+        #expect(!DesktopWall.matches("idle", silent) && !DesktopWall.matches("working", silent), "nobody knows what it does now")
+    }
+
+    @Test func onlyComputersInSightAreAskedAndNoneIsAPersonInTheRoom() async throws {
+        let answers = "while read q; do echo '{\"busy\":0,\"jobs\":[],\"programs\":[],\"ready\":[],\"picture\":0}'; done"
+        let own = OwnComputers(["Studio Mac", "Build 1"].map { OwnComputer(name: $0, ssh: ["/bin/sh", "-c", answers], screen: $0 == "Studio Mac") }, pace: .init(wall: 0.02, open: 0.02), script: "")
+        let (_, viewer, _, _, done) = make([ai("n", "Nova", nil), ai("k", "Kai", nil)], own)
+        defer { done() }
+        viewer.showsOnlyFriends = true
+        func asked(_ n: Int) async throws -> Bool {
+            // What was on its way when it was closed may still come.
+            try await Task.sleep(for: .milliseconds(100))
+            let before = own.all[n].version
+            try await Task.sleep(for: .milliseconds(400))
+            return own.all[n].version > before
+        }
+        viewer.open(actors: [])
+        #expect(viewer.wallTiles().map(\.title) == ["Studio Mac", "Build 1"] && viewer.quietActors().isEmpty)
+        #expect(viewer.showsOwnScreen, "it stays out of recordings")
+        try await until { own.all.allSatisfy { $0.state == .answers } }
+
+        let one = UUID(), other = UUID()
+        viewer.setSeen(true, viewer.wallTiles()[1], by: one)
+        viewer.setSeen(true, viewer.wallTiles()[1], by: other)
+        viewer.setSeen(false, viewer.wallTiles()[1], by: one)
+        #expect(try await asked(1), "it only changed its row")
+        viewer.setSeen(false, viewer.wallTiles()[1], by: other)
+        #expect(try await asked(0))
+        #expect(try await !asked(1))
+        viewer.focusTile(viewer.wallTiles()[1])
+        #expect(viewer.openTile()?.title == "Build 1" && viewer.showsOwnScreen, "the other screen may still be fading out")
+        #expect(try await asked(1))
+        #expect(try await !asked(0))
+        viewer.setWindowSeen(false)
+        #expect(try await !asked(1))
+        viewer.setWindowSeen(true)
+        viewer.showWall()
+        #expect(try await asked(0))
+
+        viewer.isRoom = true
+        viewer.open(actors: [])
+        #expect(viewer.wallTiles().isEmpty && !viewer.showsOwnScreen, "a computer is nobody")
+        #expect(try await !asked(0))
+        viewer.isRoom = false
+        viewer.showsOnlyFriends = false
+        viewer.chosenActorIDs = ["present:n"]
+        #expect(viewer.wallTiles().isEmpty, "a wall for a few AIs is only about them")
+    }
+
+    @Test func theScreenOfAnOwnComputerStaysOutOfRecordings() throws {
+        _ = NSApplication.shared
+        let own = OwnComputers(["Studio Mac", "Build 1"].map { OwnComputer(name: $0, ssh: ["/usr/bin/false"], screen: $0 == "Studio Mac") })
+        let (state, _, desktops, mac, done) = make([])
+        defer { done() }
+        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: ActorSurfaceStreamHub(desktops: desktops, computers: own, captureBackend: mac))
+        viewer.controller.showsOnlyFriends = true
+        viewer.show(actors: [])
+        defer { viewer.close() }
+        let window = try #require(viewer.window)
+        #expect(window.sharingType == NSWindow.SharingType.none && window.accessibilityLabel() == "Every computer")
+        viewer.controller.focusTile(viewer.controller.wallTiles()[1])
+        #expect(window.sharingType == NSWindow.SharingType.none, "the other screen may still be fading out")
+    }
+
+    @Test func withoutOwnComputersNothingIsThere() {
+        let (_, viewer, _, _, done) = make([])
+        defer { done() }
+        viewer.showsOnlyFriends = true
+        viewer.open(actors: [])
+        #expect(viewer.computers.isEmpty && viewer.wallTiles().isEmpty && !viewer.showsOwnScreen)
+    }
+
+    @Test func moreComputersThanFitStandInEvenRows() {
+        for (count, slots, inRow) in [(4, 4, 4), (6, 4, 3), (5, 4, 3), (6, 2, 2), (3, 1, 1), (0, 4, 1)] {
+            #expect(DesktopWall.inRow(count, slots: slots) == inRow, "\(count) computers, room for \(slots)")
+        }
     }
 
     @Test func roomGoesWhereThePicturesAreMostStacked() {
@@ -201,6 +331,36 @@ extension PlacedWindow {
             viewer.focusActor(people[5])
             try draw(SurfaceViewerView(state: state, controller: viewer), "no-desktop-\(looks)", 900, 640, dark)
             viewer.showWall()
+        }
+
+        // The person's own computers, without the AIs' desktops. The window isn't open, so nobody is asked.
+        let own = OwnComputers([])
+        own.all = [
+            computer("Studio Mac", screen: true, .answers, ComputerAnswer(busy: 64, jobs: [job("Cutting the film", 32 * 60, ["Scene 14 of 31", "Scene 15 of 31"]), job("Backup", 3 * 3600, ["812 GB of 1.2 TB"])],
+                                                                          programs: [.init(name: "ffmpeg", share: 412, seconds: 1900)], ready: ["Listening", "Speaking"], picture: PretendMac.picture("Safari"))),
+            computer("Build 1", .answers, ComputerAnswer(busy: 91, jobs: [job("Night build", 7 * 60, ["Compiling 212 of 640", "Compiling 213 of 640", "warning: unused variable 'edge'", "Compiling 214 of 640"])],
+                                                         programs: [.init(name: "swift-frontend", share: 780, seconds: 420), .init(name: "node", share: 35, seconds: 60)], ready: ["Listening"])),
+            computer("Build 2", .answers, ComputerAnswer(ready: ["Listening", "Speaking"])),
+            computer("Build 3", .answers, ComputerAnswer(busy: 12, programs: [.init(name: "node", share: 88, seconds: 30)])),
+            computer("Desk", .asking, nil),
+            computer("Windows PC", screen: true, .silent, ComputerAnswer(jobs: [job("Rendering", 60)], picture: PretendMac.picture("Build"))),
+        ]
+        let (alone, wall, _, _, finished) = make([], own)
+        defer { finished() }
+        wall.showsOnlyFriends = true
+        #expect(wall.wallTiles().count == 6 && !wall.canOpenDesktops && !wall.canTakeApps, "no new desktop while they are switched off")
+        for (looks, dark) in [("dark", true), ("light", false)] {
+            for (size, width, height) in [("large", 1240.0, 760.0), ("small", 560.0, 420.0)] {
+                try draw(SurfaceViewerView(state: alone, controller: wall), "computers-\(looks)-\(size)", width, height, dark)
+            }
+            for (n, name) in [(0, "picture"), (1, "terminal")] {
+                wall.focusTile(wall.wallTiles()[n])
+                try draw(SurfaceViewerView(state: alone, controller: wall), "computer-open-\(name)-\(looks)", 900, 640, dark)
+                wall.showWall()
+            }
+            wall.showBoard()
+            try draw(SurfaceViewerView(state: alone, controller: wall), "computers-board-\(looks)", 1240, 760, dark)
+            wall.showWall()
         }
     }
 

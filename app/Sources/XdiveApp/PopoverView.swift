@@ -1443,6 +1443,9 @@ struct PopoverView: View {
                         openSurfaceViewer(targetedActors.isEmpty ? liveAgents.visible : targetedActors)
                     }
                     .iconTooltip(targetedActors.isEmpty ? "View all live actor surfaces" : "View \(targetedActors.count) selected actor surfaces")
+                } else if !AIDesktops.areOn, !state.actorSurfaceHub.computers.all.isEmpty {
+                    ScreenLookTactileButton(symbol: "square.grid.2x2", variant: .subtle) { openSurfaceViewer([]) }
+                        .iconTooltip("See every computer")
                 }
 
                 if let onToggleDock {

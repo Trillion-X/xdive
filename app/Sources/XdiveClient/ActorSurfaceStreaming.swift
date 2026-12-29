@@ -1222,7 +1222,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
 /// Only what somebody looks at is captured. With nothing to show it captures nothing.
 @MainActor
 public final class ActorSurfaceStreamHub: ObservableObject {
-    public static let shared = ActorSurfaceStreamHub()
+    public static let shared = ActorSurfaceStreamHub(computers: OwnComputers(OwnComputer.mine()))
 
     private struct ActiveStreamKey: Equatable {
         let displayID: CGDirectDisplayID?
@@ -1248,6 +1248,8 @@ public final class ActorSurfaceStreamHub: ObservableObject {
 
     public let registry: ActorSurfaceProviderRegistry
     public let desktops: AIDesktops
+    /// The person's own computers. None, unless somebody hands them in.
+    public let computers: OwnComputers
     private let captureBackend: any ActorSurfaceCaptureBackend
 
     private var activeStreams: [String: ActiveStreamEntry] = [:]
@@ -1264,10 +1266,12 @@ public final class ActorSurfaceStreamHub: ObservableObject {
     public init(
         registry: ActorSurfaceProviderRegistry = .shared,
         desktops: AIDesktops? = nil,
+        computers: OwnComputers? = nil,
         captureBackend: any ActorSurfaceCaptureBackend = ScreenCaptureKitSurfaceBackend.shared
     ) {
         self.registry = registry
         self.desktops = desktops ?? .shared
+        self.computers = computers ?? OwnComputers([])
         self.captureBackend = captureBackend
         self.screenRecordingGranted = captureBackend.hasScreenRecordingAccess
     }
@@ -1305,13 +1309,14 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         reconcileTask = Task { @MainActor [weak self] in await self?.reconcile() }
     }
 
-    /// Stops every capture at once. The desktops stay, and so does the last picture of each.
+    /// Stops every capture at once, and asks no computer any more. The desktops stay, and so does the last picture of each.
     public func stopAll() {
         currentTargets = []
         currentDesktops = []
         currentTierID = "dormant"
         currentTargetFPS = 0
         stopAllStreams()
+        computers.look(.nobody)
     }
 
     /// For when the app quits: every capture stops and every desktop closes.

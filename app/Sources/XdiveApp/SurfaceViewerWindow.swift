@@ -191,6 +191,9 @@ final class SurfaceViewerController: ObservableObject {
     @Published var attachments: [String: ActorSurfaceAttachment] = [:]
     @Published var availableWindows: [ActorSurfaceWindowCandidate] = []
     @Published private(set) var shared: [SharedScreen] = []
+    @Published private(set) var computers: [ComputerNow]
+    /// The person's own screens can stand in this window, so all of it stays out of recordings, also while one of them fades out.
+    @Published private(set) var showsOwnScreen = false
     /// Where the window the person is carrying would land.
     @Published var landing: HandOverTarget?
     /// What happened to an app that was let go there.
@@ -216,6 +219,8 @@ final class SurfaceViewerController: ObservableObject {
     private var inputLine: Task<Void, Never>?
     /// Pictures scrolled out of sight. They keep their last picture and cost nothing.
     private var outOfSight: Set<String> = []
+    /// Which view shows a picture now. When a picture changes its row, the new view comes before the old one goes.
+    private var shownBy: [String: UUID] = [:]
     /// False while the whole window is covered, minimised or on another Space.
     private var windowIsSeen = true
     /// The shelf an app is carried to is out, and shows every desktop.
@@ -229,7 +234,7 @@ final class SurfaceViewerController: ObservableObject {
 
     /// The same cursors that stand on the screens.
     var cursors: LiveCursors? { appState?.overlay.cursors }
-    var canOpenDesktops: Bool { surfaceHub.desktops.canOpen }
+    var canOpenDesktops: Bool { !showsOnlyFriends && surfaceHub.desktops.canOpen }
     var screenRecordingGranted: Bool { surfaceHub.screenRecordingGranted }
     var isDrawingAnySurface: Bool { !activeDrawingActorIDs.isEmpty }
     var shouldDisableWindowBackgroundDrag: Bool { isDrawingAnySurface || arranging || steppedIn }
@@ -242,6 +247,7 @@ final class SurfaceViewerController: ObservableObject {
         self.appState = appState
         let hub = surfaceHub ?? appState.actorSurfaceHub
         self.surfaceHub = hub
+        self.computers = hub.computers.all
         self.inputRouter = inputRouter ?? SurfaceInputRouter(poster: CGEventPoster())
         bindHub(hub)
         bindActors(appState)
@@ -287,6 +293,13 @@ final class SurfaceViewerController: ObservableObject {
                 withAnimation(Theme.Motion.snappy) { self.shared = screens }
                 if let open = self.openTileID, open.hasPrefix("tile:shared:"), self.openTile() == nil { self.showWall() }
                 if self.arranging { self.spatialCanvasState.reconcile(tileIDs: self.wallTiles().map(\.id)) }
+            }
+            .store(in: &cancellables)
+
+        hub.computers.$all
+            .receive(on: RunLoop.main)
+            .sink { [weak self] all in
+                self?.computers = all
             }
             .store(in: &cancellables)
 
@@ -341,7 +354,8 @@ final class SurfaceViewerController: ObservableObject {
         return chosenActorIDs.isEmpty ? all : all.filter { chosenActorIDs.contains($0.id) }
     }
 
-    /// Every desktop, then the window of each AI that has no desktop, then friends' screens. Not searched.
+    /// Every desktop, then the window of each AI that has no desktop, then the person's own computers, then friends' screens. Not searched.
+    /// The room is for people, so no computer stands there.
     private func everyTile() -> [SurfaceTile] {
         let owned = desktops.map { ($0, owner(of: $0)) }
         let withDesktop = Set(owned.compactMap(\.1?.id))
@@ -351,7 +365,8 @@ final class SurfaceViewerController: ObservableObject {
         let windows = showsOnlyFriends ? [] : actors()
             .filter { !withDesktop.contains($0.id) && (frames[$0.id] != nil || attachments[$0.id] != nil) }
             .map(windowTile)
-        return own + windows + (chosenActorIDs.isEmpty ? shared.map(SurfaceTile.fromShared) : [])
+        guard chosenActorIDs.isEmpty else { return own + windows }
+        return own + windows + (isRoom ? [] : computers.map(SurfaceTile.fromComputer)) + shared.map(SurfaceTile.fromShared)
     }
 
     private func windowTile(_ actor: ActorSeen) -> SurfaceTile {
@@ -481,10 +496,10 @@ final class SurfaceViewerController: ObservableObject {
     /// The picture in the window at this spot of the screen.
     func wallTarget(at point: CGPoint) -> HandOverTarget? {
         guard isVisible, windowIsSeen, let window = windowFrame(), window.contains(point) else { return nil }
-        if let open = openTile() { return open.shared != nil ? nil : HandOverTarget(open) }
+        if let open = openTile() { return open.shared != nil || open.computer != nil ? nil : HandOverTarget(open) }
         let spot = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
         guard !arranging, spot.y > SurfaceViewerChrome.headerHeight else { return nil }
-        return wallTiles().first { $0.shared == nil && wallPlaces[$0.id]?.contains(spot) == true }.map(HandOverTarget.init)
+        return wallTiles().first { $0.shared == nil && $0.computer == nil && wallPlaces[$0.id]?.contains(spot) == true }.map(HandOverTarget.init)
     }
 
     func setShelfOpen(_ open: Bool) {
@@ -534,7 +549,12 @@ final class SurfaceViewerController: ObservableObject {
     }
 
     /// Told by the wall as pictures scroll in and out of sight.
-    func setSeen(_ seen: Bool, _ tile: SurfaceTile) {
+    func setSeen(_ seen: Bool, _ tile: SurfaceTile, by view: UUID? = nil) {
+        if seen { shownBy[tile.id] = view } else {
+            guard view == nil || shownBy[tile.id] == view else { return }
+            shownBy[tile.id] = nil
+            wallPlaces[tile.id] = nil
+        }
         let changed = seen ? outOfSight.remove(tile.id) != nil : outOfSight.insert(tile.id).inserted
         if changed, openTileID == nil, isVisible { syncActiveStreams() }
     }
@@ -599,7 +619,18 @@ final class SurfaceViewerController: ObservableObject {
         await surfaceHub.refreshAvailableWindows()
     }
 
+    /// Asks the person's own computers by the same rules as the desktops: only what somebody looks at.
+    private func lookAtComputers() {
+        let shown = openTileID == nil ? everyTile() : openTile().map { [$0] } ?? []
+        let owns = !isRoom && computers.contains { $0.entry.screen == true }
+        if showsOwnScreen != owns { showsOwnScreen = owns }
+        let seen = shown.filter { arranging || !outOfSight.contains($0.id) }.compactMap(\.computer?.id)
+        let now: OwnComputers.Look = openTileID == nil ? .wall(seen: Set(seen)) : shown.first?.computer.map { OwnComputers.Look.open($0.id) } ?? .nobody
+        surfaceHub.computers.look(isVisible && windowIsSeen ? now : .nobody)
+    }
+
     private func syncActiveStreams() {
+        lookAtComputers()
         if shelfIsOpen {
             surfaceHub.setActiveTargets([], desktops: desktops.map(\.id), maxEdgePx: PictureCare.wall.edge, targetFPS: PictureCare.wall.fps)
             return
@@ -611,7 +642,7 @@ final class SurfaceViewerController: ObservableObject {
         if openTileID != nil {
             let tile = openTile()
             surfaceHub.setActiveTargets(
-                tile.map { $0.desktop == nil && $0.shared == nil ? [$0.actor] : [] } ?? [],
+                tile.map { $0.desktop == nil && $0.shared == nil && $0.computer == nil ? [$0.actor] : [] } ?? [],
                 desktops: tile?.desktop.map { [$0.id] } ?? [],
                 maxEdgePx: PictureCare.open.edge, targetFPS: PictureCare.open.fps
             )
@@ -675,6 +706,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
     let controller: SurfaceViewerController
     private(set) var window: NSWindow?
     private var drawingCancellable: AnyCancellable?
+    private var recordingCancellable: AnyCancellable?
 
     init(state: AppState, surfaceHub: ActorSurfaceStreamHub? = nil) {
         self.state = state
@@ -690,10 +722,16 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         .sink { [weak self] drawing, arranging, steppedIn in
             self?.window?.isMovableByWindowBackground = drawing.isEmpty && !arranging && !steppedIn
         }
+        // At once, so no recording gets even one picture of it.
+        self.recordingCancellable = controller.$showsOwnScreen.sink { [weak self] shows in self?.keepOutOfRecordings(shows) }
         controller.windowFrame = { [weak self] in
             guard let window = self?.window, window.isVisible else { return nil }
             return CGRect(origin: Displays.toAppKit(CGPoint(x: window.frame.minX, y: window.frame.maxY)), size: window.frame.size)
         }
+    }
+
+    private func keepOutOfRecordings(_ out: Bool) {
+        window?.sharingType = out ? NSWindow.SharingType.none : NSWindow.SharingType.readOnly
     }
 
     func show(actors: [ActorSeen]) {
@@ -722,8 +760,9 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         panel.center()
         panel.setFrameAutosaveName("xdive-desktops")
         panel.delegate = self
-        panel.setAccessibilityLabel(controller.showsOnlyFriends ? "Your friends' screens" : "Every AI's desktop")
+        panel.setAccessibilityLabel(controller.showsOnlyFriends ? controller.computers.isEmpty ? "Your friends' screens" : "Every computer" : "Every AI's desktop")
         window = panel
+        keepOutOfRecordings(controller.showsOwnScreen)
         panel.orderFront(nil)
     }
 
@@ -816,7 +855,16 @@ struct SurfaceViewerView: View {
         .ignoresSafeArea(.container, edges: .top)
     }
 
+    @ViewBuilder
     private func tileView(for tile: SurfaceTile, isOpen: Bool = false, isSelectedInCanvas: Bool = false) -> some View {
+        if let computer = tile.computer {
+            ComputerCard(tile: tile, computer: computer, isOpen: isOpen, isSelected: isSelectedInCanvas) { controller.focusTile(tile) }
+        } else {
+            actorTile(tile, isOpen: isOpen, isSelectedInCanvas: isSelectedInCanvas)
+        }
+    }
+
+    private func actorTile(_ tile: SurfaceTile, isOpen: Bool, isSelectedInCanvas: Bool) -> some View {
         let actor = tile.actor
         return ActorSurfaceTileView(
             actor: actor,

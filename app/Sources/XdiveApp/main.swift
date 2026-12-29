@@ -980,9 +980,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openSurfaceViewer(actors: [ActorSeen]) {
-        // Without the AIs' desktops there is only what friends share. A jump to one AI goes to its own chat.
-        let friendsShare = MainActor.assumeIsolated { !state.actorSurfaceHub.shared.isEmpty }
-        guard AIDesktops.areOn || friendsShare else {
+        // Without the AIs' desktops there is only what friends share, and the person's own computers. A jump to one AI goes to its own chat.
+        let (friendsShare, hasComputers) = MainActor.assumeIsolated { (!state.actorSurfaceHub.shared.isEmpty, !state.actorSurfaceHub.computers.all.isEmpty) }
+        guard AIDesktops.areOn || friendsShare || (hasComputers && actors.count != 1) else {
             guard actors.count == 1, let actor = actors.first else { return }
             Task { @MainActor [state] in
                 if let its = await state.cachedHarnesses(for: actor).first { state.openActor(actor, in: its) }

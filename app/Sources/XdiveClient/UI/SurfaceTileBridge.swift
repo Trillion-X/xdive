@@ -52,7 +52,7 @@ public struct SurfaceCoordBounds: Codable, Equatable, Sendable {
     }
 }
 
-/// One picture on the wall: an AI's desktop, an AI's window, or a friend's screen.
+/// One picture on the wall: an AI's desktop, an AI's window, one of the person's own computers, or a friend's screen.
 public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
     public let id: String
     public let actor: ActorSeen
@@ -73,6 +73,8 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
     public let desktop: AIDesktop?
     /// The friend's screen this is, when it is one.
     public let shared: SharedScreen?
+    /// The person's own computer this is, when it is one. It is only looked at.
+    public let computer: ComputerNow?
 
     public init(
         id: String,
@@ -90,7 +92,8 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
         supportsInputRouting: Bool = true,
         frameSeq: Int = 0,
         desktop: AIDesktop? = nil,
-        shared: SharedScreen? = nil
+        shared: SharedScreen? = nil,
+        computer: ComputerNow? = nil
     ) {
         self.id = id
         self.actor = actor
@@ -108,6 +111,7 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
         self.frameSeq = frameSeq
         self.desktop = desktop
         self.shared = shared
+        self.computer = computer
     }
 
     public static func == (lhs: SurfaceTile, rhs: SurfaceTile) -> Bool {
@@ -126,6 +130,7 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             && lhs.frameSeq == rhs.frameSeq
             && lhs.desktop == rhs.desktop
             && lhs.shared?.id == rhs.shared?.id
+            && lhs.computer == rhs.computer
             && (lhs.frameImage === rhs.frameImage)
     }
 
@@ -189,6 +194,23 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             supportsInputRouting: desktop.displayID != nil,
             frameSeq: feedState?.frameCount ?? 0,
             desktop: desktop
+        )
+    }
+
+    /// One of the person's own computers, in a column of its own. This Mac stands with its desktops.
+    public static func fromComputer(_ computer: ComputerNow) -> SurfaceTile {
+        let name = computer.entry.name, picture = computer.last?.picture
+        return SurfaceTile(
+            id: "tile:computer:\(name)",
+            actor: ActorSeen(id: "computer:\(name)", name: name, voice: nil, working_on: nil, speaking: false),
+            providerID: "own_computer",
+            locality: computer.entry.ssh == nil ? "local" : "remote",
+            title: name,
+            computerID: computer.entry.ssh == nil ? AIDesktop.thisComputer : name,
+            feedState: ActorSurfaceFeedState(actorID: "computer:\(name)", providerID: "own_computer", tierID: "live", status: .waitingForFirstFrame, isIsolatedDesktop: true),
+            bounds: SurfaceCoordBounds(widthPt: CGFloat(picture?.width ?? 1280), heightPt: CGFloat(picture?.height ?? 800)),
+            supportsInputRouting: false,
+            computer: computer
         )
     }
 
