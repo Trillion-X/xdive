@@ -2895,7 +2895,7 @@ final class AppState: ObservableObject {
                 if isVoice { MainActor.assumeIsolated { recordMissedDelivery(problem: problem, fallbackWords: payload["text"] as? String) } }
             } else if delivered && targetCount > 0 {
                 if isVoice { MainActor.assumeIsolated { clearHearsTrouble() } }
-                setPeerDispatchReceipt("Sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
+                setPeerDispatchReceipt(targetCount == 1 ? "Sent" : "Sent to \(targetCount)")
                 if isSaid {
                     let got = payload["targets"] as? [String] ?? []
                     showWhoGotIt(got, words: payload["text"] as? String ?? lastHeardUtterance ?? "")

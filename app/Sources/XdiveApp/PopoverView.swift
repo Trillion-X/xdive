@@ -1175,7 +1175,7 @@ struct PopoverView: View {
     }
 
     var dropsInboxPopoverView: some View {
-        MenuCard(state.dropsInbox.isEmpty ? nil : "Drops") {
+        MenuCard(state.dropsInbox.isEmpty ? nil : "Notes and pictures") {
             if state.dropsInbox.isEmpty {
                 EmptyPlace("Notes and pictures sent to you appear here.", symbol: "tray", press: "Check again", isSmall: true) {
                     Task { _ = await state.refreshDropsInbox() }
@@ -1191,7 +1191,7 @@ struct PopoverView: View {
                                     Text(drop.summaryText).font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                ScreenLookTactileButton(title: "Done", variant: .subtle, accessibilityLabelText: "Done with the drop from \(drop.senderDisplayName)") {
+                                ScreenLookTactileButton(title: "Done", variant: .subtle, accessibilityLabelText: "Done with the note from \(drop.senderDisplayName)") {
                                     Task { _ = await state.acknowledgeDrop(dropID: drop.id) }
                                 }
                             }
@@ -1772,7 +1772,7 @@ struct PopoverView: View {
         ) {
             roomsHoverPopoverView
         }
-        .accessibilityLabel("Switch room or filter peers")
+        .accessibilityLabel("Switch room or choose who is shown")
     }
 
     @ViewBuilder
@@ -2324,7 +2324,7 @@ struct PopoverView: View {
                 )
                 let receipt = res.deliveryReceipt(requestedTargetIDs: isSpoken ? res.targets : targetIDs, labelsByID: labelsByID)
                 if receipt.allSucceeded && receipt.deliveredLabels.count > 3 {
-                    state.setPeerDispatchReceipt("Sent to \(receipt.deliveredLabels.count) peers")
+                    state.setPeerDispatchReceipt("Sent to all \(receipt.deliveredLabels.count)")
                 } else {
                     state.setPeerDispatchReceipt(receipt.honestSummary(missingActionHint: "offline"))
                 }
@@ -2684,7 +2684,7 @@ struct PopoverView: View {
                         ScreenLookTactileButton(symbol: "at", variant: .subtle, isActive: isMentionPickerVisible) {
                             toggleMentionPickerButton()
                         }
-                        .accessibilityLabel("Mention a peer")
+                        .accessibilityLabel("Mention somebody")
                         .xdiveTooltip("Mention", shortcut: "@")
 
                         if !visibleRoomMessages.isEmpty {
@@ -3132,7 +3132,7 @@ struct ControlsHoverPopoverView: View {
                         withAnimation(Theme.Motion.snappy) { subpanel = .access }
                     }
                     ScreenLookMenuRow(
-                        label: "Drops",
+                        label: "Notes and pictures",
                         symbol: "tray",
                         trailingText: unreadDropsCount > 0 ? "\(unreadDropsCount)" : nil,
                         trailingSymbol: "chevron.right"
@@ -3152,14 +3152,14 @@ struct ControlsHoverPopoverView: View {
 
                 MenuCardLines(isApart: true) {
                     ScreenLookMenuRow(
-                        label: "Agent cursors",
+                        label: "AI cursors",
                         symbol: showsAllCursors ? "eye" : "eye.slash",
-                        trailingText: showsAllCursors ? "On" : "Off",
+                        trailingText: showsAllCursors ? "Shown" : "Hidden",
                         isSelected: !showsAllCursors,
                         action: onToggleCursors
                     )
                     ScreenLookMenuRow(
-                        label: "Fun",
+                        label: "Games, songs and effects",
                         symbol: "party.popper",
                         trailingText: funMakerOpen ? "Open" : nil,
                         isSelected: funMakerOpen,
@@ -3167,7 +3167,7 @@ struct ControlsHoverPopoverView: View {
                     )
                     if canToggleDock {
                         ScreenLookMenuRow(
-                            label: isFloating ? "Dock to menu bar" : "Pin floating panel",
+                            label: isFloating ? "Put it back in the menu bar" : "Keep this window open",
                             symbol: isFloating ? "pin.slash" : "pin",
                             isSelected: isFloating,
                             action: onToggleDock

@@ -118,7 +118,7 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(explicit.peerName(matching: actors) == "Alec")
 
         let coord = CoordinatorDecisionItem(id: "d3", title: "Continue?", madeBy: "coordinator:local", actorName: "Coordinator")
-        #expect(coord.peerName(matching: actors) == "A peer")
+        #expect(coord.peerName(matching: actors) == "Somebody")
     }
 
     @Test func aQuestionIsReadOnceAndAnsweredOverTheSocket() async throws {

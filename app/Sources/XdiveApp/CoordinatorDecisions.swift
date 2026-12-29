@@ -194,7 +194,7 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
            !first.contains(":") {
             return ActiveActors.shortName(for: first)
         }
-        return "A peer"
+        return "Somebody"
     }
 
     static func parse(_ dict: [String: Any]) -> CoordinatorDecisionItem? {

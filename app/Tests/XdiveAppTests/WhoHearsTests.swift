@@ -134,7 +134,7 @@ import XdiveCore
         (ais[1].rests, ais[2].rests, ais[2].parent) = (true, true, "Ada")
         let list = try await list(ais)
         #expect(list.howManyHere(ais) == 1, "a helper that sleeps isn't taken off twice")
-        #expect(StatusIcon.whoIsConnected(ais) == "1 peer connected" && StatusIcon.whoIsConnected([ais[1]]) == nil)
+        #expect(StatusIcon.whoIsConnected(ais) == "1 connected" && StatusIcon.whoIsConnected([ais[1]]) == nil)
         #expect(PopoverView.idsToWrite(to: [], inAllRooms: true, visible: ais) == ["Ada"])
         #expect(PopoverView.idsToWrite(to: ["Boris"], inAllRooms: true, visible: ais) == ["Boris"], "who is named is woken")
     }

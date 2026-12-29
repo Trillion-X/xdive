@@ -1690,7 +1690,7 @@ enum StatusIcon {
     /// Nil while nobody is awake.
     static func whoIsConnected(_ actors: [ActorSeen]) -> String? {
         let count = ActiveActors.awake(actors).count
-        return count == 0 ? nil : count == 1 ? "1 peer connected" : "\(count) peers connected"
+        return count == 0 ? nil : count == 1 ? "1 connected" : "\(count) connected"
     }
 
     static func pendingTooltip(peerName: String, pendingCount: Int) -> String {
