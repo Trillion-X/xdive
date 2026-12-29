@@ -38,7 +38,21 @@ public struct OnDeviceModelDescriptor: Codable, Sendable, Equatable, Identifiabl
         self.mmprojURL = mmprojURL
     }
 
-    public static let bundledShelf = Bundle.module.url(forResource: "shelf", withExtension: "json")
+    private final class BundleAnchor {}
+
+    private static var roomKitBundle: Bundle {
+        let folders = [
+            Bundle.main.resourceURL,
+            Bundle.main.bundleURL,
+            Bundle(for: BundleAnchor.self).bundleURL.deletingLastPathComponent(),
+        ]
+        return folders.lazy
+            .compactMap { $0.flatMap { Bundle(url: $0.appendingPathComponent("xdive_XdiveRoomKit.bundle")) } }
+            .first ?? Bundle(for: BundleAnchor.self)
+    }
+
+    public static let bundledShelf = (roomKitBundle.url(forResource: "shelf", withExtension: "json")
+        ?? roomKitBundle.url(forResource: "shelf", withExtension: "json", subdirectory: "Resources"))
         .flatMap { try? Data(contentsOf: $0) }
 
     public static func loadShelf(_ data: Data) throws -> [Self] {
