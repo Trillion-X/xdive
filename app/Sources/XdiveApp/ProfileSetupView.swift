@@ -2370,7 +2370,7 @@ final class FaceCalibrationSession: ObservableObject {
 struct FaceRecognitionSetupSheet: View {
     @ObservedObject var controller: ProfileSetupController
     @StateObject private var session: FaceCalibrationSession
-    @State private var cameraFree: Bool
+    @ViewState private var cameraFree: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

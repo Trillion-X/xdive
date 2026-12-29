@@ -7,6 +7,9 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
+/// App and client each have one, and a file that sees both has to say which.
+private typealias ViewState<Value> = State<Value>
+
 // The person's order in the real menu, in a window that is never on the screen: dragged with the events a mouse makes,
 // looked at in pictures, and measured. A speed is only judged when these run alone, see `ActorListScrollTests.swift`:
 //   XDIVE_ALONE=1 sh scripts/test.sh --filter AIListScreenTests
@@ -108,8 +111,8 @@ private final class PretendMic: MicrophoneStreaming {
     private struct WithBindings: View {
         @ObservedObject var state: AppState
         let chosen: Chosen
-        @State private var focus: String?
-        @State private var targets: [String] = []
+        @ViewState private var focus: String?
+        @ViewState private var targets: [String] = []
 
         var body: some View {
             TeammatesView(actors: state.actors, list: state.aiList, focusedActorID: $focus, targetedActorIDs: $targets,

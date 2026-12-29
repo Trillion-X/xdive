@@ -514,7 +514,7 @@ public struct ConfirmPill: View {
 struct NoticePill: View {
     let notice: PersonNotice
     var maxWidth: CGFloat = 520
-    @State var isOpen = false
+    @ViewState var isOpen = false
     let answer: (Bool) -> Void
 
     var body: some View {
@@ -543,7 +543,7 @@ struct CursorNotice: View {
     let answer: (Bool) -> Void
     var onFrames: ((LiveCursor.NoticeFrames) -> Void)? = nil
 
-    @State private var frames = LiveCursor.NoticeFrames()
+    @ViewState private var frames = LiveCursor.NoticeFrames()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

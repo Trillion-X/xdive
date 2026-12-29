@@ -454,7 +454,7 @@ struct MakerInMenu: View {
     /// The menu, from edge to edge, and the most it may be tall here.
     let width: CGFloat
     let most: CGFloat?
-    @State private var songsExpanded = false
+    @ViewState private var songsExpanded = false
 
     /// The arrow, the menu's upper edge and its header.
     static let above = PopoverView.arrowHeight + 16 + 28

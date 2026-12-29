@@ -394,7 +394,7 @@ struct PopoverView: View {
     @ObservedObject private var peerReply: PeerReplyRequest = .shared
     @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup.xdive()
     /// Why the last message went to nobody. It is over once you choose somebody else.
-    @State private var nobodyGotIt: String?
+    @ViewState private var nobodyGotIt: String?
     var openSettings: () -> Void = {}
     var openHarnessesSettings: ((String?) -> Void)? = nil
     /// The tallest the box may be on the screen it opens on (`CommandBox.maxHeight`);
@@ -1552,8 +1552,8 @@ struct PopoverView: View {
         let tint: Color?
         let helpText: String
         let action: () -> Void
-        @State private var hovered = false
-        @State private var presses = 0
+        @ViewState private var hovered = false
+        @ViewState private var presses = 0
 
         var body: some View {
             Button {

@@ -459,7 +459,7 @@ private struct ShowFront: View {
     let tapTrio: () -> Void
     let pointer: () -> CGPoint?
 
-    @State private var chromeHovered = false
+    @ViewState private var chromeHovered = false
 
     var body: some View {
         let now = model.now, isFilm = model.part != .isOver
