@@ -33,7 +33,7 @@ pub use system::{at_the_other_end, folder, started_at};
 /// Is this the person's own app? It started this service, or lies beside it in the same app. Nobody else speaks for the person,
 /// whatever they call themselves. Where a computer doesn't say who calls, this can't be asked.
 pub fn is_owner_app(caller: Option<u32>) -> bool {
-    if !cfg!(target_os = "macos") {
+    if !(cfg!(target_os = "macos") || cfg!(target_os = "linux")) {
         return false;
     }
     let beside = || Some(std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("xdive"));
@@ -136,6 +136,24 @@ mod system {
 
 #[cfg(not(target_os = "macos"))]
 mod system {
+    #[cfg(target_os = "linux")]
+    pub fn at_the_other_end(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+        use std::os::fd::AsRawFd;
+        let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let got = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut size,
+            )
+        };
+        (got == 0 && cred.pid > 0).then(|| cred.pid as u32)
+    }
+
+    #[cfg(not(target_os = "linux"))]
     pub fn at_the_other_end(_: &std::os::unix::net::UnixStream) -> Option<u32> {
         None
     }

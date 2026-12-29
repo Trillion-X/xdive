@@ -141,6 +141,10 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     let client = req
         .remove("client")
         .and_then(|v| v.as_str().map(String::from));
+    if client.as_deref().map(str::trim) == Some(crate::surfaces_party::OWNER) {
+        write_json_line(&mut stream, &json!({ "error": "This name belongs to the owner." }));
+        return;
+    }
     // The number of its program is in an AI's own name for its connection, and this computer knows who calls: that program, or a
     // command that this AI runs in its shell.
     let named = client.as_deref().and_then(|name| if crate::within::is_one(name) { Some(std::process::id()) } else { crate::at_work::pid_of_client(name) });
@@ -419,7 +423,7 @@ fn dispatch_op_inner(
             client_id: client.map(String::from),
             actor_key: client.map(|id| state.chats().key_of(id).unwrap_or_else(|| id.to_owned())),
             kind: kind.map(String::from),
-            we_run_it: client.and_then(|id| state.chats().is_ours(id)) == Some(true),
+            we_run_it: client.is_some_and(|id| crate::within::is_one(id) || state.chats().is_ours(id) == Some(true)),
             turn_epoch: session_turn.or_else(|| client.and_then(|id| state.actor_origin_epoch(id))).or_else(|| req.get("turn_epoch").and_then(Value::as_u64)),
             allowed_tool_globs: None,
             denied_tool_globs: Vec::new(),
@@ -880,11 +884,7 @@ fn dispatch_op_inner(
                         obj.insert(k.clone(), v.clone());
                     }
                 }
-                let ok = crate::sound_gestures::dispatch_sound_gesture_operation(
-                    state,
-                    &call.op,
-                    &params,
-                );
+                let ok = crate::sound_gestures::dispatch_trigger_operation(state, &call.op, &params, client);
                 if !ok {
                     all_ok = false;
                 }

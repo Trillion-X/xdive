@@ -9612,6 +9612,7 @@ mod tests {
             let peer = talk.state.spawn_peer(request.as_object().unwrap()).unwrap()["peer"]["id"].as_str().unwrap().to_owned();
             let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
             desc.wire_dialect = Some("openai_realtime_ws".into());
+            desc.session_policy.supports_text_turns = true;
             let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
             let events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
             assert!(matches!(events.try_recv().unwrap(), RealtimeEvent::SessionReady { .. }));

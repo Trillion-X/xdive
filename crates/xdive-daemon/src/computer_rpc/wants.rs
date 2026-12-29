@@ -83,8 +83,9 @@ mod tests {
         assert_eq!(asked(), ["mcp_juno"], "one question, however often it looks");
         assert_eq!((hears(&state, "mcp_juno"), hears(&state, "mcp_kai")), (None, None));
 
-        // "Later": only an app may say that, and only who waited hears it.
+        // The verified owner can say "Later", and only whoever waited hears it.
         assert!(dispatch_op(&state, "look_later", &Map::new(), Some("mcp_kai"), None).is_err());
+        assert!(dispatch_op(&state, "look_later", &Map::new(), Some("app"), None).is_err());
         dispatch_op(&state, "look_later", &Map::new(), None, None).unwrap();
         assert_eq!((hears(&state, "mcp_juno").as_deref(), hears(&state, "mcp_kai")), (Some(THEY_SAID_LATER), None));
 

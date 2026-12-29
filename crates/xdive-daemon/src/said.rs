@@ -386,6 +386,7 @@ mod tests {
             .remove("cascaded_duplex")
             .unwrap();
         desc.id = "gpt_live".into();
+        desc.session_policy.supports_text_turns = true;
         let transport: Arc<dyn RealtimeTransport> = Arc::new(FailingSendTextTransport(desc));
         {
             let mut streams = state.peer_streams().lock().unwrap();

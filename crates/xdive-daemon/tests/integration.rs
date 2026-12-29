@@ -176,6 +176,15 @@ fn a_program_without_a_name_does_not_speak_for_the_person() {
     for name in [json!({}), json!({ "client": "person" }), json!({ "client": "xdive" })] {
         assert_eq!(by_another(&answer(name.clone()))["error"], "Only the recipient or someone they chose can answer this question.", "{name}");
     }
+    for name in ["actor:local", " actor:local "] {
+        let open = json!({ "op": "party_set_mode", "client": name, "mode": "open" });
+        assert_eq!(by_another(&open)["error"], "This name belongs to the owner.");
+    }
+    for name in ["trigger", "sound_gesture"] {
+        let fire = json!({ "op": "trigger_fire", "client": name, "action": "call_end" });
+        assert!(by_another(&fire)["error"].as_str().unwrap().contains("Gestures and sounds"));
+        assert_eq!(by_another(&json!({ "op": "call_end", "client": name }))["value"]["error"], "E_CALL_END_REQUIRES_USER_TURN");
+    }
     assert!(by_another(&json!({ "op": "status" }))["value"].is_object(), "whoever only looks still can");
     assert!(!send_socket(h.sock(), &json!({ "op": "actors_live" })).to_string().contains("mcp_other"), "it isn't somebody who is here");
     assert!(send_socket(h.sock(), &answer(json!({})))["value"].is_object(), "the person's own app answers");

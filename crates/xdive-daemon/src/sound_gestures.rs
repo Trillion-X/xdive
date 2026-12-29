@@ -1532,6 +1532,16 @@ pub fn dispatch_sound_gesture_operation(
     op: &str,
     params: &serde_json::Value,
 ) -> bool {
+    dispatch_trigger_operation(state, op, params, None)
+}
+
+// An owner gesture is internal. A shortcut fired over the socket keeps its caller's permissions.
+pub(crate) fn dispatch_trigger_operation(
+    state: &DaemonState,
+    op: &str,
+    params: &serde_json::Value,
+    client: Option<&str>,
+) -> bool {
     let trimmed = op.trim();
     if trimmed.is_empty() {
         return false;
@@ -1570,14 +1580,8 @@ pub fn dispatch_sound_gesture_operation(
         }
         let mut req = Map::new();
         req.insert("mode".to_string(), Value::String(mode.to_string()));
-        req.insert("actor_id".to_string(), Value::String("actor:local".to_string()));
-        let res = crate::socket::dispatch_op(
-            state,
-            "party_set_mode",
-            &req,
-            None,
-            None,
-        );
+        req.insert("actor_id".to_string(), Value::String(crate::surfaces_party::OWNER.into()));
+        let res = crate::socket::dispatch_op(state, "party_set_mode", &req, client, None);
         let ok = matches!(&res, Ok(v) if v.get("ok").and_then(Value::as_bool) != Some(false));
         let err_msg = match &res {
             Err(e) => Some(format!("{e:?}")),
@@ -1824,7 +1828,7 @@ pub fn dispatch_sound_gesture_operation(
                     req.insert(k.clone(), v.clone());
                 }
             }
-            let res = crate::socket::dispatch_op(state, &lower, &req, None, None);
+            let res = crate::socket::dispatch_op(state, &lower, &req, client, None);
             let ok = matches!(&res, Ok(v) if v.get("ok").and_then(Value::as_bool) != Some(false));
             let err_msg = match &res {
                 Err(e) => Some(format!("{e:?}")),
@@ -2606,6 +2610,47 @@ mod tests {
         assert_eq!(mgr.bound_operation("voice_phrase", "Poo-Poo Gaga!").as_deref(), Some("call_end"));
         assert_eq!(mgr.bound_operation("voice_phrase", "why did you say poo-poo gaga"), None, "exact match never hijacks longer sentences");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn owner_shortcuts_manage_calls_and_rooms_without_lending_permission() {
+        use crate::grants::Grant;
+        use crate::socket::dispatch_op;
+        let dir = std::env::temp_dir().join(format!("xdive-owner-shortcuts-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(triggers_path(&dir), json!([{
+            "id": "end", "modality": "voice_phrase", "match": { "value": "End call", "mode": "exact" },
+            "operations": [{ "op": "call_end", "args": {} }]
+        }]).to_string()).unwrap();
+        let state = DaemonState::new(crate::state::DaemonConfig {
+            auto_approve_rules_path: dir.join("rules.json"),
+            enable_native_engines: false,
+            ..Default::default()
+        });
+        let (_, events) = state.subscribe_ws();
+        let fire = |req: Value, client| {
+            dispatch_op(&state, "trigger_fire", req.as_object().unwrap(), client, None).unwrap()["fired"] == true
+        };
+        let leave = json!({ "modality": "foot_pedal", "action": "call_leave", "args": { "actor_id": "peer" } });
+        let open = json!({ "modality": "sound", "action": "party_set_mode:open" });
+        let end = json!({ "modality": "voice_phrase", "key": "End call." });
+        state.grants.set("helper", [Grant::ManageShortcuts].into());
+        for action in [&leave, &open, &end] {
+            assert!(!fire(action.clone(), Some("helper")), "{action}");
+        }
+        assert!(!state.is_mic_paused());
+        assert!(fire(leave, None));
+        assert!(events.try_iter().any(|raw| {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            event["type"] == "call:peer_left" && event["actor_id"] == "peer"
+        }));
+        assert!(dispatch_sound_gesture_operation(&state, "party_set_mode:open", &json!({})));
+        let room = json!({ "actor_id": crate::surfaces_party::OWNER });
+        let status = dispatch_op(&state, "party_status", room.as_object().unwrap(), None, None).unwrap();
+        assert_eq!(status["configured_posture"], "open");
+        assert!(fire(end, None));
+        assert!(state.is_mic_paused());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

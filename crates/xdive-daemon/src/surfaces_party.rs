@@ -3147,7 +3147,7 @@ impl SurfacesPartyStore {
             let words = rows.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
             return Err(DaemonError::BadRequest(format!("there is no mode \"{raw_posture}\": use one of {words}")));
         }
-        if configured == "open" && !manages_room && client != Some(actor_id.as_str()) {
+        if configured == "open" && !may_open_room(&actor_id, client, manages_room) {
             return Err(DaemonError::Forbidden(ONLY_THE_OWNER_OPENS.to_string()));
         }
         let sched = req.get("schedule_availability").cloned();
@@ -3358,7 +3358,7 @@ impl SurfacesPartyStore {
         if knocker.contains(&Some(responder.as_str())) || (client.is_some() && knocker.contains(&client)) {
             return Err(DaemonError::Forbidden("a knock is answered by the one it was for".to_string()));
         }
-        if accept && !manages_room && client != Some(to_actor.as_str()) {
+        if accept && !may_open_room(&to_actor, client, manages_room) {
             return Err(DaemonError::Forbidden(ONLY_THE_OWNER_OPENS.to_string()));
         }
 
@@ -4352,7 +4352,11 @@ fn announce_to_owner(state: &DaemonState, kind: &str, item: &Value) {
 const MAX_SHARE_SECONDS: u64 = 86_400;
 
 /// The person whose Mac this is.
-const OWNER: &str = "actor:local";
+pub(crate) const OWNER: &str = "actor:local";
+
+fn may_open_room(room: &str, client: Option<&str>, manages_room: bool) -> bool {
+    manages_room || (room != OWNER && client == Some(room))
+}
 
 const ONLY_THE_OWNER_OPENS: &str =
     "Only the person can let somebody into their room. Their card is waiting in xDive. You can turn somebody away, or lock the room.";
@@ -5297,6 +5301,13 @@ mod tests {
         let own = ask("party_respond", json!({ "knock_id": id, "accept": true, "responded_by": OWNER }), Some("guest"));
         assert!(matches!(own, Err(DaemonError::Forbidden(_))), "answered its own knock");
         assert_eq!(status(&id), "pending");
+
+        // A name supplied by a client is never authority over the owner's room.
+        let open = ask("party_set_mode", json!({ "mode": "open" }), Some(OWNER));
+        let admit = ask("party_respond", json!({ "knock_id": id, "accept": true }), Some(OWNER));
+        assert!(matches!(open, Err(DaemonError::Forbidden(_))));
+        assert!(matches!(admit, Err(DaemonError::Forbidden(_))));
+        assert_eq!((status(&id), waiting().len()), (json!("pending"), 1));
 
         // An AI on this Mac may turn somebody away for the owner. Letting them in is the owner's own answer.
         let by_ai = ask("party_respond", json!({ "knock_id": id, "accept": true, "responded_by": OWNER }), Some("mcp_rust_1a_501"));

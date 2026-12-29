@@ -44,7 +44,7 @@ impl Within {
             client_id: Some(self.door.config.client_id.clone()),
             actor_key: Some(self.actor_key.clone()),
             kind: self.door.client_kind.clone().or_else(|| Some("within".to_string())),
-            we_run_it: false,
+            we_run_it: true,
             turn_epoch: None,
             allowed_tool_globs: None,
             denied_tool_globs: Vec::new(),

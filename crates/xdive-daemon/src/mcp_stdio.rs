@@ -457,8 +457,11 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
 
 /// Does what a tool is for: its row in `tools.json` names the op, and what goes with it whatever the AI says.
 pub(crate) fn dispatch_tool_call(ctx: &McpSessionContext, tool_name: &str, args: &Map<String, Value>) -> Value {
-    if tool_name == DESKTOP && manifest().find(tool_name).is_none() {
-        return tool_error_result(crate::computer_rpc::desks::NOT_IN_THIS_VERSION);
+    if manifest().find(tool_name).is_none() {
+        if tool_name == DESKTOP {
+            return tool_error_result(crate::computer_rpc::desks::NOT_IN_THIS_VERSION);
+        }
+        return tool_error_result(&format!("There is no tool called {tool_name}. Look at the list of tools again."));
     }
     let request = Map::from_iter([
         ("tool".into(), json!(tool_name)),
