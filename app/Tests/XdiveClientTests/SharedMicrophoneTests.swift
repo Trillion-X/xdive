@@ -44,6 +44,39 @@ struct SharedMicrophoneTests {
         done()
     }
 
+    /// macOS changes its sound setup in the middle of a start and refuses it: the person presses once all the same.
+    @Test func aRefusedStartIsTriedAgainBeforeAnybodyHearsOfIt() async {
+        for refusals in [1, 2, 3] {
+            let mic = MicStreamer(), (says, say) = AsyncStream<String>.makeStream()
+            mic.voiceProcessingPolicy = .plain
+            var tries = 0, next = says.makeAsyncIterator()
+            mic.opens = { _, _ in
+                tries += 1
+                if tries <= refusals { throw CocoaError(.featureUnsupported) }
+            }
+            mic.startAsync { say.yield($0 == nil ? "open" : "failed") }
+            #expect(await next.next() == (refusals < 3 ? "open" : "failed"))
+            #expect(tries == min(refusals + 1, 3))
+        }
+    }
+
+    /// Closed again while it waits for its next try: it stays closed.
+    @Test func aStopWhileItWaitsForTheNextTryCounts() async {
+        let mic = MicStreamer(), (says, say) = AsyncStream<String>.makeStream()
+        mic.voiceProcessingPolicy = .plain
+        var tries = 0, next = says.makeAsyncIterator()
+        mic.opens = { _, _ in
+            tries += 1
+            say.yield("refused")
+            throw CocoaError(.featureUnsupported)
+        }
+        mic.startAsync { say.yield($0 == nil ? "nothing wrong" : "failed") }
+        #expect(await next.next() == "refused")
+        mic.stopAsync()
+        #expect(await next.next() == "nothing wrong")
+        #expect(tries == 1)
+    }
+
     @Test func withNobodyElseTheAppHearsAsBefore() {
         let mic = MicStreamer()
         var levels = 0
