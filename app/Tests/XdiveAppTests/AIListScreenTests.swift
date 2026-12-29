@@ -5,7 +5,7 @@ import SwiftUI
 import Testing
 @testable import XdiveApp
 @testable import XdiveClient
-import XdiveCore
+@testable import XdiveCore
 
 // The person's order in the real menu, in a window that is never on the screen: dragged with the events a mouse makes,
 // looked at in pictures, and measured. A speed is only judged when these run alone, see `ActorListScrollTests.swift`:
@@ -415,6 +415,18 @@ extension ActorListScrollTests {
         state.consent = Disclosure.Consent(accepted: Set(state.recipients))
         state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
         state.pressedByAnAI = { false }
+        state.startAudioWatch = { _ in {} }
+        state.recordReadiness = { _ in }
+        state.schedulePermissionCheck = { _ in }
+        state.overlay.opensWindows = false
+        state.talkModes = [TalkMode(id: "hold", name: "Hold to talk", starts: [.keyDown], stops: [.keyUp])]
+        // Without a service there is nobody to open the microphone for.
+        let session = ClientSession(config: SessionConfig(), overlay: state.overlay)
+        state.session = session
+        state.wire(session)
+        session.connection.sentTap = { _ in }
+        session.events.connected(SessionCreated(session: UUID().uuidString))
+        session.handle(Envelope(type: EventType.micState, ts: 0, data: ["state": .string("open"), "how": .string("session.create")]))
         try await stage.press(try stage.point("g100"))
         #expect(!state.live, "a group only chooses")
         try await stage.press(try stage.point(key(4)))

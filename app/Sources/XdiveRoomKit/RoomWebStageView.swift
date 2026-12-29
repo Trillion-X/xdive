@@ -64,6 +64,7 @@ public final class RoomPage: NSObject, ObservableObject {
     /// Whose voice one of the page's connections carries.
     var person: (String) -> String? = { _ in nil }
     var me: () -> String? = { nil }
+    var onMe: (String) -> Void = { _ in }
 
     private(set) var link: URL?
     private var wantsVoiceUntil = Date.distantPast
@@ -185,6 +186,7 @@ public final class RoomPage: NSObject, ObservableObject {
             if picture != size, size != nil || now == .live { picture = size }
         }
         if let isOn = body["voice"] as? Bool, isOn != isVoiceOn { isVoiceOn = isOn }
+        if let actorID = body["me"] as? String, !actorID.isEmpty { onMe(actorID) }
         let shown = (body["screens"] as? [[String: Any]] ?? []).enumerated().map { Screen(id: $0.offset, name: $0.element["name"] as? String ?? "", isShown: $0.element["on"] as? Bool ?? false) }
         if shown != screens { screens = shown }
     }

@@ -161,6 +161,8 @@ public final class RoomTransportClient: ObservableObject {
     private var facts: RoomFacts?
     private var activeLink: RoomFragmentLink?
     private var bearerToken: String?
+    private var needsVisitorPass = false
+    private var visitID: String?
     private var routes: [ReachabilityRoute] = []
     private var seenHandoffIDs: [String] = []
     private var pathMonitor: NWPathMonitor?
@@ -197,8 +199,16 @@ public final class RoomTransportClient: ObservableObject {
         pathMonitor?.cancel()
     }
 
-    /// This phone's own id in the room, from its link.
+    /// This phone's own id in the room, from its link (or its visitor id once the page joins a shared link).
     public var myID: String? { facts?.me }
+
+    /// Records the visitor id the room page received after joining with a shared link.
+    public func useVisitorID(_ id: String) {
+        guard var facts else { return }
+        facts.useVisitorID(id)
+        self.facts = facts
+        if snapshot != facts.snapshot { snapshot = facts.snapshot }
+    }
 
     /// Whose voice one of the room page's connections carries.
     func person(ofConnection name: String) -> String? { facts?.voices[name] }
@@ -236,9 +246,14 @@ public final class RoomTransportClient: ObservableObject {
 
     private func begin(roomID: String, token: String, origin: URL, lanOrigin: URL?, link: RoomFragmentLink?) async {
         following?.cancel()
+        let isShared = RoomFacts.Claims.read(token)?.isSharedPass == true
         activeLink = link
         bearerToken = token
-        activeRoomURL = link?.pageURL
+        needsVisitorPass = isShared
+        visitID = isShared ? UUID().uuidString.lowercased() : nil
+        // For a shared link, wait for the visitor pass before opening the page so the page and stream share one visit
+        // and any later WebView reload comes back as the same visitor.
+        activeRoomURL = isShared ? nil : link?.pageURL
         routes = Self.defaultRoutes(hostConfig: hostConfig, lanOrigin: lanOrigin, roomOrigin: origin)
         facts = RoomFacts(roomID: roomID, token: token)
         snapshot = facts?.snapshot
@@ -271,6 +286,8 @@ public final class RoomTransportClient: ObservableObject {
         facts = nil
         activeLink = nil
         bearerToken = nil
+        needsVisitorPass = false
+        visitID = nil
         activeRoomURL = nil
         activeRoute = nil
         isMicLive = false
@@ -371,7 +388,58 @@ public final class RoomTransportClient: ObservableObject {
         }
     }
 
+    /// Trades a shared pass ("link") once for this visit's own pass and adopts it for the stream, requests, and page URL
+    /// in one step. Retries on network errors carry the same `visit_id`, so a lost answer never creates a second guest.
+    private func adoptVisitorPass(on route: ReachabilityRoute) async throws -> Bool {
+        guard needsVisitorPass, let room = facts?.snapshot.roomID else { return true }
+        var request = URLRequest(url: route.origin.appendingPathComponent("rooms").appendingPathComponent(room).appendingPathComponent("join"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyAuthHeader(to: &request)
+        var body: [String: Any] = ["visitor_pass": true]
+        if let visitID { body["visit_id"] = visitID }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw RoomTransportError.invalidEndpoint }
+        if status == 410 { ended(.closed); return false }
+        if status == 403 || status == 404 { ended(.gone); return false }
+        if status == 429 {
+            lastErrorMessage = "This room is full."
+            ended(.gone)
+            return false
+        }
+        guard (200..<300).contains(status) else { throw RoomTransportError.httpStatus(status, "") }
+        struct JoinReply: Decodable {
+            struct Peer: Decodable { let actor_id: String? }
+            let token: String?
+            let peer: Peer?
+        }
+        let reply = try? JSONDecoder().decode(JoinReply.self, from: data)
+        if let visitorToken = reply?.token, !visitorToken.isEmpty {
+            bearerToken = visitorToken
+            let nextFacts = RoomFacts(roomID: room, token: visitorToken)
+            facts = nextFacts
+            snapshot = nextFacts.snapshot
+            if let link = activeLink {
+                let updated = link.withToken(visitorToken)
+                activeLink = updated
+                activeRoomURL = updated.pageURL
+            }
+        } else {
+            if let actorID = reply?.peer?.actor_id, !actorID.isEmpty {
+                useVisitorID(actorID)
+            }
+            activeRoomURL = activeLink?.pageURL
+        }
+        needsVisitorPass = false
+        return true
+    }
+
     private func listen(to route: ReachabilityRoute) async throws {
+        if needsVisitorPass {
+            guard try await adoptVisitorPass(on: route) else { return }
+        }
         guard let room = facts?.snapshot.roomID else { return }
         var request = URLRequest(url: route.origin.appendingPathComponent("rooms").appendingPathComponent(room).appendingPathComponent("events"))
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -381,6 +449,10 @@ public final class RoomTransportClient: ObservableObject {
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw RoomTransportError.invalidEndpoint }
         if status == 410 { return ended(.closed) }
         if status == 403 || status == 404 { return ended(.gone) }
+        if status == 429 {
+            lastErrorMessage = "This room is full."
+            return ended(.gone)
+        }
         guard status == 200 else { throw RoomTransportError.httpStatus(status, "") }
         var reader = RoomEventReader()
         for try await line in bytes.lines {
@@ -425,6 +497,13 @@ public final class RoomTransportClient: ObservableObject {
         var isHere = false
         for path in ["health", "healthz"] where !isHere { isHere = (try? await call(route, path)) != nil }
         guard isHere else { throw RoomTransportError.invalidEndpoint }
+        if needsVisitorPass {
+            guard let relay = routes.first(where: { $0.kind != .lan }) else {
+                throw RoomTransportError.invalidEndpoint
+            }
+            guard try await adoptVisitorPass(on: relay) else { return }
+        }
+        if activeRoomURL == nil { activeRoomURL = activeLink?.pageURL }
         arrived(by: route)
         if let data = try? await call(route, "api", "peer-catalog"), let catalog = try? JSONDecoder().decode(PeerCatalogResponse.self, from: data) {
             catalogPeers = catalog.allPeers

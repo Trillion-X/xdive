@@ -188,9 +188,14 @@ function spyInit() {
   }
 }
 
-async function openRoom(relay, { hostName = 'Ana Host' } = {}) {
+async function openRoom(relay, { hostName = 'Ana Host', sharedVisitors = false } = {}) {
   const created = relay.signal.createRoom(
-    { host_actor: 'ana-host', host_computer_id: 'ana-mac', display_name: hostName },
+    {
+      host_actor: 'ana-host',
+      host_computer_id: 'ana-mac',
+      display_name: hostName,
+      ...(sharedVisitors ? { shared_visitors: true } : {}),
+    },
     relay.origin,
   );
   return {
@@ -3167,5 +3172,503 @@ test('moments 3. twenty at once are one card, a link makes no request, and someb
     assertNoPageErrors([juno, maya]);
   } finally {
     await here.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// One shared link ("link"): a phone, a tablet and a computer all join the same link at once.
+// ---------------------------------------------------------------------------------------------
+async function sharedLinkForRoom(relay, room, host, { withFingerprint = true } = {}) {
+  // Make sure the host has generated the room key (as the Mac app does before sharing the link).
+  const copy = await inviteByHost(host, 'Seed');
+  const roomKey = new URLSearchParams(new URL(copy).hash.slice(1)).get('k');
+  assert.ok(roomKey, 'room has an E2EE key');
+  const [hostFp, wrongFp] = await host.page.evaluate(async (roomId) => {
+    const { myKeyFor, newPersonKey } = await import('/assets/person_key.mjs');
+    return [(await myKeyFor(`room:${roomId}`)).fingerprint, (await newPersonKey()).fingerprint];
+  }, room.roomId);
+  const minted = room.room.mintToken({ actor_id: 'link', acl_mode: 'draw' });
+  const base = `${relay.origin}/r/${encodeURIComponent(room.roomId)}#t=${encodeURIComponent(minted.token)}&k=${encodeURIComponent(roomKey)}`;
+  return {
+    url: withFingerprint ? `${base}&f=${encodeURIComponent(hostFp)}` : base,
+    wrongFingerprintUrl: `${base}&f=${encodeURIComponent(wrongFp)}`,
+    hostFp,
+    roomKey,
+    linkToken: minted.token,
+  };
+}
+
+test('one link: a phone, a tablet and a computer join the same link (with host proof f), see the picture and each other, draw and point with their names, and hear each other', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl, wrongFingerprintUrl } = await sharedLinkForRoom(env.relay, room, host);
+
+    await shareScreen(host.page);
+    assert.ok(await waitLive(host.page, 10000), 'host shares its screen');
+    const dims = await pictureSize(host.page);
+
+    // Three devices open the EXACT SAME link (carrying host fingerprint f), each with its own fake microphone.
+    const phone = await newPerson(await env.micBrowser(0), env.relay, 'phone', PHONE, { mobile: true });
+    const tablet = await newPerson(await env.micBrowser(1), env.relay, 'tablet', TABLET, { mobile: true });
+    const computer = await newPerson(await env.micBrowser(2), env.relay, 'computer', COMPUTER);
+    people.push(phone, tablet, computer);
+
+    await phone.page.goto(sharedUrl);
+    await tablet.page.goto(sharedUrl);
+    await computer.page.goto(sharedUrl);
+
+    // Everybody sees everybody (4 people: host + 3 shared-link visitors).
+    assert.ok(await waitPeers(host.page, 4, 20000), 'host sees all 3 shared-link guests');
+    assert.ok(await waitPeers(computer.page, 4, 20000), 'computer sees all 4 people');
+    assert.ok(await waitPeers(tablet.page, 3, 20000), 'tablet shows peers in bar');
+
+    // Open the People list on the phone and confirm all 4 names are shown without raw ids.
+    await phone.page.waitForSelector('.people-btn', { timeout: 10000 });
+    await phone.page.locator('.people-btn').click();
+    const phoneNames = await until(async () => {
+      const list = await phone.page.evaluate(() => [...document.querySelectorAll('#peopleList .person-name')].map((n) => n.textContent.trim()));
+      return list.length === 4 ? list : false;
+    }, { timeout: 10000 });
+    assert.ok(phoneNames, 'phone lists all 4 people');
+    assert.equal(phoneNames.some((n) => n.includes('link~') || n === 'link'), false, `phone never shows raw id: ${JSON.stringify(phoneNames)}`);
+    for (const expected of ['Host Mac', 'Guest', 'Guest 2', 'Guest 3']) {
+      assert.ok(phoneNames.includes(expected), `phone lists ${expected} (got ${JSON.stringify(phoneNames)})`);
+    }
+    await phone.page.click('#btnClosePeople');
+
+    // Each of the three devices receives the live shared picture (having verified the host's proof f).
+    for (const guest of [phone, tablet, computer]) {
+      assert.ok(await waitLive(guest.page, 20000), `${guest.name} sees the shared picture`);
+    }
+
+    // A guest whose shared link names a different host fingerprint f refuses the host and gets no picture.
+    const fooled = await newPerson(env.browser, env.relay, 'fooled', LATE);
+    people.push(fooled);
+    await fooled.page.goto(wrongFingerprintUrl);
+    assert.ok(
+      await until(() => fooled.page.evaluate(() => document.getElementById('emptyTitle').textContent.includes('your link came from')), { timeout: 20000 }),
+      'shared-link guest with wrong host fingerprint is warned',
+    );
+    assert.equal((await videoNow(fooled.page)).w, 0, 'guest with wrong host fingerprint gets no picture');
+    await fooled.context.close();
+    people.pop();
+
+    // Cursors from all three guests reach the host carrying their plain Guest names, never raw ids.
+    const moveCursor = async (p, fracX, fracY) => {
+      const box = await p.page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+      for (let i = 0; i < 6; i += 1) {
+        await p.page.mouse.move(box.w * (fracX + i * 0.02), box.h * fracY);
+        await sleep(70);
+      }
+    };
+    await moveCursor(phone, 0.25, 0.45);
+    await moveCursor(tablet, 0.4, 0.5);
+    await moveCursor(computer, 0.55, 0.55);
+    const cursorLabels = await until(async () => {
+      const labels = await host.page.evaluate(() => [...document.querySelectorAll('[data-actor-cursor]')].map((g) => (g.textContent || '').trim()));
+      return ['Guest', 'Guest 2', 'Guest 3'].every((name) => labels.some((l) => l.includes(name))) ? labels : false;
+    }, { timeout: 10000, every: 250 });
+    assert.ok(cursorLabels, 'host sees all three guest cursors with Guest, Guest 2, Guest 3');
+    assert.equal(cursorLabels.some((l) => l.includes('link~')), false, `cursor labels never show raw id: ${JSON.stringify(cursorLabels)}`);
+
+    // Each guest draws on the shared picture and the host sees all three marks credited to the right guest names.
+    await sleep(1000);
+    await drawLine(phone.page, { x: 90, y: 390 }, { x: 260, y: 420 });
+    await drawLine(tablet.page, { x: 200, y: 500 }, { x: 520, y: 560 });
+    await drawLine(computer.page, { x: 420, y: 320 }, { x: 760, y: 420 });
+    const markMakers = await until(async () => {
+      const info = await host.page.evaluate(() => {
+        const st = window.xdiveLayerBridge?.getState?.();
+        const ops = (st?.operations || []).filter((op) => op.madeBy && op.madeBy !== st.actor);
+        const names = st?.makers?.names || {};
+        return [...new Set(ops.map((op) => names[op.madeBy] || op.madeBy))];
+      });
+      return info.length >= 3 ? info : false;
+    }, { timeout: 12000, every: 300 });
+    assert.ok(markMakers, 'host receives drawings from all three guests');
+    for (const expected of ['Guest', 'Guest 2', 'Guest 3']) {
+      assert.ok(markMakers.includes(expected), `drawings carry name ${expected} (got ${JSON.stringify(markMakers)})`);
+    }
+    assert.equal(markMakers.some((m) => m.includes('link~')), false, 'drawing makers never show raw id');
+
+    // Voice: phone, tablet and computer all turn on Voice and each hears the other two.
+    await pressVoice(phone.page);
+    await waitVoice(phone.page, true, 'phone Voice on');
+    await tablet.page.click('#btnVoiceDesktop');
+    await waitVoice(tablet.page, true, 'tablet Voice on', 'btnVoiceDesktop');
+    await computer.page.click('#btnVoiceDesktop');
+    await waitVoice(computer.page, true, 'computer Voice on', 'btnVoiceDesktop');
+
+    for (const guest of [phone, tablet, computer]) {
+      assert.ok(
+        await until(async () => (await loudCount(guest.page, 600)) >= 2, { timeout: 20000, every: 300 }),
+        `${guest.name} hears the other two guests`,
+      );
+    }
+
+    // Reloading the phone keeps it as the same person (still 4 people total, not 5) and restores the picture.
+    const phonePeerIdBefore = await phone.page.evaluate(() => document.body.dataset.actorId || '');
+    await phone.page.reload();
+    assert.ok(await waitLive(phone.page, 20000), 'reloaded phone gets the picture back');
+    const phonePeerIdAfter = await phone.page.evaluate(() => document.body.dataset.actorId || '');
+    if (phonePeerIdBefore) assert.equal(phonePeerIdAfter, phonePeerIdBefore, 'reloaded phone keeps the same visitor id');
+    const peerCountAfterReload = await host.page.evaluate(() => document.querySelectorAll('#peerPresenceStrip [data-peer-id]').length);
+    assert.equal(peerCountAfterReload, 4, 'reload did not create a fifth person');
+
+    assertNoPageErrors(people);
+    void dims;
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('one link: duplicating a tab makes a second visitor (both with Web Locks and without), reloading keeps the same one, and ACL changes during a network break take effect from snapshot', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl } = await sharedLinkForRoom(env.relay, room, host);
+    await shareScreen(host.page);
+    assert.ok(await waitLive(host.page, 10000), 'host shares its screen');
+
+    // Tab 1 opens the shared link.
+    const guestCtx = await env.browser.newContext({ viewport: COMPUTER, ignoreHTTPSErrors: true });
+    await guestCtx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: env.relay.origin });
+    await guestCtx.addInitScript(spyInit);
+    const errors = [];
+    const wireErrors = (p, label) => {
+      p.on('pageerror', (e) => errors.push(`${label}: ${e.message}`));
+      p.on('console', (m) => { if (m.type() === 'error') errors.push(`${label}: ${m.text()}`); });
+    };
+    const tab1 = await guestCtx.newPage();
+    wireErrors(tab1, 'tab1');
+    people.push({ name: 'guest-tabs', context: guestCtx, page: tab1, errors });
+
+    await tab1.goto(sharedUrl);
+    assert.ok(await waitLive(tab1, 20000), 'tab 1 sees the shared screen');
+    const tab1Id = await tab1.evaluate(() => document.body.dataset.actorId || '');
+    assert.match(tab1Id, /^link~/, 'tab 1 received its visitor id');
+
+    // Simulate browser "Duplicate Tab": a second tab in the same context starts with a copy of tab 1's sessionStorage
+    // and opens the clean /r/<roomId> URL (fragment was already stripped).
+    const copiedSession = await tab1.evaluate(() => Object.entries(sessionStorage));
+    const tab2 = await guestCtx.newPage();
+    wireErrors(tab2, 'tab2');
+    await tab2.addInitScript((entries) => {
+      if (!sessionStorage.length) for (const [k, v] of entries) sessionStorage.setItem(k, v);
+    }, copiedSession);
+    await tab2.goto(`${env.relay.origin}/r/${encodeURIComponent(room.roomId)}`);
+    assert.ok(await waitLive(tab2, 20000), 'duplicated tab 2 sees the shared screen');
+    const tab2Id = await tab2.evaluate(() => document.body.dataset.actorId || '');
+    assert.match(tab2Id, /^link~/, 'duplicated tab 2 has a visitor id');
+    assert.notEqual(tab2Id, tab1Id, 'duplicated tab gets its own visitor id instead of replacing tab 1');
+    assert.ok(await waitPeers(host.page, 3, 15000), 'host sees host + both tabs');
+
+    // Reloading tab 2 keeps tab 2 as the same visitor (does not create a third visitor).
+    await tab2.reload();
+    assert.ok(await waitLive(tab2, 20000), 'reloaded tab 2 gets the picture back');
+    const tab2AfterReload = await tab2.evaluate(() => document.body.dataset.actorId || '');
+    assert.equal(tab2AfterReload, tab2Id, 'reloading duplicated tab keeps its own visitor id');
+
+    // Also test the fallback when Web Locks (navigator.locks) is unavailable: BroadcastChannel still separates duplicates.
+    const noLocksCtx = await env.browser.newContext({ viewport: COMPUTER, ignoreHTTPSErrors: true });
+    await noLocksCtx.addInitScript(spyInit);
+    await noLocksCtx.addInitScript(() => {
+      Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+    });
+    const noLocksErrors = [];
+    const nl1 = await noLocksCtx.newPage();
+    nl1.on('pageerror', (e) => noLocksErrors.push(`nl1: ${e.message}`));
+    people.push({ name: 'no-locks-tabs', context: noLocksCtx, page: nl1, errors: noLocksErrors });
+    await nl1.goto(sharedUrl);
+    assert.ok(await waitLive(nl1, 20000), 'no-locks tab 1 sees the picture');
+    const nl1Id = await nl1.evaluate(() => document.body.dataset.actorId || '');
+    const nlCopied = await nl1.evaluate(() => Object.entries(sessionStorage));
+    const nl2 = await noLocksCtx.newPage();
+    nl2.on('pageerror', (e) => noLocksErrors.push(`nl2: ${e.message}`));
+    await nl2.addInitScript((entries) => {
+      if (!sessionStorage.length) for (const [k, v] of entries) sessionStorage.setItem(k, v);
+    }, nlCopied);
+    await nl2.goto(`${env.relay.origin}/r/${encodeURIComponent(room.roomId)}`);
+    assert.ok(await waitLive(nl2, 20000), 'no-locks duplicated tab 2 sees the picture');
+    const nl2Id = await nl2.evaluate(() => document.body.dataset.actorId || '');
+    assert.notEqual(nl2Id, nl1Id, 'without Web Locks, duplicated tab still gets its own visitor id');
+    await noLocksCtx.close();
+    people.pop();
+
+    // Point 6: host changes "link" ACL to view-only WHILE tab 1's event stream is cut off (network break).
+    // When tab 1 reconnects, the room.snapshot carries acl_mode: "view" and tab 1 adopts it just like live acl.updated.
+    let blockEvents = true;
+    await tab1.route('**/events', (route) => {
+      if (blockEvents) return route.abort('failed');
+      return route.continue();
+    });
+    // Close tab 1's current SSE stream on the server to simulate a dropped connection.
+    for (const client of [...(env.relay.signal.sseClients.get(room.roomId) ?? [])]) {
+      if (client.actor_id === tab1Id) {
+        clearInterval(client.keepalive);
+        env.relay.signal.sseClients.get(room.roomId).delete(client);
+        try { client.res.end(); } catch {}
+      }
+    }
+    await sleep(300);
+
+    // Host downgrades "link" to view while tab 1 is disconnected (so tab 1 misses the live acl.updated event).
+    const downStatus = await setAccess(env.relay, room.roomId, room.hostToken, { actor_id: 'link', acl_mode: 'view' });
+    assert.equal(downStatus, 200);
+    assert.ok(
+      await until(async () => (await tab2.textContent('#aclBadge')).includes('view'), { timeout: 8000 }),
+      'connected tab 2 gets view-only from live acl.updated',
+    );
+    assert.ok((await tab1.textContent('#aclBadge')).includes('draw'), 'disconnected tab 1 still shows draw before reconnect');
+
+    // Restore tab 1's network: it reconnects to /events, receives room.snapshot, and adopts view-only.
+    blockEvents = false;
+    assert.ok(
+      await until(async () => {
+        const badge = await tab1.textContent('#aclBadge');
+        const drawDisabled = await tab1.evaluate(() => Boolean(document.getElementById('btnDrawDesktop')?.disabled));
+        return badge.includes('view') && drawDisabled;
+      }, { timeout: 12000 }),
+      'reconnected tab 1 adopts view-only from room.snapshot just like a live acl.updated',
+    );
+
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('one link with webkit: a phone, a tablet and a computer join the same link (with host proof f) and see the picture and each other', { timeout: 300000, skip: SKIP }, async (t) => {
+  const webkit = loadBrowserType('webkit');
+  let browser = null;
+  try {
+    browser = await webkit.launch({ headless: true });
+  } catch (err) {
+    t.skip(`webkit is not installed here: ${String(err.message).split('\n')[0]}`);
+    return;
+  }
+  const relay = await startRelay();
+  const people = [];
+  const join = async (name, viewport, opts) => {
+    const p = await newPerson(browser, relay, name, viewport, opts);
+    people.push(p);
+    await p.context.addInitScript(syntheticMedia);
+    return p;
+  };
+  try {
+    const room = await openRoom(relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await join('host', DESKTOP);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await host.page.evaluate(syntheticMedia);
+    const { url: sharedUrl } = await sharedLinkForRoom(relay, room, host);
+
+    await shareScreen(host.page);
+    const phone = await join('phone', PHONE, { mobile: true });
+    const tablet = await join('tablet', TABLET, { mobile: true });
+    const computer = await join('computer', COMPUTER);
+    for (const g of [phone, tablet, computer]) {
+      await g.page.goto(sharedUrl);
+      await g.page.evaluate(syntheticMedia);
+    }
+    assert.ok(await waitPeers(host.page, 4, 25000), 'host sees all three WebKit guests');
+    for (const g of [phone, tablet, computer]) {
+      assert.ok(await waitLive(g.page, 25000), `${g.name} sees the picture in WebKit`);
+    }
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await browser.close().catch(() => {});
+    await relay.close();
+  }
+});
+
+test('one link: Live waits for first snapshot from /events, and stream 429 says room is full and stops asking', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl } = await sharedLinkForRoom(env.relay, room, host);
+
+    // Live is only shown after the first room.snapshot from /events, never right after /join.
+    const waitSnapGuest = await newPerson(env.browser, env.relay, 'wait-snap', COMPUTER);
+    people.push(waitSnapGuest);
+    let releaseEvents;
+    const eventsHeld = new Promise((resolve) => { releaseEvents = resolve; });
+    let eventsReached = false;
+    await waitSnapGuest.page.route('**/events', async (route) => {
+      eventsReached = true;
+      await eventsHeld;
+      await route.continue();
+    });
+    await waitSnapGuest.page.goto(sharedUrl);
+    assert.ok(await until(() => eventsReached, { timeout: 10000 }), 'guest reached /events after /join');
+    await sleep(400);
+    const badgeBeforeSnapshot = await waitSnapGuest.page.textContent('#statusBadge');
+    assert.notEqual(badgeBeforeSnapshot.trim(), 'Live', 'page must not show Live before first room.snapshot from /events');
+    releaseEvents();
+    assert.ok(
+      await until(async () => (await waitSnapGuest.page.textContent('#statusBadge')).trim() === 'Live', { timeout: 10000 }),
+      'page shows Live once first room.snapshot arrives',
+    );
+    await waitSnapGuest.context.close();
+    people.pop();
+
+    // When /events answers 429 (place is gone / room full), page never shows Live, says the room is full, and stops asking.
+    const fullGuest = await newPerson(env.browser, env.relay, 'full-429', COMPUTER);
+    people.push(fullGuest);
+    let events429Count = 0;
+    await fullGuest.page.route('**/events', async (route) => {
+      events429Count += 1;
+      await route.fulfill({
+        status: 429,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'This link has reached the room limit', code: 'VISITOR_LIMIT' }),
+      });
+    });
+    await fullGuest.page.goto(sharedUrl);
+    assert.ok(
+      await until(async () => /full/i.test(await fullGuest.page.textContent('#emptyTitle')), { timeout: 10000 }),
+      'on 429 from /events, page tells the guest the room is full',
+    );
+    const fullBadge = (await fullGuest.page.textContent('#statusBadge')).trim();
+    assert.notEqual(fullBadge, 'Live', '429 page never shows Live');
+    await sleep(1500);
+    assert.equal(events429Count, 1, `on 429, page must stop asking /events (asked ${events429Count} times)`);
+    await fullGuest.context.close();
+    people.pop();
+
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('one link: without Web Locks, two tabs duplicated at the same moment settle to two distinct visitors', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl } = await sharedLinkForRoom(env.relay, room, host);
+
+    const noLocksCtx = await env.browser.newContext({ viewport: COMPUTER, ignoreHTTPSErrors: true });
+    await noLocksCtx.addInitScript(spyInit);
+    await noLocksCtx.addInitScript(() => {
+      Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+    });
+    const seedTab = await noLocksCtx.newPage();
+    people.push({ name: 'no-locks-race', context: noLocksCtx, page: seedTab, errors: [] });
+    await seedTab.goto(sharedUrl);
+    assert.ok(await until(() => seedTab.evaluate(() => /^link~/.test(document.body.dataset.actorId || '')), { timeout: 10000 }), 'seed tab joined');
+    const seedSession = await seedTab.evaluate(() => Object.entries(sessionStorage));
+    await seedTab.close();
+
+    const [raceA, raceB] = await Promise.all([noLocksCtx.newPage(), noLocksCtx.newPage()]);
+    for (const p of [raceA, raceB]) {
+      await p.addInitScript((entries) => {
+        if (!sessionStorage.length) for (const [k, v] of entries) sessionStorage.setItem(k, v);
+      }, seedSession);
+    }
+    const cleanUrl = `${env.relay.origin}/r/${encodeURIComponent(room.roomId)}`;
+    await Promise.all([raceA.goto(cleanUrl), raceB.goto(cleanUrl)]);
+    assert.ok(
+      await until(async () => {
+        const a = await raceA.evaluate(() => document.body.dataset.actorId || '');
+        const b = await raceB.evaluate(() => document.body.dataset.actorId || '');
+        return /^link~/.test(a) && /^link~/.test(b);
+      }, { timeout: 10000 }),
+      'both simultaneous tabs joined',
+    );
+    const raceAId = await raceA.evaluate(() => document.body.dataset.actorId || '');
+    const raceBId = await raceB.evaluate(() => document.body.dataset.actorId || '');
+    assert.notEqual(raceAId, raceBId, `simultaneous no-locks duplicate tabs must settle to two distinct visitors (both got ${raceAId})`);
+
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('one link: reloading while the old page holds its Web Lock for 350ms keeps the same visitor', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl } = await sharedLinkForRoom(env.relay, room, host);
+
+    const lockCtx = await env.browser.newContext({ viewport: COMPUTER, ignoreHTTPSErrors: true });
+    await lockCtx.addInitScript(spyInit);
+    const origTab = await lockCtx.newPage();
+    people.push({ name: 'reload-lock-350ms', context: lockCtx, page: origTab, errors: [] });
+    await origTab.goto(sharedUrl);
+    assert.ok(await until(() => origTab.evaluate(() => /^link~/.test(document.body.dataset.actorId || '')), { timeout: 10000 }), 'orig tab joined');
+    const origId = await origTab.evaluate(() => document.body.dataset.actorId || '');
+    const origSession = await origTab.evaluate(() => Object.entries(sessionStorage));
+    await origTab.close();
+
+    // A helper page on the same origin holds the visit lock until 350ms AFTER the reloaded page asks for it,
+    // reproducing an old page that is still unloading on a slow phone when the reloaded page starts.
+    const holderPage = await lockCtx.newPage();
+    await holderPage.goto(`${env.relay.origin}/healthz`);
+    await holderPage.evaluate(([rid, aid]) => new Promise((acquired) => {
+      navigator.locks.request(`xdive:visit:${rid}:${aid}`, () => new Promise((release) => {
+        window.__releaseVisitLock = release;
+        acquired();
+      }));
+    }), [room.roomId, origId]);
+
+    const cleanUrl = `${env.relay.origin}/r/${encodeURIComponent(room.roomId)}`;
+    const reloadedTab = await lockCtx.newPage();
+    let releaseScheduled = false;
+    await reloadedTab.exposeFunction('__onVisitLockAsked', () => {
+      if (releaseScheduled) return;
+      releaseScheduled = true;
+      setTimeout(() => { holderPage.evaluate(() => window.__releaseVisitLock?.()).catch(() => {}); }, 350);
+    });
+    await reloadedTab.addInitScript(([entries, targetLock]) => {
+      if (!sessionStorage.length) for (const [k, v] of entries) sessionStorage.setItem(k, v);
+      const origReq = navigator.locks.request.bind(navigator.locks);
+      navigator.locks.request = function wrappedRequest(name, ...rest) {
+        if (name === targetLock) window.__onVisitLockAsked?.();
+        return origReq(name, ...rest);
+      };
+    }, [origSession, `xdive:visit:${room.roomId}:${origId}`]);
+
+    await reloadedTab.goto(cleanUrl);
+    assert.ok(await until(() => reloadedTab.evaluate(() => /^link~/.test(document.body.dataset.actorId || '')), { timeout: 10000 }), 'reloaded tab joined');
+    const reloadedId = await reloadedTab.evaluate(() => document.body.dataset.actorId || '');
+    assert.equal(reloadedId, origId, `reload while old page held lock for 350ms must keep ${origId}, not become ${reloadedId}`);
+
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
   }
 });

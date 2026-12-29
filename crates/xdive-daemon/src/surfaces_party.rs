@@ -1695,6 +1695,7 @@ impl SurfacesPartyStore {
                 "host_actor": host_actor,
                 "host_actor_kind": "person",
                 "signaling_origin": signal_origin,
+                "shared_visitors": true,
                 "invites": [{
                     "actor_id": peer_actor,
                     "acl_mode": peer_acl,
@@ -4241,7 +4242,9 @@ fn has_valid_party_or_share_grant_locked(
     let share = g.grants.values().filter_map(|rec| {
         let owned_by_recipient = rec.target_type == "surface-room"
             && g.rooms.get(&rec.target_id).is_some_and(|room| recipient == OWNER || room.host_actor == recipient);
-        let names_sender = rec.principals.iter().any(|p| p == sender);
+        let names_sender = rec.principals.iter().any(|p| {
+            p == sender || sender.strip_prefix(p.as_str()).is_some_and(|rest| rest.starts_with('~') && rest.len() > 1)
+        });
         (rec.active && names_sender && owned_by_recipient && not_run_out(rec.until.as_deref()))
             .then(|| rec.grant.clone())
     });
@@ -5849,6 +5852,7 @@ mod tests {
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0]["pass"], secret_pass);
         assert_eq!(bodies[0]["host_actor"], "ana-mac");
+        assert_eq!(bodies[0]["shared_visitors"], true);
         assert!(bodies[1].get("pass").is_none());
         let _ = fs::remove_dir_all(&dir);
     }

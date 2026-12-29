@@ -29,10 +29,12 @@ import {
   SurfaceAccessError,
   SurfaceRoom,
   SurfaceValidationError,
+  isSharedPass,
 } from './surface_room.mjs';
 import { DEFAULT_SHARE_TRANSPORTS, classifyOriginReachScope } from './reachability_ladder.mjs';
 import { makeLastWayIn, resolveRoomIceCredentials } from './turn_credentials.mjs';
 import { checkRoomPass, mayOpenRoom, readRoomPassRules } from './room_pass.mjs';
+import { fingerprintOf, personSigned } from './person_key.mjs';
 
 const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
 const VIEWER_JS_PATH = new URL('../show/viewer.js', import.meta.url);
@@ -261,6 +263,18 @@ function extractToken(req, body = null) {
   return '';
 }
 
+function readVisitorCookie(req) {
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() !== 'xdive_c') continue;
+    const val = part.slice(idx + 1).trim();
+    if (/^[A-Za-z0-9_-]{8,64}$/.test(val)) return val;
+  }
+  return null;
+}
+
 export function createSignalServer({
   publicUrl = null,
   policy = DEFAULT_POLICIES,
@@ -286,6 +300,50 @@ export function createSignalServer({
   const revokedRooms = new Map();
   /** @type {Map<string, Set<{ res: http.ServerResponse, actor_id: string, is_host: boolean, keepalive: NodeJS.Timeout }>>} */
   const sseClients = new Map();
+  /** One pending presence timer per (roomId, actorId): disconnect grace, restart grace, unattached cleanup, or left-slot expiry. */
+  const actorTimers = new Map();
+  let closed = false;
+
+  const actorTimerKey = (roomId, actorId) => `${roomId}\0${actorId}`;
+
+  function cancelActorTimer(roomId, actorId) {
+    const key = actorTimerKey(roomId, actorId);
+    const prev = actorTimers.get(key);
+    if (prev) {
+      clearTimeout(prev);
+      actorTimers.delete(key);
+    }
+  }
+
+  function scheduleActorTimer(roomId, actorId, delayMs, fn) {
+    cancelActorTimer(roomId, actorId);
+    if (closed) return;
+    const key = actorTimerKey(roomId, actorId);
+    const timer = setTimeout(() => {
+      if (actorTimers.get(key) === timer) actorTimers.delete(key);
+      if (closed) return;
+      fn();
+    }, Math.max(0, delayMs));
+    timer.unref();
+    actorTimers.set(key, timer);
+  }
+
+  function clearRoomTimers(roomId) {
+    const prefix = `${roomId}\0`;
+    for (const [key, timer] of [...actorTimers.entries()]) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        actorTimers.delete(key);
+      }
+    }
+  }
+
+  function hasOpenStream(roomId, actorId) {
+    for (const client of sseClients.get(roomId) ?? []) {
+      if (client.actor_id === actorId) return true;
+    }
+    return false;
+  }
 
   const passRules = readRoomPassRules(env);
   const lastWayIn = makeLastWayIn({ env, fetchImpl, stopsAtBytes: lastWayStopsAtBytes });
@@ -320,10 +378,26 @@ export function createSignalServer({
       const { room: kept, ended } = deserialize(readFileSync(file));
       if (ended) { revokedRooms.set(ended.room_id, ended); continue; }
       const room = SurfaceRoom.fromKept(kept, policy);
+      const nowMs = Date.now();
+      room.restart_grace_until = nowMs + BACK_AFTER_RESTART_MS;
       rooms.set(room.room_id, room);
       sseClients.set(room.room_id, new Set());
-      // Whoever was inside comes back by themselves. Who has not by then has left.
-      setTimeout(() => { for (const actorId of room.peers.keys()) markLeft(room.room_id, actorId); }, BACK_AFTER_RESTART_MS).unref();
+      // Whoever was inside (or waiting to open their stream) has the restart grace period to come back.
+      const leftGraceMs = Number(room.policy.token_defaults?.left_visitor_grace_ms ?? 60_000);
+      for (const peer of room.peers.values()) {
+        if (peer.stream_state === 'open') {
+          scheduleActorTimer(room.room_id, peer.actor_id, BACK_AFTER_RESTART_MS, () => markLeft(room.room_id, peer.actor_id));
+        } else if (peer.stream_state === 'waiting') {
+          scheduleActorTimer(room.room_id, peer.actor_id, BACK_AFTER_RESTART_MS, () => {
+            if (peer.via_actor) pruneRoomVisitors(room.room_id);
+            else markLeft(room.room_id, peer.actor_id);
+          });
+        } else if (peer.stream_state === 'gone' && peer.via_actor) {
+          const since = typeof peer.stream_state_at === 'number' ? peer.stream_state_at : nowMs;
+          const remain = Math.max(0, since + leftGraceMs - nowMs);
+          scheduleActorTimer(room.room_id, peer.actor_id, remain, () => pruneRoomVisitors(room.room_id));
+        }
+      }
     }
   }
 
@@ -392,6 +466,7 @@ export function createSignalServer({
       sseClients.delete(roomId);
     }
     room.revoke({ revoked_by: revokedBy, now_ms: nowMs });
+    clearRoomTimers(roomId);
     rooms.delete(roomId);
     lastWayIn.end(roomId);
     const ended = { room_id: roomId, revoked_at: nowMs, revoked_by: revokedBy };
@@ -411,10 +486,37 @@ export function createSignalServer({
 
   // A room without an end, empty, whose last key ran out: nobody can ever come in again, so it isn't kept.
   function forgetEmptyRoom(roomId) {
+    clearRoomTimers(roomId);
     rooms.delete(roomId);
     sseClients.delete(roomId);
     lastWayIn.end(roomId);
     if (keptDir) rmSync(keptFile(roomId), { force: true });
+  }
+
+  function openActorSet(roomId) {
+    const out = new Set();
+    for (const client of sseClients.get(roomId) ?? []) out.add(client.actor_id);
+    return out;
+  }
+
+  function notifyPrunedVisitors(roomId, removed) {
+    if (!removed?.length) return;
+    const room = rooms.get(roomId);
+    for (const item of removed) {
+      cancelActorTimer(roomId, item.actor_id);
+      if (item.reason === 'unattached') {
+        emitRoomEvent(roomId, 'peer.left', { actor_id: item.actor_id, session_id: item.session_id });
+      }
+    }
+    if (room) keepRoom(room);
+  }
+
+  function pruneRoomVisitors(roomId, nowMs = Date.now()) {
+    const room = rooms.get(roomId);
+    if (!room) return [];
+    const removed = room.pruneInactiveVisitors({ now_ms: nowMs, open_actors: openActorSet(roomId) });
+    notifyPrunedVisitors(roomId, removed);
+    return removed;
   }
 
   function sweepExpiredRooms(nowMs = Date.now()) {
@@ -422,6 +524,7 @@ export function createSignalServer({
     for (const roomId of [...rooms.keys()]) {
       if (endIfExpired(roomId, nowMs)) ended += 1;
       else if (nowMs >= rooms.get(roomId).last_key_ends && insideNow(roomId).count === 0) forgetEmptyRoom(roomId);
+      else pruneRoomVisitors(roomId, nowMs);
     }
     return ended;
   }
@@ -429,11 +532,16 @@ export function createSignalServer({
   // Their last page closed and none came back. Told to everyone, so nobody goes on calling someone who isn't there.
   // Their invite is still good: opening the page again brings them back.
   function markLeft(roomId, actorId) {
-    const peer = rooms.get(roomId)?.peers.get(actorId);
-    if (!peer || peer.left) return;
-    for (const client of sseClients.get(roomId) ?? []) if (client.actor_id === actorId) return;
-    peer.left = true;
+    const room = rooms.get(roomId);
+    if (!room || hasOpenStream(roomId, actorId)) return;
+    const peer = room.markPeerGone(actorId);
+    if (!peer) return;
     emitRoomEvent(roomId, 'peer.left', { actor_id: actorId, session_id: peer.session_id });
+    keepRoom(room);
+    if (peer.via_actor) {
+      const leftGraceMs = Number(room.policy.token_defaults?.left_visitor_grace_ms ?? 60_000);
+      scheduleActorTimer(roomId, actorId, leftGraceMs, () => pruneRoomVisitors(roomId));
+    }
   }
 
   /** Who has an open event stream on this room right now, named as the room shows them (display name, else actor id). */
@@ -485,6 +593,7 @@ export function createSignalServer({
       turn_servers: [...turnServers, ...(spec.turn_servers || [])],
       extra_ice_servers: [...extraIceServers, ...(spec.extra_ice_servers || [])],
       host_display_name: spec.display_name ?? null,
+      shared_visitors: Boolean(spec.shared_visitors),
       policy,
     });
     room.expires_at = spec.ttl_seconds == null ? null : nowMs + ttlSeconds * 1000;
@@ -681,6 +790,7 @@ export function createSignalServer({
           host_token: created.host_token,
           // The app puts the host's fingerprint in its links only where the proof is passed on.
           carries_person_proof: true,
+          shared_visitors: created.room.shared_visitors_enabled,
           host_url: created.host_url,
           status: created.link_status,
           guidance: created.guidance,
@@ -756,7 +866,33 @@ export function createSignalServer({
       // SSE room event stream: GET /rooms/:id/events (Authorization: Bearer ONLY)
       if (req.method === 'GET' && subPath === 'events') {
         const token = extractToken(req);
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
+        let createdPeer = false;
+        if (claims.via_actor && room.shared_visitors_enabled) {
+          pruneRoomVisitors(roomId);
+          const pruned = room.reclaimVisitorSlot(claims, { open_actors: openActorSet(roomId) });
+          notifyPrunedVisitors(roomId, pruned);
+          if (!room.peers.has(claims.actor_id)) {
+            const nowMs = Date.now();
+            room.peers.set(claims.actor_id, {
+              actor_id: claims.actor_id,
+              actor_kind: claims.actor_kind,
+              computer_id: claims.computer_id,
+              display_name: claims.display_name ?? null,
+              via_actor: claims.via_actor,
+              session_id: crypto.randomBytes(8).toString('hex'),
+              acl_mode: room.effectiveAclFor(claims),
+              is_host: false,
+              allowed_surfaces: claims.allowed_surfaces,
+              active_surface_id: room.active_surface_id,
+              joined_at: nowMs,
+              stream_state: 'open',
+              stream_state_at: nowMs,
+            });
+            createdPeer = true;
+          }
+        }
+        const rawSharedParent = room.shared_visitors_enabled && isSharedPass(claims) ? claims.actor_id : null;
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
           'content-type': 'text/event-stream; charset=utf-8',
@@ -764,11 +900,14 @@ export function createSignalServer({
           connection: 'keep-alive',
         });
         const set = sseClients.get(roomId);
-        const back = room.peers.get(claims.actor_id);
-        if (back) back.left = false;
+        // Any returning stream cancels older disconnect, restart-grace, unattached, or left-expiry timers.
+        cancelActorTimer(roomId, claims.actor_id);
+        const { changed } = room.markPeerStreamOpen(claims.actor_id);
+        if (changed || createdPeer) keepRoom(room);
         const client = {
           res,
           actor_id: claims.actor_id,
+          raw_shared_parent: rawSharedParent,
           is_host: claims.is_host || claims.actor_id === room.host_actor,
           keepalive: null,
         };
@@ -790,7 +929,9 @@ export function createSignalServer({
         req.on('close', () => {
           clearInterval(client.keepalive);
           set.delete(client);
-          setTimeout(() => markLeft(roomId, claims.actor_id), LEFT_AFTER_MS).unref();
+          if (!hasOpenStream(roomId, client.actor_id)) {
+            scheduleActorTimer(roomId, client.actor_id, LEFT_AFTER_MS, () => markLeft(roomId, client.actor_id));
+          }
         });
         logFinish(200);
         return;
@@ -799,7 +940,7 @@ export function createSignalServer({
       // Ephemeral 600s ICE / TURN credentials: GET /rooms/:id/ice-credentials
       if (req.method === 'GET' && subPath === 'ice-credentials') {
         const token = extractToken(req);
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
         // Only a page whose connection failed asks for this (JOIN-A-ROOM.md).
         if (url.searchParams.has('last_way')) {
           sendJson(res, 200, { ok: true, ice_servers: await lastWayIn.ask(roomId) });
@@ -824,7 +965,7 @@ export function createSignalServer({
       // Room snapshot: GET /rooms/:id/snapshot (merged from share-anything)
       if (req.method === 'GET' && subPath === 'snapshot') {
         const token = extractToken(req);
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
         sendJson(res, 200, { ok: true, snapshot: { ...room.getSnapshotFor(claims), inside_now: insideNow(roomId) } });
         logFinish(200);
         return;
@@ -930,14 +1071,79 @@ export function createSignalServer({
       if (req.method === 'POST' && subPath === 'join') {
         const body = await readJson(req);
         const token = extractToken(req, body);
-        const joined = room.joinPeer(token);
-        keepRoom(room);
-        emitRoomEvent(roomId, 'peer.joined', { peer: joined.peer }, { excludeActorId: joined.peer.actor_id });
-        sendJson(res, 200, {
-          ok: true,
-          peer: joined.peer,
-          snapshot: joined.snapshot,
+        const rawClaims = room.verifyToken(token);
+        let clientId = null;
+        let issueCookie = false;
+        let personKeyFp = null;
+        const sharedActive = room.shared_visitors_enabled && isSharedPass(rawClaims);
+        if (sharedActive) {
+          const existingCookie = readVisitorCookie(req);
+          if (existingCookie) {
+            clientId = existingCookie;
+          } else {
+            clientId = crypto.randomBytes(16).toString('base64url');
+            issueCookie = true;
+          }
+          if (body.person_key || body.person_sig) {
+            const ok = await personSigned(body.person_key, 'join', [roomId, rawClaims.jti || ''], body.person_sig);
+            if (!ok) {
+              throw new SurfaceAccessError('invalid person signature', 'PERSON_SIGNATURE_WRONG');
+            }
+            personKeyFp = await fingerprintOf(body.person_key);
+          }
+        }
+        pruneRoomVisitors(roomId);
+        const joined = room.joinPeer(token, {
+          display_name: body.display_name ?? null,
+          client_id: clientId,
+          person_key_fingerprint: personKeyFp,
+          visitor_pass: Boolean(body.visitor_pass),
+          visit_id: body.visit_id ?? null,
+          open_actors: openActorSet(roomId),
         });
+        notifyPrunedVisitors(roomId, joined.pruned);
+        if (joined.shared_parent && !body.visitor_pass) {
+          // Older pages open /events with the shared pass before /join and ignore joined.token:
+          // rebind that waiting stream so signals for joined.peer.actor_id reach it.
+          for (const client of sseClients.get(roomId) ?? []) {
+            if (client.raw_shared_parent === joined.shared_parent && client.actor_id === joined.shared_parent) {
+              client.actor_id = joined.peer.actor_id;
+              room.markPeerStreamOpen(joined.peer.actor_id);
+              cancelActorTimer(roomId, joined.peer.actor_id);
+              room.bindLegacySharedActor(joined.shared_parent, joined.peer.actor_id);
+              break;
+            }
+          }
+        }
+        if (joined.peer.via_actor) {
+          if (joined.peer.stream_state === 'waiting') {
+            const unattachedMs = Number(room.policy.token_defaults?.unattached_visitor_ms ?? 30_000);
+            scheduleActorTimer(roomId, joined.peer.actor_id, unattachedMs, () => pruneRoomVisitors(roomId));
+          } else if (joined.peer.stream_state === 'open') {
+            cancelActorTimer(roomId, joined.peer.actor_id);
+          }
+        }
+        keepRoom(room);
+        if (!joined.reused) {
+          emitRoomEvent(roomId, 'peer.joined', { peer: joined.peer }, { excludeActorId: joined.peer.actor_id });
+        }
+        const extraHeaders = {};
+        const cookieId = joined.client_id || clientId;
+        if (issueCookie && cookieId) {
+          const secure = effectiveOrigin(req).startsWith('https://') ? '; Secure' : '';
+          extraHeaders['set-cookie'] = `xdive_c=${cookieId}; HttpOnly; SameSite=Lax; Path=/rooms/${encodeURIComponent(roomId)}${secure}`;
+        }
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            peer: joined.peer,
+            ...(joined.token ? { token: joined.token } : {}),
+            snapshot: joined.snapshot,
+          },
+          extraHeaders,
+        );
         logFinish(200);
         return;
       }
@@ -984,7 +1190,7 @@ export function createSignalServer({
       if (req.method === 'POST' && (subPath === 'offer' || subPath === 'answer' || subPath === 'ice')) {
         const body = await readJson(req);
         const token = extractToken(req, body);
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
         const targetActorId = body.to_actor || null;
         const payload = {
           room_id: roomId,
@@ -1077,7 +1283,7 @@ export function createSignalServer({
           logFinish(200);
           return;
         }
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
         const targetActorId = body.to_actor || null;
         const relayPayload = {
           room_id: roomId,
@@ -1116,11 +1322,16 @@ export function createSignalServer({
         keepRoom(room);
         if (updated.revoked) {
           const ended = { room_id: roomId, revoked: true, reason: 'removed_by_host' };
-          emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: updated.actor_id });
-          // Out of the broadcast set at once: nothing sent to the room after this reaches the removed person.
+          const revokedIds = updated.revoked_actors || [updated.actor_id];
+          const revokedSet = new Set(revokedIds);
+          for (const id of revokedIds) {
+            cancelActorTimer(roomId, id);
+            emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: id });
+          }
+          // Out of the broadcast set at once: nothing sent to the room after this reaches a removed person.
           const set = sseClients.get(roomId);
           for (const client of [...(set ?? [])]) {
-            if (client.actor_id !== updated.actor_id) continue;
+            if (!revokedSet.has(client.actor_id) && !revokedSet.has(client.raw_shared_parent)) continue;
             clearInterval(client.keepalive);
             set.delete(client);
             try { client.res.end(); } catch {}
@@ -1128,8 +1339,15 @@ export function createSignalServer({
           for (const surfaceId of updated.surfaces_removed) {
             emitRoomEvent(roomId, 'surface.removed', { surface_id: surfaceId });
           }
+          for (const id of revokedIds) {
+            emitRoomEvent(roomId, 'acl.updated', { actor_id: id, revoked: true });
+          }
+        } else {
+          emitRoomEvent(roomId, 'acl.updated', updated);
+          for (const childUpdate of updated.affected_updates || []) {
+            emitRoomEvent(roomId, 'acl.updated', childUpdate);
+          }
         }
-        emitRoomEvent(roomId, 'acl.updated', updated, { excludeActorId: updated.revoked ? updated.actor_id : null });
         sendJson(res, 200, { ok: true, ...updated });
         logFinish(200);
         return;
@@ -1149,7 +1367,7 @@ export function createSignalServer({
       logFinish(404);
     } catch (err) {
       if (err instanceof SurfaceAccessError) {
-        const code = err.code === 'ROOM_REVOKED' ? 410 : 403;
+        const code = err.code === 'ROOM_REVOKED' ? 410 : err.code === 'VISITOR_LIMIT' ? 429 : 403;
         sendJson(res, code, { error: err.message, code: err.code });
         logFinish(code);
         return;
@@ -1188,7 +1406,10 @@ export function createSignalServer({
       };
     },
     async close() {
+      closed = true;
       clearInterval(expirySweep);
+      for (const timer of actorTimers.values()) clearTimeout(timer);
+      actorTimers.clear();
       await Promise.all([...rooms.keys()].map((roomId) => lastWayIn.end(roomId))); // nobody watches the use while we are away
       for (const set of sseClients.values()) {
         for (const client of set) {

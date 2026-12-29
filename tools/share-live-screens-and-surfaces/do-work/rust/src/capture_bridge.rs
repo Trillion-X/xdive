@@ -374,6 +374,8 @@ pub struct OverlayEventTranslator {
     pub host_actor: String,
     /// Who may do what here: actor -> acl_mode, from the host's own invites.
     pub roster: BTreeMap<String, String>,
+    /// Actors individually removed from this room (so a removed shared-link visitor cannot fall back to its shared pass).
+    pub revoked_actors: BTreeSet<String>,
     /// Set when the room has a key: every relayed item must be sealed with it.
     pub room_key: Option<RoomDataKey>,
 }
@@ -392,8 +394,32 @@ impl OverlayEventTranslator {
             primitive_registry: OverlayPrimitiveRegistry::default(),
             host_actor: String::new(),
             roster: BTreeMap::new(),
+            revoked_actors: BTreeSet::new(),
             room_key: None,
         })
+    }
+
+    /// Resolves `actor`'s ACL from `roster`. A visitor who came via a shared pass (`<parent>~<id>`)
+    /// inherits `<parent>`'s ACL unless individually revoked.
+    pub fn acl_for_actor(&self, actor: &str) -> Option<&str> {
+        if self.revoked_actors.contains(actor) {
+            return None;
+        }
+        if let Some(acl) = self.roster.get(actor) {
+            return Some(acl.as_str());
+        }
+        if let Some((parent, suffix)) = actor.rsplit_once('~') {
+            if !parent.is_empty() && !suffix.is_empty() && !self.revoked_actors.contains(parent) {
+                return self.roster.get(parent).map(String::as_str);
+            }
+        }
+        None
+    }
+
+    /// Removes an actor (or shared pass) so future messages from it — and any visitor derived from it — are refused.
+    pub fn revoke_actor(&mut self, actor: &str) {
+        self.roster.remove(actor);
+        self.revoked_actors.insert(actor.to_string());
     }
 
     /// Registers a surface the first time the relay names it. The host's own publish wins.
@@ -478,9 +504,8 @@ impl OverlayEventTranslator {
             return Ok(Vec::new());
         }
         let peer_acl = self
-            .roster
-            .get(from)
-            .cloned()
+            .acl_for_actor(from)
+            .map(str::to_string)
             .ok_or_else(|| refused(SurfaceBridgeErrorCode::RoomPeerUnknown, "ROOM_PEER_UNKNOWN", format!("'{from}' is not in this room")))?;
         if payload.len() > room_crypto::max_wire_bytes() {
             return Err(refused(SurfaceBridgeErrorCode::RoomItemRefused, "ROOM_ITEM_TOO_LARGE", "room message is too large"));

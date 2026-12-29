@@ -59,6 +59,24 @@ final class RoomFactsTests: XCTestCase {
         XCTAssertEqual(facts.snapshot.myPermission, .draw)
     }
 
+    func testASharedLinkAdoptsTheVisitorsOwnIdWithoutLeavingAPhantomLinkPeer() {
+        var facts = RoomFacts(roomID: "r1", token: token(#"{"actor_id":"link","acl_mode":"draw","is_host":false}"#))
+        let snap = #"""
+        {"room_id":"r1","peers":[
+          {"actor_id":"host","actor_kind":"person","display_name":"Mira","acl_mode":"control","is_host":true},
+          {"actor_id":"link~abc1234567890123","actor_kind":"person","display_name":"Guest","acl_mode":"draw","is_host":false},
+          {"actor_id":"link~def1234567890123","actor_kind":"person","display_name":"Guest 2","acl_mode":"draw","is_host":false}
+        ],"surfaces":[]}
+        """#
+        _ = facts.take(event("room.snapshot", snap))
+        XCTAssertFalse(facts.snapshot.peers.contains { $0.id == "link" }, "a shared link does not inject a phantom 'link' peer")
+        facts.useVisitorID("link~abc1234567890123")
+        XCTAssertEqual(facts.me, "link~abc1234567890123")
+        XCTAssertEqual(facts.snapshot.myPermission, .draw)
+        XCTAssertEqual(facts.take(event("acl.updated", #"{"actor_id":"link~abc1234567890123","acl_mode":"view","revoked":false}"#)), [.mayNow(.view)])
+        XCTAssertEqual(facts.snapshot.myPermission, .view)
+    }
+
     func testPeopleComeAndGoOnceEach() {
         var facts = guest
         _ = facts.take(event("room.snapshot", whole))
@@ -211,6 +229,73 @@ final class RoomFactsTests: XCTestCase {
         XCTAssertFalse(server.everything.contains("pineapple") || server.everything.contains("0.123456"), "a drawing left this phone in the clear")
         await client.disconnect()
     }
+
+    /// A shared link trades its first pass once for a visitor pass, then uses that visitor pass for its own stream,
+    /// its signals, and the page URL (so a WebView reload after iOS kills the page comes back as the same visitor).
+    func testASharedLinkExchangesItsPassOnceForBothTheStreamAndThePage() async throws {
+        let sharedPass = token(#"{"actor_id":"link","acl_mode":"draw","is_host":false}"#)
+        let visitorPass = token(#"{"actor_id":"link~abc1234567890123","via_actor":"link","acl_mode":"draw","is_host":false}"#)
+        let server = try await RoomServer(visitorToken: visitorPass, visitorActorID: "link~abc1234567890123")
+        let client = await RoomTransportClient(actionQueue: SurfaceActionQueue(storageKey: "room.test.\(UUID().uuidString)"))
+        let key = RoomFragmentLink.base64URLEncode(Data(repeating: 7, count: 32))
+        let hostFP = "wy0xxPZUDn-ISpi7G3OYJ01x5t3rk4IIXs7PV1hNKp8"
+        try await client.join(linkString: "\(server.origin.absoluteString)/r/r1#t=\(sharedPass)&k=\(key)&f=\(hostFP)")
+        let phase = await client.phase
+        XCTAssertEqual(phase, .connected)
+
+        let joins = server.sent(to: "/rooms/r1/join")
+        XCTAssertEqual(joins.count, 1, "shared pass is exchanged once")
+        XCTAssertEqual(joins.first?["visitor_pass"] as? Bool, true)
+        XCTAssertFalse((joins.first?["visit_id"] as? String ?? "").isEmpty, "join carries a visit id")
+        XCTAssertEqual(server.auths(for: "/rooms/r1/join"), ["Bearer \(sharedPass)"])
+        XCTAssertEqual(server.auths(for: "/rooms/r1/events"), ["Bearer \(visitorPass)"], "event stream uses the visitor pass")
+
+        let myID = await client.myID
+        XCTAssertEqual(myID, "link~abc1234567890123")
+        let room = await client.activeRoomURL
+        let pageURL = try XCTUnwrap(room)
+        let parsedPage = try RoomFragmentLink.parse(pageURL)
+        XCTAssertEqual(parsedPage.token, visitorPass, "page URL carries the visitor pass so WebView reloads stay the same visitor")
+        XCTAssertEqual(parsedPage.keyBase64URL, key)
+        XCTAssertEqual(parsedPage.hostFingerprint, hostFP)
+
+        await client.sendActorSteer(targetIDs: ["helper"], text: "Hello", modality: "text")
+        XCTAssertEqual(server.auths(for: "/rooms/r1/signal"), ["Bearer \(visitorPass)"], "signals use the visitor pass")
+        await client.disconnect()
+    }
+
+    /// Over the local network, if exchanging the shared pass at the relay fails (e.g. 429 room full or 500),
+    /// the client must not report connected — same condition as on the usual relay path.
+    func testLocalNetworkRouteDoesNotReportConnectedWhenRelayJoinFails() async throws {
+        let sharedPass = token(#"{"actor_id":"link","acl_mode":"draw","is_host":false}"#)
+        let key = RoomFragmentLink.base64URLEncode(Data(repeating: 7, count: 32))
+
+        // 429 Room Full from relay while LAN healthz responds 200.
+        let lan = try await RoomServer()
+        let fullRelay = try await RoomServer(joinStatus: 429)
+        let fullClient = await RoomTransportClient(actionQueue: SurfaceActionQueue(storageKey: "room.test.\(UUID().uuidString)"))
+        try await fullClient.join(linkString: "\(fullRelay.origin.absoluteString)/r/r1#t=\(sharedPass)&k=\(key)", lanOrigin: lan.origin)
+        let fullPhase = await fullClient.phase
+        let fullEnd = await fullClient.end
+        let fullMessage = await fullClient.lastErrorMessage
+        let fullRoute = await fullClient.activeRoute
+        XCTAssertNotEqual(fullPhase, .connected, "LAN route must not report connected when relay join returned 429")
+        XCTAssertEqual(fullPhase, .revoked)
+        XCTAssertEqual(fullEnd, .gone)
+        XCTAssertEqual(fullMessage, "This room is full.")
+        XCTAssertNil(fullRoute)
+        await fullClient.disconnect()
+
+        // 500 error from relay while LAN healthz responds 200: must not report connected either.
+        let brokenRelay = try await RoomServer(joinStatus: 500)
+        let brokenClient = await RoomTransportClient(actionQueue: SurfaceActionQueue(storageKey: "room.test.\(UUID().uuidString)"))
+        try await brokenClient.join(linkString: "\(brokenRelay.origin.absoluteString)/r/r1#t=\(sharedPass)&k=\(key)", lanOrigin: lan.origin)
+        let brokenPhase = await brokenClient.phase
+        let brokenRoute = await brokenClient.activeRoute
+        XCTAssertNotEqual(brokenPhase, .connected, "LAN route must not report connected when relay join threw an error")
+        XCTAssertNil(brokenRoute)
+        await brokenClient.disconnect()
+    }
 }
 
 /// A room server that lives in the test: it opens the stream with one snapshot, takes signals, and refuses a cursor.
@@ -218,10 +303,16 @@ private final class RoomServer: @unchecked Sendable {
     let origin: URL
     private let door: NWListener
     private let lock = NSLock()
-    private var asked: [(path: String, body: Data)] = []
+    private let visitorToken: String?
+    private let visitorActorID: String?
+    private let joinStatus: Int
+    private var asked: [(path: String, auth: String?, body: Data)] = []
     private var streams: [NWConnection] = []
 
-    init() async throws {
+    init(visitorToken: String? = nil, visitorActorID: String? = nil, joinStatus: Int = 200) async throws {
+        self.visitorToken = visitorToken
+        self.visitorActorID = visitorActorID
+        self.joinStatus = joinStatus
         let door = try NWListener(using: .tcp, on: .any)
         let port: UInt16 = await withCheckedContinuation { next in
             door.stateUpdateHandler = { if case .ready = $0 { door.stateUpdateHandler = nil; next.resume(returning: door.port!.rawValue) } }
@@ -242,6 +333,10 @@ private final class RoomServer: @unchecked Sendable {
         lock.withLock { asked }.filter { $0.path == path }.compactMap { try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any] }
     }
 
+    func auths(for path: String) -> [String] {
+        lock.withLock { asked }.filter { $0.path == path }.compactMap(\.auth)
+    }
+
     /// Every address asked and every body sent, in one text.
     var everything: String { lock.withLock { asked }.map { $0.path + " " + String(decoding: $0.body, as: UTF8.self) }.joined(separator: "\n") }
 
@@ -255,17 +350,25 @@ private final class RoomServer: @unchecked Sendable {
             let all = had + (more ?? Data())
             guard let end = all.range(of: Data("\r\n\r\n".utf8)) else { return isDone ? () : read(line, all) }
             let head = String(decoding: all[..<end.lowerBound], as: UTF8.self), body = all[end.upperBound...]
-            let length = head.split(separator: "\r\n").first { $0.lowercased().hasPrefix("content-length:") }.flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+            let headers = head.split(separator: "\r\n")
+            let length = headers.first { $0.lowercased().hasPrefix("content-length:") }.flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+            let auth = headers.first { $0.lowercased().hasPrefix("authorization:") }.map { String($0.dropFirst(14).trimmingCharacters(in: .whitespaces)) }
             guard body.count >= length else { return read(line, all) }
-            answer(line, String(head.split(separator: " ")[1]), Data(body))
+            answer(line, String(head.split(separator: " ")[1]), auth, Data(body))
         }
     }
 
-    private func answer(_ line: NWConnection, _ path: String, _ body: Data) {
-        lock.withLock { asked.append((path, body)) }
+    private func answer(_ line: NWConnection, _ path: String, _ auth: String?, _ body: Data) {
+        lock.withLock { asked.append((path, auth, body)) }
         if path.hasSuffix("/events") {
             lock.withLock { streams.append(line) }
             line.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: room.snapshot\ndata: {\"room_id\":\"r1\",\"peers\":[],\"surfaces\":[]}\n\n".utf8), completion: .idempotent)
+        } else if path.hasSuffix("/join"), joinStatus != 200 {
+            let words = joinStatus == 429 ? #"{"error":"This link has reached the room limit","code":"VISITOR_LIMIT"}"# : #"{"error":"join failed"}"#
+            line.send(content: Data("HTTP/1.1 \(joinStatus) Error\r\nContent-Type: application/json\r\nContent-Length: \(words.utf8.count)\r\nConnection: close\r\n\r\n\(words)".utf8), completion: .contentProcessed { _ in line.cancel() })
+        } else if path.hasSuffix("/join"), let visitorToken, let visitorActorID {
+            let words = #"{"ok":true,"token":"\#(visitorToken)","peer":{"actor_id":"\#(visitorActorID)","actor_kind":"person","display_name":"Guest","acl_mode":"draw","is_host":false,"session_id":"s1"},"snapshot":{"room_id":"r1","peers":[],"surfaces":[]}}"#
+            line.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(words.utf8.count)\r\nConnection: close\r\n\r\n\(words)".utf8), completion: .contentProcessed { _ in line.cancel() })
         } else {
             let isRefused = path.hasSuffix("/handoff"), words = isRefused ? #"{"error":"view-only peers may not do that"}"# : #"{"ok":true,"delivered":1}"#
             line.send(content: Data("HTTP/1.1 \(isRefused ? "403 Forbidden" : "200 OK")\r\nContent-Type: application/json\r\nContent-Length: \(words.utf8.count)\r\nConnection: close\r\n\r\n\(words)".utf8), completion: .contentProcessed { _ in line.cancel() })

@@ -27,6 +27,31 @@ export const DEFAULT_POLICIES = JSON.parse(
 export const VALID_SURFACE_KINDS = new Set(DEFAULT_POLICIES.surface_kinds);
 export const VALID_ACL_MODES = new Set(Object.keys(DEFAULT_POLICIES.acl_modes));
 
+const ACL_RANK = { view: 1, draw: 2, control: 3 };
+
+function minAclMode(a, b) {
+  if (!ACL_RANK[a]) return b;
+  if (!ACL_RANK[b]) return a;
+  return ACL_RANK[a] <= ACL_RANK[b] ? a : b;
+}
+
+/**
+ * True when a capability token is a shared invite pass ("Anyone with the link")
+ * that admits multiple visitors, each receiving their own identity on join.
+ * Released Mac apps mint `{ actor_id: "link" }` with no extra flag.
+ */
+export function isSharedPass(claims) {
+  if (!claims || claims.is_host || claims.via_actor) return false;
+  if (typeof claims.shared === 'boolean') return claims.shared;
+  return claims.actor_id === 'link';
+}
+
+export function sanitizeVisitId(value) {
+  if (typeof value !== 'string') return null;
+  const clean = value.trim();
+  return /^[A-Za-z0-9_-]{12,128}$/.test(clean) ? clean : null;
+}
+
 export class SurfaceAccessError extends Error {
   constructor(message, code = 'ACCESS_REFUSED') {
     super(message);
@@ -138,9 +163,14 @@ export function mintCapabilityToken(
     computer_id = 'unknown-computer',
     acl_mode = 'view',
     is_host = false,
+    shared = undefined,
+    via_actor = null,
+    via_jti = null,
+    via_acl_mode = null,
     display_name = null,
     allowed_surfaces = null,
     ttl_seconds = DEFAULT_POLICIES.token_defaults.ttl_seconds,
+    max_exp = null,
     now_ms = Date.now(),
   },
 ) {
@@ -166,8 +196,15 @@ export function mintCapabilityToken(
     surfaceScope = [...new Set(allowed_surfaces.map((s) => s.trim()))];
   }
 
+  const viaActor = typeof via_actor === 'string' && via_actor.trim() ? via_actor.trim() : null;
+  const isHost = viaActor ? false : Boolean(is_host);
+  const isShared = !isHost && !viaActor && (typeof shared === 'boolean' ? shared : actorId === 'link');
+
   const iat = Math.floor(now_ms / 1000);
-  const exp = iat + Math.floor(ttl_seconds);
+  let exp = iat + Math.floor(ttl_seconds);
+  if (typeof max_exp === 'number' && Number.isFinite(max_exp)) {
+    exp = Math.min(exp, Math.floor(max_exp));
+  }
   const payload = {
     v: 1,
     jti: crypto.randomBytes(12).toString('hex'),
@@ -176,7 +213,15 @@ export function mintCapabilityToken(
     actor_kind: actorKind,
     computer_id: computerId,
     acl_mode,
-    is_host: Boolean(is_host),
+    is_host: isHost,
+    ...(isShared ? { shared: true } : {}),
+    ...(viaActor
+      ? {
+          via_actor: viaActor,
+          via_jti: typeof via_jti === 'string' && via_jti ? via_jti : null,
+          via_acl_mode: VALID_ACL_MODES.has(via_acl_mode) ? via_acl_mode : acl_mode,
+        }
+      : {}),
     display_name: sanitizeDisplayName(display_name),
     allowed_surfaces: surfaceScope,
     iat,
@@ -244,10 +289,10 @@ export function verifyCapabilityToken(
   if (expected_room_id && claims.room_id !== expected_room_id) {
     throw new SurfaceAccessError('capability token does not match this room', 'TOKEN_WRONG_ROOM');
   }
-  if (revoked_actors && revoked_actors.has(claims.actor_id)) {
+  if (revoked_actors && (revoked_actors.has(claims.actor_id) || (claims.via_actor && revoked_actors.has(claims.via_actor)))) {
     throw new SurfaceAccessError(`actor ${claims.actor_id} has been revoked from this room`, 'ACTOR_REVOKED');
   }
-  if (revoked_jtis && revoked_jtis.has(claims.jti)) {
+  if (revoked_jtis && (revoked_jtis.has(claims.jti) || (claims.via_jti && revoked_jtis.has(claims.via_jti)))) {
     throw new SurfaceAccessError('capability token has been revoked', 'TOKEN_REVOKED');
   }
   if (surface_id && Array.isArray(claims.allowed_surfaces) && !claims.allowed_surfaces.includes(surface_id)) {
@@ -439,6 +484,7 @@ export class SurfaceRoom {
     extra_ice_servers = [],
     turn_servers = [],
     host_display_name = null,
+    shared_visitors = false,
     policy = DEFAULT_POLICIES,
     now_ms = Date.now(),
   }) {
@@ -478,6 +524,19 @@ export class SurfaceRoom {
     this.revoked_actors = new Set();
     /** Every pass given to an actor, so removing them ends all of them for good. */
     this.minted_jtis = new Map();
+    /** Visitors brought in by each shared pass, guest numbering, and per-room bans. */
+    this.shared_visitors_enabled = Boolean(shared_visitors);
+    this.shared_visitors = new Map();
+    this.shared_guest_seq = new Map();
+    this.shared_base_acl = new Map();
+    this.visitor_parents = new Map();
+    this.visitor_clients = new Map();
+    this.visitor_person_keys = new Map();
+    this.visitor_by_visit = new Map();
+    this.revoked_clients = new Set();
+    this.revoked_person_keys = new Set();
+    this.legacy_shared_actor = new Map();
+    this.unbound_visitors = new Map();
 
     // Per-surface isolated layers: surface_id -> Map<actor_id, { visible, cursor, items: Map<item_id, item> }>
     /** @type {Map<string, Map<string, { visible: boolean, cursor: object | null, items: Map<string, object> }>>} */
@@ -504,23 +563,153 @@ export class SurfaceRoom {
       is_host: true,
       active_surface_id: null,
       joined_at: now_ms,
+      stream_state: 'waiting',
+      stream_state_at: now_ms,
     });
   }
 
   /** What a restart must not lose: who may come in, who may not, and the screens' names. No picture, drawing or cursor. */
   toKeep() {
-    const { policy, ...room } = this;
+    const { policy, restart_grace_until, ...room } = this;
+    void policy;
+    void restart_grace_until;
     return { ...room, surface_layers: new Map(), latest_frames: new Map(), recent_handoffs: new Map(), last_cursor_handoff: null };
   }
 
   static fromKept(kept, policy = DEFAULT_POLICIES) {
-    return Object.assign(Object.create(SurfaceRoom.prototype), kept, { policy });
+    return Object.assign(Object.create(SurfaceRoom.prototype), kept, { policy }).ensureSharedState();
+  }
+
+  /** Initializes maps missing from rooms persisted by an older server before upgrade, and normalizes peer stream state. */
+  ensureSharedState() {
+    this.shared_visitors_enabled = Boolean(this.shared_visitors_enabled);
+    this.shared_visitors ??= new Map();
+    this.shared_guest_seq ??= new Map();
+    this.shared_base_acl ??= new Map();
+    this.visitor_parents ??= new Map();
+    this.visitor_clients ??= new Map();
+    this.visitor_person_keys ??= new Map();
+    this.visitor_by_visit ??= new Map();
+    this.revoked_clients ??= new Set();
+    this.revoked_person_keys ??= new Set();
+    this.legacy_shared_actor ??= new Map();
+    this.unbound_visitors ??= new Map();
+    for (const peer of this.peers.values()) {
+      if (!peer.stream_state) {
+        if (peer.left) {
+          peer.stream_state = 'gone';
+          peer.stream_state_at = typeof peer.left_at === 'number' ? peer.left_at : (peer.joined_at ?? Date.now());
+        } else if (peer.stream_opened || peer.is_host || !peer.via_actor) {
+          peer.stream_state = 'open';
+          peer.stream_state_at = peer.joined_at ?? Date.now();
+        } else {
+          peer.stream_state = 'waiting';
+          peer.stream_state_at = peer.joined_at ?? Date.now();
+        }
+        delete peer.left;
+        delete peer.left_at;
+        delete peer.stream_opened;
+      }
+    }
+    return this;
+  }
+
+  /** Records that this peer's event stream is open. Returns `changed: true` when transitioning from waiting or gone. */
+  markPeerStreamOpen(actor_id, { now_ms = Date.now() } = {}) {
+    this.ensureSharedState();
+    const peer = this.peers.get(actor_id);
+    if (!peer) return { changed: false, peer: null };
+    const changed = peer.stream_state !== 'open';
+    peer.stream_state = 'open';
+    peer.stream_state_at = now_ms;
+    return { changed, peer };
+  }
+
+  /** Records that this peer's stream has been gone past the disconnect grace window. */
+  markPeerGone(actor_id, { now_ms = Date.now() } = {}) {
+    this.ensureSharedState();
+    const peer = this.peers.get(actor_id);
+    if (!peer || peer.stream_state === 'gone') return null;
+    peer.stream_state = 'gone';
+    peer.stream_state_at = now_ms;
+    return peer;
+  }
+
+  /** Effective ACL for a verified caller; a shared-link visitor never exceeds its shared pass. */
+  effectiveAclFor(claims) {
+    if (claims.is_host || claims.actor_id === this.host_actor) return 'control';
+    if (claims.via_actor) {
+      const parentAcl = this.acl_overrides.get(claims.via_actor) ?? claims.via_acl_mode ?? claims.acl_mode;
+      const ownOverride = this.acl_overrides.get(claims.actor_id);
+      return ownOverride ? minAclMode(parentAcl, ownOverride) : parentAcl;
+    }
+    return this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
+  }
+
+  markVisitorBound(parentActor, visitorId) {
+    this.ensureSharedState();
+    const list = this.unbound_visitors.get(parentActor);
+    if (!list) return;
+    const next = list.filter((id) => id !== visitorId);
+    if (next.length) this.unbound_visitors.set(parentActor, next);
+    else this.unbound_visitors.delete(parentActor);
+  }
+
+  bindLegacySharedActor(parentActor, visitorId) {
+    this.ensureSharedState();
+    this.legacy_shared_actor.set(parentActor, visitorId);
+    this.markVisitorBound(parentActor, visitorId);
+  }
+
+  /**
+   * Verifies a token and resolves an older page's raw shared pass onto the visitor identity
+   * it was given at join, so signals, draws and surfaces keep working for older pages.
+   */
+  resolveToken(token, { surface_id = null, now_ms = Date.now() } = {}) {
+    this.ensureSharedState();
+    const claims = this.verifyToken(token, { surface_id, now_ms });
+    if (!this.shared_visitors_enabled) return claims;
+    if (claims.via_actor) {
+      this.markVisitorBound(claims.via_actor, claims.actor_id);
+      return claims;
+    }
+    if (!isSharedPass(claims)) return claims;
+    const parent = claims.actor_id;
+    let legacyId = this.legacy_shared_actor.get(parent);
+    if (legacyId && (this.revoked_actors.has(legacyId) || !this.peers.has(legacyId))) {
+      this.legacy_shared_actor.delete(parent);
+      legacyId = null;
+    }
+    if (!legacyId) {
+      const unbound = this.unbound_visitors.get(parent) || [];
+      while (unbound.length) {
+        const candidate = unbound.shift();
+        if (!this.revoked_actors.has(candidate) && this.peers.has(candidate)) {
+          legacyId = candidate;
+          this.legacy_shared_actor.set(parent, legacyId);
+          break;
+        }
+      }
+      if (unbound.length === 0) this.unbound_visitors.delete(parent);
+    }
+    if (!legacyId) return claims;
+    const peer = this.peers.get(legacyId);
+    return {
+      ...claims,
+      actor_id: legacyId,
+      via_actor: parent,
+      via_jti: claims.jti,
+      via_acl_mode: claims.acl_mode,
+      shared: false,
+      display_name: peer?.display_name ?? claims.display_name,
+    };
   }
 
   /**
    * Immediately revoke the entire room, wipe active state, and rotate/destroy signing secret.
    */
   revoke({ revoked_by = this.host_actor, now_ms = Date.now() } = {}) {
+    this.ensureSharedState();
     this.revoked = true;
     this.revoked_at = now_ms;
     this.revoked_by = revoked_by;
@@ -532,6 +721,14 @@ export class SurfaceRoom {
     this.peers.clear();
     this.control_approvals.clear();
     this.acl_overrides.clear();
+    this.shared_visitors.clear();
+    this.shared_base_acl.clear();
+    this.visitor_parents.clear();
+    this.visitor_clients.clear();
+    this.visitor_person_keys.clear();
+    this.visitor_by_visit.clear();
+    this.legacy_shared_actor.clear();
+    this.unbound_visitors.clear();
     this.active_surface_id = null;
     // Rotate secret so no previously minted token can ever verify again
     this.secret = crypto.randomBytes(32).toString('hex');
@@ -549,16 +746,21 @@ export class SurfaceRoom {
     computer_id = 'remote-mac',
     acl_mode = 'draw',
     is_host = false,
+    shared = undefined,
+    via_actor = null,
+    via_jti = null,
+    via_acl_mode = null,
     display_name = null,
     allowed_surfaces = null,
     ttl_seconds = this.policy.token_defaults.ttl_seconds,
+    max_exp = null,
     now_ms = Date.now(),
   }) {
     if (this.revoked) {
       throw new SurfaceAccessError('room has been revoked', 'ROOM_REVOKED');
     }
     // A removed person stays removed: a new invite for them is refused, not a way back in.
-    if (this.revoked_actors.has(actor_id)) {
+    if (this.revoked_actors.has(actor_id) || (via_actor && this.revoked_actors.has(via_actor))) {
       throw new SurfaceAccessError('this person was removed from the room', 'ACTOR_REVOKED');
     }
     const minted = mintCapabilityToken(this.secret, {
@@ -568,9 +770,14 @@ export class SurfaceRoom {
       computer_id,
       acl_mode,
       is_host,
+      shared,
+      via_actor,
+      via_jti,
+      via_acl_mode,
       display_name,
       allowed_surfaces,
       ttl_seconds,
+      max_exp,
       now_ms,
     });
     this.minted_jtis.set(actor_id, [...(this.minted_jtis.get(actor_id) ?? []), minted.claims.jti]);
@@ -670,29 +877,253 @@ export class SurfaceRoom {
     };
   }
 
-  joinPeer(token, { now_ms = Date.now() } = {}) {
+  /**
+   * Frees shared-link visitor slots for guests whose stream is still 'waiting' (never opened after
+   * unattached_visitor_ms) or 'gone' (left past left_visitor_grace_ms). Connected ('open') guests
+   * and guests within a server restart grace period are kept. Revocation bans are never cleared.
+   */
+  pruneInactiveVisitors({ now_ms = Date.now(), open_actors = null } = {}) {
+    this.ensureSharedState();
+    const unattachedMs = Number(this.policy.token_defaults?.unattached_visitor_ms ?? 30_000);
+    const leftGraceMs = Number(this.policy.token_defaults?.left_visitor_grace_ms ?? 60_000);
+    const inRestartGrace = typeof this.restart_grace_until === 'number' && now_ms < this.restart_grace_until;
+    const removed = [];
+    for (const [parent, visitors] of [...this.shared_visitors.entries()]) {
+      for (const vid of [...visitors]) {
+        if (open_actors && open_actors.has(vid)) continue;
+        const peer = this.peers.get(vid);
+        if (!peer) {
+          visitors.delete(vid);
+          continue;
+        }
+        if (peer.stream_state === 'open') continue;
+        const since = typeof peer.stream_state_at === 'number' ? peer.stream_state_at : (peer.joined_at ?? 0);
+        const unattachedExpired =
+          peer.stream_state === 'waiting' && !inRestartGrace && now_ms - since >= unattachedMs;
+        const leftExpired =
+          peer.stream_state === 'gone' && now_ms - since >= leftGraceMs;
+        if (!unattachedExpired && !leftExpired) continue;
+        visitors.delete(vid);
+        this.peers.delete(vid);
+        this._forgetVisit(vid);
+        if (this.legacy_shared_actor.get(parent) === vid) this.legacy_shared_actor.delete(parent);
+        this.markVisitorBound(parent, vid);
+        removed.push({
+          actor_id: vid,
+          session_id: peer.session_id,
+          reason: unattachedExpired ? 'unattached' : 'left_expired',
+        });
+      }
+      if (visitors.size === 0) this.shared_visitors.delete(parent);
+    }
+    return removed;
+  }
+
+  /** Ensures a returning shared-link visitor holds a slot within the per-link limit (after pruning inactive ones). */
+  reclaimVisitorSlot(claims, { now_ms = Date.now(), open_actors = null } = {}) {
+    this.ensureSharedState();
+    if (!claims?.via_actor || !this.shared_visitors_enabled) return [];
+    const pruned = this.pruneInactiveVisitors({ now_ms, open_actors });
+    const maxVisitors = Number(this.policy.token_defaults?.max_visitors_per_shared_link ?? 64);
+    const visitors = this.shared_visitors.get(claims.via_actor) ?? new Set();
+    if (!visitors.has(claims.actor_id)) {
+      if (visitors.size >= maxVisitors) {
+        throw new SurfaceAccessError('This link has reached the room limit', 'VISITOR_LIMIT');
+      }
+      visitors.add(claims.actor_id);
+      this.shared_visitors.set(claims.via_actor, visitors);
+    }
+    return pruned;
+  }
+
+  joinPeer(
+    token,
+    {
+      display_name = null,
+      client_id = null,
+      person_key_fingerprint = null,
+      visitor_pass = false,
+      visit_id = null,
+      open_actors = null,
+      now_ms = Date.now(),
+    } = {},
+  ) {
+    this.ensureSharedState();
     const claims = this.verifyToken(token, { now_ms });
-    const effectiveAcl = this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
+    const pruned = [];
+    if (this.shared_visitors_enabled && isSharedPass(claims)) {
+      const parent = claims.actor_id;
+      pruned.push(...this.pruneInactiveVisitors({ now_ms, open_actors }));
+      if (client_id && this.revoked_clients.has(client_id)) {
+        throw new SurfaceAccessError('You were removed from this room', 'ACTOR_REVOKED');
+      }
+      if (person_key_fingerprint && this.revoked_person_keys.has(person_key_fingerprint)) {
+        throw new SurfaceAccessError('You were removed from this room', 'ACTOR_REVOKED');
+      }
+      const visitId = sanitizeVisitId(visit_id);
+      const visitKey = visitId ? `${parent}:${claims.jti}:${visitId}` : null;
+      if (visitKey && this.visitor_by_visit.has(visitKey)) {
+        const rec = this.visitor_by_visit.get(visitKey);
+        if (this.revoked_actors.has(rec.visitor_id)) {
+          throw new SurfaceAccessError('You were removed from this room', 'ACTOR_REVOKED');
+        }
+        if (rec.person_key_fingerprint && rec.person_key_fingerprint !== person_key_fingerprint) {
+          throw new SurfaceAccessError('invalid person signature', 'PERSON_SIGNATURE_WRONG');
+        }
+        const existingPeer = this.peers.get(rec.visitor_id);
+        if (existingPeer) {
+          const parentAcl = this.acl_overrides.get(parent) ?? claims.acl_mode;
+          const ownOverride = this.acl_overrides.get(rec.visitor_id);
+          const effectiveAcl = ownOverride ? minAclMode(parentAcl, ownOverride) : parentAcl;
+          const hasOpenStream = Boolean(open_actors && open_actors.has(rec.visitor_id));
+          existingPeer.joined_at = now_ms;
+          existingPeer.stream_state = hasOpenStream ? 'open' : 'waiting';
+          existingPeer.stream_state_at = now_ms;
+          existingPeer.acl_mode = effectiveAcl;
+          if (client_id && !this.visitor_clients.has(rec.visitor_id)) {
+            this.visitor_clients.set(rec.visitor_id, client_id);
+          }
+          const visitors = this.shared_visitors.get(parent) ?? new Set();
+          visitors.add(rec.visitor_id);
+          this.shared_visitors.set(parent, visitors);
+          const nowSec = Math.floor(now_ms / 1000);
+          const remainingTtl = Math.max(1, claims.exp - nowSec);
+          const visitorMint = this.mintToken({
+            actor_id: rec.visitor_id,
+            actor_kind: claims.actor_kind,
+            computer_id: claims.computer_id,
+            acl_mode: effectiveAcl,
+            is_host: false,
+            shared: false,
+            via_actor: parent,
+            via_jti: claims.jti,
+            via_acl_mode: claims.acl_mode,
+            display_name: existingPeer.display_name,
+            allowed_surfaces: claims.allowed_surfaces,
+            ttl_seconds: remainingTtl,
+            max_exp: claims.exp,
+            now_ms,
+          });
+          return {
+            claims: visitorMint.claims,
+            peer: existingPeer,
+            token: visitorMint.token,
+            shared_parent: parent,
+            reused: true,
+            pruned,
+            client_id: this.visitor_clients.get(rec.visitor_id) ?? client_id,
+            snapshot: this.getSnapshotFor(visitorMint.claims),
+          };
+        }
+        this.visitor_by_visit.delete(visitKey);
+      }
+      const maxVisitors = Number(this.policy.token_defaults?.max_visitors_per_shared_link ?? 64);
+      const visitors = this.shared_visitors.get(parent) ?? new Set();
+      if (visitors.size >= maxVisitors) {
+        throw new SurfaceAccessError('This link has reached the room limit', 'VISITOR_LIMIT');
+      }
+      // Server-generated, unguessable visitor id that names which shared pass it came from.
+      const visitorId = `${parent}~${crypto.randomBytes(12).toString('base64url')}`;
+      const nextSeq = (this.shared_guest_seq.get(parent) ?? 0) + 1;
+      this.shared_guest_seq.set(parent, nextSeq);
+      const baseName = claims.display_name || 'Guest';
+      const defaultName = nextSeq === 1 ? baseName : `${baseName} ${nextSeq}`;
+      const guestName = sanitizeDisplayName(display_name) || defaultName;
+      this.shared_base_acl.set(parent, claims.acl_mode);
+      const parentAcl = this.acl_overrides.get(parent) ?? claims.acl_mode;
+      const nowSec = Math.floor(now_ms / 1000);
+      const remainingTtl = Math.max(1, claims.exp - nowSec);
+      const visitorMint = this.mintToken({
+        actor_id: visitorId,
+        actor_kind: claims.actor_kind,
+        computer_id: claims.computer_id,
+        acl_mode: parentAcl,
+        is_host: false,
+        shared: false,
+        via_actor: parent,
+        via_jti: claims.jti,
+        via_acl_mode: claims.acl_mode,
+        display_name: guestName,
+        allowed_surfaces: claims.allowed_surfaces,
+        ttl_seconds: remainingTtl,
+        max_exp: claims.exp,
+        now_ms,
+      });
+      visitors.add(visitorId);
+      this.shared_visitors.set(parent, visitors);
+      this.visitor_parents.set(visitorId, parent);
+      if (client_id) this.visitor_clients.set(visitorId, client_id);
+      if (person_key_fingerprint) this.visitor_person_keys.set(visitorId, person_key_fingerprint);
+      if (visitKey) {
+        this.visitor_by_visit.set(visitKey, {
+          visitor_id: visitorId,
+          person_key_fingerprint,
+          created_at: now_ms,
+        });
+      }
+      if (!visitor_pass) {
+        const list = this.unbound_visitors.get(parent) ?? [];
+        list.push(visitorId);
+        this.unbound_visitors.set(parent, list);
+      }
+      const peer = {
+        actor_id: visitorId,
+        actor_kind: claims.actor_kind,
+        computer_id: claims.computer_id,
+        display_name: guestName,
+        via_actor: parent,
+        session_id: newSessionId(),
+        acl_mode: parentAcl,
+        is_host: false,
+        allowed_surfaces: claims.allowed_surfaces,
+        active_surface_id: this.active_surface_id,
+        joined_at: now_ms,
+        stream_state: 'waiting',
+        stream_state_at: now_ms,
+      };
+      this.peers.set(visitorId, peer);
+      return {
+        claims: visitorMint.claims,
+        peer,
+        token: visitorMint.token,
+        shared_parent: parent,
+        reused: false,
+        pruned,
+        client_id,
+        snapshot: this.getSnapshotFor(visitorMint.claims),
+      };
+    }
+
+    if (claims.via_actor) {
+      this.markVisitorBound(claims.via_actor, claims.actor_id);
+      pruned.push(...this.reclaimVisitorSlot(claims, { now_ms, open_actors }));
+    }
+    const existing = this.peers.get(claims.actor_id);
+    const effectiveAcl = this.effectiveAclFor(claims);
+    const hasOpenStream = Boolean(open_actors && open_actors.has(claims.actor_id));
     const peer = {
       actor_id: claims.actor_id,
       actor_kind: claims.actor_kind,
       computer_id: claims.computer_id,
-      display_name: claims.display_name ?? null,
+      display_name: existing?.display_name ?? claims.display_name ?? null,
+      ...(claims.via_actor ? { via_actor: claims.via_actor } : {}),
       session_id: newSessionId(),
       acl_mode: effectiveAcl,
       is_host: claims.is_host || claims.actor_id === this.host_actor,
       allowed_surfaces: claims.allowed_surfaces,
       active_surface_id: this.active_surface_id,
       joined_at: now_ms,
+      stream_state: hasOpenStream ? 'open' : 'waiting',
+      stream_state_at: now_ms,
     };
     this.peers.set(claims.actor_id, peer);
-    return { claims, peer, snapshot: this.getSnapshotFor(claims) };
+    return { claims, peer, pruned, snapshot: this.getSnapshotFor(claims) };
   }
 
   publishSurface(token, spec, { now_ms = Date.now() } = {}) {
-    const claims = this.verifyToken(token, { now_ms });
+    const claims = this.resolveToken(token, { now_ms });
     const isHost = claims.is_host || claims.actor_id === this.host_actor;
-    if (!isHost && (this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode) === 'view') {
+    if (!isHost && this.effectiveAclFor(claims) === 'view') {
       throw new SurfaceAccessError('view-only peers cannot publish shared surfaces', 'ACL_PUBLISH_REFUSED');
     }
     const maxSurfaces = this.policy.token_defaults.max_surfaces_per_room;
@@ -719,7 +1150,7 @@ export class SurfaceRoom {
   }
 
   removeSurface(token, surface_id, { now_ms = Date.now() } = {}) {
-    const claims = this.verifyToken(token, { now_ms });
+    const claims = this.resolveToken(token, { now_ms });
     const surface = this.surfaces.get(surface_id);
     if (!surface) return false;
     const isHost = claims.is_host || claims.actor_id === this.host_actor;
@@ -736,12 +1167,12 @@ export class SurfaceRoom {
   }
 
   switchSurface(token, surface_id, { broadcast_room = false, now_ms = Date.now() } = {}) {
-    const claims = this.verifyToken(token, { surface_id, now_ms });
+    const claims = this.resolveToken(token, { surface_id, now_ms });
     const surface = this.surfaces.get(surface_id);
     if (!surface) {
       throw new SurfaceValidationError(`unknown surface_id: ${surface_id}`, 'SURFACE_NOT_FOUND');
     }
-    const peerAcl = this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
+    const peerAcl = this.effectiveAclFor(claims);
     evaluateSurfaceAcl({
       actor_id: claims.actor_id,
       peer_acl_mode: peerAcl,
@@ -764,45 +1195,122 @@ export class SurfaceRoom {
     };
   }
 
+  /** A visit number brings back the pass of its visitor, so it stays in here and never stands on a peer, which everybody in the room receives. */
+  _forgetVisit(visitorId) {
+    for (const [key, rec] of this.visitor_by_visit) if (rec.visitor_id === visitorId) this.visitor_by_visit.delete(key);
+  }
+
+  _revokeSingleActor(target) {
+    this.revoked_actors.add(target);
+    for (const jti of this.minted_jtis.get(target) ?? []) this.revoked_jtis.add(jti);
+    this.minted_jtis.delete(target);
+    this.acl_overrides.delete(target);
+    this.control_approvals.delete(target);
+    this.peers.delete(target);
+    this._forgetVisit(target);
+    const clientId = this.visitor_clients.get(target);
+    if (clientId) {
+      this.revoked_clients.add(clientId);
+      this.visitor_clients.delete(target);
+    }
+    const pkFp = this.visitor_person_keys.get(target);
+    if (pkFp) {
+      this.revoked_person_keys.add(pkFp);
+      this.visitor_person_keys.delete(target);
+    }
+    const parent = this.visitor_parents.get(target);
+    if (parent) {
+      const visitors = this.shared_visitors.get(parent);
+      if (visitors) {
+        visitors.delete(target);
+        if (visitors.size === 0) this.shared_visitors.delete(parent);
+      }
+      if (this.legacy_shared_actor.get(parent) === target) this.legacy_shared_actor.delete(parent);
+      this.markVisitorBound(parent, target);
+    }
+    for (const layerMap of this.surface_layers.values()) {
+      layerMap.delete(target);
+    }
+    const surfacesRemoved = [];
+    for (const surface of [...this.surfaces.values()]) {
+      if (surface.owner_actor !== target) continue;
+      this.surfaces.delete(surface.surface_id);
+      this.surface_layers.delete(surface.surface_id);
+      this.latest_frames.delete(surface.surface_id);
+      surfacesRemoved.push(surface.surface_id);
+    }
+    if (surfacesRemoved.includes(this.active_surface_id)) {
+      this.active_surface_id = this.surfaces.keys().next().value ?? null;
+    }
+    return surfacesRemoved;
+  }
+
   updatePeerAcl(hostToken, { actor_id, acl_mode, approve_control = false, revoke = false, approval_ttl_seconds = null }, { now_ms = Date.now() } = {}) {
+    this.ensureSharedState();
     const claims = this.verifyToken(hostToken, { now_ms });
     if (!claims.is_host && claims.actor_id !== this.host_actor) {
       throw new SurfaceAccessError('only the room host may modify peer ACLs', 'ACL_HOST_REQUIRED');
     }
     const target = requireNonEmptyString(actor_id, 'actor_id');
     if (revoke) {
-      this.revoked_actors.add(target);
-      for (const jti of this.minted_jtis.get(target) ?? []) this.revoked_jtis.add(jti);
-      this.minted_jtis.delete(target);
-      this.acl_overrides.delete(target);
-      this.control_approvals.delete(target);
-      this.peers.delete(target);
-      for (const layerMap of this.surface_layers.values()) {
-        layerMap.delete(target);
+      const revokedActors = [target];
+      const surfacesRemoved = this._revokeSingleActor(target);
+      // Revoking a shared pass ends every visitor who came by it at once.
+      const children = this.shared_visitors.get(target);
+      if (children) {
+        for (const vid of children) {
+          revokedActors.push(vid);
+          surfacesRemoved.push(...this._revokeSingleActor(vid));
+        }
+        this.shared_visitors.delete(target);
       }
-      // Their screens leave the room with them; the others are told one by one (see signal_server).
-      const surfacesRemoved = [];
-      for (const surface of [...this.surfaces.values()]) {
-        if (surface.owner_actor !== target) continue;
-        this.surfaces.delete(surface.surface_id);
-        this.surface_layers.delete(surface.surface_id);
-        this.latest_frames.delete(surface.surface_id);
-        surfacesRemoved.push(surface.surface_id);
-      }
-      if (surfacesRemoved.includes(this.active_surface_id)) {
-        this.active_surface_id = this.surfaces.keys().next().value ?? null;
-      }
-      return { actor_id: target, revoked: true, surfaces_removed: surfacesRemoved };
+      this.legacy_shared_actor.delete(target);
+      this.unbound_visitors.delete(target);
+      return {
+        actor_id: target,
+        revoked: true,
+        revoked_actors: revokedActors,
+        surfaces_removed: surfacesRemoved,
+      };
     }
+    const affectedUpdates = [];
     if (acl_mode) {
       if (!VALID_ACL_MODES.has(acl_mode)) {
         throw new SurfaceValidationError(`invalid acl_mode: ${acl_mode}`, 'INVALID_ACL_MODE');
       }
-      this.acl_overrides.set(target, acl_mode);
-      const peer = this.peers.get(target);
-      if (peer) peer.acl_mode = acl_mode;
-      if (acl_mode !== 'control') {
-        this.control_approvals.delete(target);
+      const parentOfTarget = this.visitor_parents.get(target);
+      if (parentOfTarget) {
+        // A visitor can never be given more rights than the shared pass it came from.
+        const parentAcl =
+          this.acl_overrides.get(parentOfTarget)
+          ?? this.shared_base_acl.get(parentOfTarget)
+          ?? this.peers.get(target)?.acl_mode
+          ?? 'view';
+        const capped = minAclMode(parentAcl, acl_mode);
+        this.acl_overrides.set(target, capped);
+        const peer = this.peers.get(target);
+        if (peer) peer.acl_mode = capped;
+        if (capped !== 'control') this.control_approvals.delete(target);
+      } else {
+        this.acl_overrides.set(target, acl_mode);
+        const peer = this.peers.get(target);
+        if (peer) peer.acl_mode = acl_mode;
+        if (acl_mode !== 'control') {
+          this.control_approvals.delete(target);
+        }
+        const children = this.shared_visitors.get(target);
+        if (children) {
+          for (const vid of children) {
+            if (this.revoked_actors.has(vid)) continue;
+            const vPeer = this.peers.get(vid);
+            if (!vPeer) continue;
+            const ownOverride = this.acl_overrides.get(vid);
+            const vAcl = ownOverride ? minAclMode(acl_mode, ownOverride) : acl_mode;
+            vPeer.acl_mode = vAcl;
+            if (vAcl !== 'control') this.control_approvals.delete(vid);
+            affectedUpdates.push({ actor_id: vid, acl_mode: vAcl, revoked: false });
+          }
+        }
       }
     }
     if (approve_control === true) {
@@ -823,6 +1331,7 @@ export class SurfaceRoom {
       acl_mode: this.acl_overrides.get(target) ?? this.peers.get(target)?.acl_mode ?? null,
       control_approval: this.control_approvals.get(target) ?? null,
       revoked: false,
+      ...(affectedUpdates.length ? { affected_updates: affectedUpdates } : {}),
     };
   }
 
@@ -834,7 +1343,7 @@ export class SurfaceRoom {
       throw new SurfaceValidationError('overlay event must be an object');
     }
     const surface_id = requireNonEmptyString(event.surface_id || this.active_surface_id, 'surface_id');
-    const claims = this.verifyToken(token, { surface_id, now_ms });
+    const claims = this.resolveToken(token, { surface_id, now_ms });
     const surface = this.surfaces.get(surface_id);
     if (!surface) {
       throw new SurfaceValidationError(`unknown surface_id: ${surface_id}`, 'SURFACE_NOT_FOUND');
@@ -850,7 +1359,7 @@ export class SurfaceRoom {
             ? 'erase'
             : 'draw';
 
-    const peerAcl = this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
+    const peerAcl = this.effectiveAclFor(claims);
     const isOwner = claims.is_host || claims.actor_id === surface.owner_actor;
     const acl = evaluateSurfaceAcl({
       actor_id: claims.actor_id,
@@ -967,7 +1476,7 @@ export class SurfaceRoom {
   }
 
   setLayerVisibility(token, { surface_id, target_actor_id, visible }, { now_ms = Date.now() } = {}) {
-    const claims = this.verifyToken(token, { surface_id, now_ms });
+    const claims = this.resolveToken(token, { surface_id, now_ms });
     const layerMap = this.surface_layers.get(surface_id);
     if (!layerMap) {
       throw new SurfaceValidationError(`unknown surface_id: ${surface_id}`, 'SURFACE_NOT_FOUND');
@@ -1002,7 +1511,7 @@ export class SurfaceRoom {
    * Server never receives or requires `#k`.
    */
   putFrame(token, surface_id, bytes, { content_type = 'image/jpeg', encrypted = false, envelope = null, now_ms = Date.now() } = {}) {
-    const claims = this.verifyToken(token, { surface_id, now_ms });
+    const claims = this.resolveToken(token, { surface_id, now_ms });
     const surface = this.surfaces.get(surface_id);
     if (!surface) {
       throw new SurfaceValidationError(`unknown surface_id: ${surface_id}`, 'SURFACE_NOT_FOUND');
@@ -1044,7 +1553,7 @@ export class SurfaceRoom {
       throw new SurfaceValidationError('input event must be an object');
     }
     const surface_id = requireNonEmptyString(event.surface_id || this.active_surface_id, 'surface_id');
-    const claims = this.verifyToken(token, { surface_id, now_ms });
+    const claims = this.resolveToken(token, { surface_id, now_ms });
     const surface = this.surfaces.get(surface_id);
     if (!surface) {
       throw new SurfaceValidationError(`unknown surface_id: ${surface_id}`, 'SURFACE_NOT_FOUND');
@@ -1072,7 +1581,7 @@ export class SurfaceRoom {
       throw new SurfaceValidationError(`unsupported input event kind: ${kind}`, 'INVALID_INPUT_KIND');
     }
 
-    const peerAcl = this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
+    const peerAcl = this.effectiveAclFor(claims);
     const isOwner = claims.is_host || claims.actor_id === surface.owner_actor;
     const acl = evaluateSurfaceAcl({
       actor_id: claims.actor_id,
@@ -1150,10 +1659,10 @@ export class SurfaceRoom {
     if (!payload || typeof payload !== 'object') {
       throw new SurfaceValidationError('cursor_handoff payload must be an object');
     }
-    const claims = this.verifyToken(token, { now_ms });
+    const claims = this.resolveToken(token, { now_ms });
     const surfaceId = payload.surface_id || this.active_surface_id || null;
     const surface = surfaceId ? this.surfaces.get(surfaceId) : null;
-    const peerAcl = this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
+    const peerAcl = this.effectiveAclFor(claims);
     const isOwner = claims.is_host || (surface ? claims.actor_id === surface.owner_actor : false);
 
     evaluateSurfaceAcl({
@@ -1233,7 +1742,7 @@ export class SurfaceRoom {
       allow_default_copy_link: this.allow_default_copy_link,
       active_surface_id: this.active_surface_id,
       surfaces,
-      peers: [...this.peers.values()].filter((peer) => !peer.left),
+      peers: [...this.peers.values()].filter((peer) => peer.stream_state !== 'gone'),
       last_cursor_handoff: this.last_cursor_handoff,
       transport: this.transport,
       layers: Object.fromEntries(surfaces.map((s) => [s.surface_id, this.getSurfaceLayers(s.surface_id)])),
