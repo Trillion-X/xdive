@@ -38,6 +38,8 @@ export interface MarkTextContent {
   align?: string;
   /** Direct raw text by default (false); only draws a box/bubble when explicitly true or requested by style. */
   box?: boolean;
+  height?: number;
+  step?: boolean;
 }
 
 export interface MarkHeadSpec {
@@ -333,6 +335,8 @@ function readTextContent(raw: unknown): MarkTextContent | undefined {
     fontWeight,
     align: firstText(raw, ['align', 'text_align', 'textAlign']),
     box: raw.box === true,
+    height: firstNumber(raw, ['height']),
+    step: raw.step === true,
   };
 }
 

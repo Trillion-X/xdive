@@ -5,6 +5,8 @@
 
 import type { MarkMaterialPath } from '../../../addressed-marks/read-data/addressed-marks.ts';
 import { inDots, paint, pen, type Stroke, type View } from './ink.ts';
+import { inkOf, inPaintOrder } from './ribbon.ts';
+import { isArea } from './pen.ts';
 import { el, iconButton } from './parts.ts';
 import { Sheet, layPaper, type SheetShown } from './sheet.ts';
 import type { Box, Given, PlacedItemRecord, Receiver } from './types.ts';
@@ -24,7 +26,7 @@ export interface Around {
   remove(id: string): void;
   stroke(path: MarkMaterialPath): Stroke | null;
   /** A thin line, a shape or words, as they stand on the screen. */
-  plain(draw: CanvasRenderingContext2D, path: MarkMaterialPath): void;
+  plain(draw: CanvasRenderingContext2D, path: MarkMaterialPath, edge: boolean): void;
   box(path: MarkMaterialPath): Box;
   tell(type: string, what: Record<string, unknown>): void;
   changed(): void;
@@ -363,16 +365,19 @@ export class Drawings {
     // The eraser takes from the lines, never from the ground.
     const over = ground && !lines.every(isPaint) ? el('canvas', '', { width: within.width, height: within.height }) : picture;
     const hand = pen(over);
-    for (const path of lines) {
+    const plain = (path:MarkMaterialPath, edge:boolean) => {
+      hand.save();
+      hand.setTransform(view.scale, 0, 0, view.scale, -within.left, -within.top);
+      this.page.plain(hand, path, edge);
+      hand.restore();
+    };
+    inPaintOrder(lines.map(path => ({path})), ({path}) => {
+      if (inkOf(path) && !path.text && !isArea(path) && !path.operation.body.raw.brush) plain(path,true);
+    }, ({path}) => {
       const stroke = this.page.stroke(path);
       if (stroke) paint(hand, { ...stroke, shows: 1 }, view.scale, within);
-      else {
-        hand.save();
-        hand.setTransform(view.scale, 0, 0, view.scale, -within.left, -within.top);
-        this.page.plain(hand, path);
-        hand.restore();
-      }
-    }
+      else plain(path,false);
+    });
     if (over !== picture) draw.drawImage(over, 0, 0);
     return picture;
   }

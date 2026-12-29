@@ -3,6 +3,7 @@ import type { CanvasCamera } from '../../../graph-canvas/show/types.ts';
 import { el, iconButton, wordButton } from './parts.ts';
 import type { Ink, Stroke } from './ink.ts';
 import type { Box } from './types.ts';
+import { cut, inPaintOrder, penOf } from './ribbon.ts';
 import { areaShare } from './pen.ts';
 
 type Point = readonly number[];
@@ -60,7 +61,9 @@ function near(first: Line, second: Line, reach: number) {
 }
 
 // The brush grows with the picture. A thin line stays the same width on screen.
-function halfWidth({path,stroke}: Line, zoom: number) {
+function halfWidth({path,stroke,group}: Line, zoom: number) {
+  const pen=penOf(group);
+  if (pen) return pen.half*zoom;
   return path.text ? 0 : stroke ? stroke.width*zoom/2 : (path.style?.strokeWidth ?? 3)/2;
 }
 
@@ -97,24 +100,13 @@ function places(lines: Line[], {pan_x,pan_y,zoom}: CanvasCamera): Place[] {
 
 /** Only the bit already drawn can be pointed at. */
 function visible(line: Line) {
-  const length = line.group.getAttribute('stroke-dasharray');
-  if (!length) return line.path.coordinateSet;
-  let left = parseFloat(length);
-  const set = line.path.coordinateSet, points = set.points.slice(0,1);
-  for (const next of set.points.slice(1)) {
-    const [x=0,y=0] = points.at(-1)!.values, [a=0,b=0] = next.values;
-    const size = Math.hypot(a-x,b-y);
-    if (size > left) {
-      points.push({...next, values:[x+(a-x)*left/size,y+(b-y)*left/size]});
-      break;
-    }
-    points.push(next);
-    left -= size;
-  }
-  return {...set, points, closed:false};
+  const set=line.path.coordinateSet;
+  const length=penOf(line.group)?.shown ?? parseFloat(line.group.getAttribute('stroke-dasharray') ?? '');
+  if (!Number.isFinite(length)) return set;
+  return {...set, points:cut(set.points,length), closed:false};
 }
 
-function buttonPlace(line: Line, x: number, y: number, {zoom,pan_x,pan_y}: CanvasCamera) {
+function buttonPlace(line: Line, lines: Line[], x: number, y: number, {zoom,pan_x,pan_y}: CanvasCamera) {
   const [a,b,w,h] = line.box;
   const pad = 10 + halfWidth(line,zoom);
   const left = a*zoom+pan_x-pad-28, right = (a+w)*zoom+pan_x+pad;
@@ -135,7 +127,10 @@ function buttonPlace(line: Line, x: number, y: number, {zoom,pan_x,pan_y}: Canva
   }
   const fits = options.filter(([u,v]) => u >= 0 && v >= 0 && u+28 <= innerWidth && v+28 <= innerHeight);
   const score = ([u,v]: [number,number]) => Math.hypot(u+14-x,v+14-y) + (u<x ? 6 : 0) + (v>y ? 6 : 0);
-  return fits.sort((a,b) => score(a)-score(b))[0] ?? [x+10,y-38] as [number,number];
+  const cards=lines.filter(l=>l.path.text?.box || l.path.text?.step);
+  const free=fits.filter(([u,v]) => cards.every(({box:[a,b,w,h]}) =>
+    u+28<=a*zoom+pan_x || u>=(a+w)*zoom+pan_x || v+28<=b*zoom+pan_y-2 || v>=(b+h)*zoom+pan_y));
+  return (free.length ? free : fits).sort((a,b) => score(a)-score(b))[0] ?? [x+10,y-38] as [number,number];
 }
 
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -147,16 +142,19 @@ const over = (node: Element, x: number, y: number) => {
 
 /** All lines run back from their end to their beginning, and words fade. */
 function unwind(lift: HTMLElement, wipe?: (part: number) => void) {
-  const paths = Array.from(lift.querySelectorAll('path'), p => {
+  const groups=Array.from(lift.querySelectorAll<SVGGElement>('[data-mark-ref]'));
+  const pens=groups.flatMap(group=>penOf(group) ?? []);
+  const paths = groups.filter(group=>!penOf(group)).flatMap(group=>Array.from(group.querySelectorAll('path'), p => {
     const len = p.getTotalLength();
     return {p,len,drawn:parseFloat(p.parentElement?.getAttribute('stroke-dasharray') ?? '') || len};
-  });
-  const words = lift.querySelectorAll('text, path[fill]:not([fill="none"])');
+  }));
+  const words = lift.querySelectorAll('text, rect, [data-mark-ref] > path[stroke][fill]:not([fill="none"])');
   const start = performance.now();
   const step = (now: number) => {
     const part = 1-(now-start)/240;
     if (part <= 0) lift.remove();
     if (!lift.isConnected) return;
+    for (const pen of pens) pen.draw(Math.min(1,part)*pen.shown);
     for (const {p,len,drawn} of paths) p.style.strokeDasharray = (Math.min(1,part)*drawn)+' '+(len+1);
     words.forEach(node => node.setAttribute('opacity',String(Math.min(1,part))));
     wipe?.(Math.min(1,part));
@@ -362,7 +360,7 @@ export class DrawingHand {
     if (isNew) this.drop();
     const held = this.held = {ref,refs:this.held?.refs ?? this.together(line),x,y};
     const close = this.close ??= iconButton('Close','Take it off',() => this.take(),{className:'sl-ink-close'});
-    const [left,top] = buttonPlace(line,x,y,this.editor.camera());
+    const [left,top] = buttonPlace(line,this.lines,x,y,this.editor.camera());
     close.style.left = Math.max(0,Math.min(left,innerWidth-28))+'px';
     close.style.top = Math.max(0,Math.min(top,innerHeight-28))+'px';
     if (isNew) this.controls.append(close);
@@ -382,12 +380,16 @@ export class DrawingHand {
     const lift = this.lift ??= el('div','sl-lift');
     const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
     svg.classList.add('sl-marks-svg');
-    for (const {group} of lines) {
+    const move = (group:SVGGElement) => {
       const place = document.createComment('');
       group.replaceWith(place);
       this.returns.set(group,place);
       svg.append(group);
     }
+    inPaintOrder(lines, ({group}) => {
+      const pen=penOf(group);
+      if (pen) move(pen.edge);
+    }, ({group}) => move(group));
     lift.replaceChildren(svg);
     const painted = new Set(lines.flatMap(l => l.stroke ? [l.stroke] : []));
     this.wipe = this.editor.ink.separate(this.strokes,painted,lift);

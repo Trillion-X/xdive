@@ -283,6 +283,24 @@ body[data-interactive=false] #screen-layer-root,
   z-index: 20;
   pointer-events: none;
 }
+:root {
+  --sl-pen-card: #fff;
+  --sl-pen-words: #171719;
+  --sl-pen-shade: rgba(0, 0, 0, 0.14);
+  --sl-pen-near: rgba(0, 0, 0, 0.06);
+  --sl-pen-cover: #dcdce1;
+  --sl-pen-eye: #5b5b64;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sl-pen-card: #171719;
+    --sl-pen-words: #fafafa;
+    --sl-pen-shade: rgba(0, 0, 0, 0.42);
+    --sl-pen-near: rgba(0, 0, 0, 0.24);
+    --sl-pen-cover: #3a3a40;
+    --sl-pen-eye: #b5b5be;
+  }
+}
 .sl-ink {
   position: absolute;
   z-index: 15;

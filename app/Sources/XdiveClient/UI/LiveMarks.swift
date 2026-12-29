@@ -128,7 +128,8 @@ public final class LiveMark: Identifiable {
     fileprivate let atCount: Int
     fileprivate let stay: Double?
     var color = ""
-    var width = 0.0
+    fileprivate let pen: MarkInkRows
+    fileprivate static let labelSize: CGFloat = 14
     var layer: String?
     fileprivate var batch = ""
     var sent: (part: Double, alpha: Double)?
@@ -144,7 +145,7 @@ public final class LiveMark: Identifiable {
     fileprivate var cover: SecureFieldMask.Cover?
 
     fileprivate init(id: String, by: String, name: String, kind: MarkKind, path: String?, view: CGSize?, text: String?, number: Int?, says: String,
-                     colour: Int, shape: MarkShape, thing: CGRect, toRect: CGRect?, spots: [MarkSpot], atCount: Int, stay: Double?) {
+                     colour: Int, pen: MarkInkRows, shape: MarkShape, thing: CGRect, toRect: CGRect?, spots: [MarkSpot], atCount: Int, stay: Double?) {
         self.id = id
         self.by = by
         self.name = name
@@ -155,6 +156,7 @@ public final class LiveMark: Identifiable {
         self.number = number
         self.says = says
         self.colour = colour
+        self.pen = pen
         self.shape = shape
         self.thing = thing
         self.toRect = toRect
@@ -180,11 +182,15 @@ public final class LiveMark: Identifiable {
             row["areas"] = shape.areas.map { [$0.minX, $0.minY, $0.width, $0.height] }
             row["cover"] = shape.covers
             row["color"] = color
-            row["width"] = width
+            row["ink"] = [
+                "width": pen.width, "pressure": pen.pressure, "taper": pen.taper, "thin_ends": pen.thinEnds,
+                "edge": pen.casing.light, "edge_width": pen.casingWidth,
+                "shadow": ["colour": pen.shadow.colour.light, "radius": pen.shadow.radius, "y": pen.shadow.y] as [String: Any],
+            ] as [String: Any]
             row["layer"] = layer
             var labels = [[Any]]()
-            if let number { labels.append([String(number), thing.minX - 10, thing.minY - 10, 20]) }
-            if let text, let at = labelAt { labels.append([text, at.x, at.y, 16, wordsSize.width]) }
+            if let number { labels.append([String(number), thing.minX - 12, thing.minY - 12, 13, 24, 24, "step"]) }
+            if let text, let at = labelAt { labels.append([text, at.x, at.y, Self.labelSize, wordsSize.width, wordsSize.height]) }
             row["labels"] = labels
         }
         changed = false
@@ -302,14 +308,15 @@ public final class LiveMarks {
         let thing = mark.at.isEmpty ? noteRect() : mark.at.map(\.rect).reduce(CGRect.null) { $0.union($1) }
         let toRect = mark.to?.rect
         let shape = build(kind: mark.kind, path: mark.path, view: mark.view, seed: mark.id, thing: thing, to: toRect), who = who?(mark.by)
+        var pen = look.ink
+        if let width = mark.width { pen.width = width }
         let made = LiveMark(id: mark.id, by: mark.by, name: who?.name ?? mark.by, kind: mark.kind, path: mark.path, view: mark.view, text: mark.text,
-                            number: mark.number, says: mark.says, colour: who?.colour ?? 0, shape: shape, thing: thing,
+                            number: mark.number, says: mark.says, colour: who?.colour ?? 0, pen: pen, shape: shape, thing: thing,
                             toRect: toRect, spots: mark.at + (mark.to.map { [$0] } ?? []), atCount: mark.at.count, stay: mark.seconds)
         let shade = colours.indices.contains(made.colour) ? colours[made.colour].light : "#3478ea"
-        made.color = shape.covers ? look.cover.surface.light : mark.color ?? shade
-        made.width = mark.width ?? look.ink.width
+        made.color = mark.color ?? shade
         made.layer = mark.layer
-        made.wordsSize = mark.text.map { MarkWords.size($0, card: card, fontSize: 16) } ?? .zero
+        made.wordsSize = mark.text.map { MarkWords.size($0, card: card, fontSize: LiveMark.labelSize, maxLines: look.label.lines) } ?? .zero
         made.around = around.map { $0.offsetBy(dx: -thing.minX, dy: -thing.minY) }
         made.cover = mark.cover
         return made
@@ -534,13 +541,14 @@ extension MarkShape {
 /// Where the words of a mark go, and how large they are.
 enum MarkWords {
     /// The box the words take, as a cursor's card draws its words: one line while they fit, more lines up to the card's width.
-    static func size(_ text: String, card: CursorCardRows, fontSize: CGFloat? = nil) -> CGSize {
+    static func size(_ text: String, card: CursorCardRows, fontSize: CGFloat? = nil, maxLines: Int? = nil) -> CGSize {
         let sides = CGFloat(card.padding + card.wordsLeading)
         let most = CGFloat(card.maxWidth) - sides * 2
         let font = NSFont.systemFont(ofSize: fontSize ?? CGFloat(card.name.size), weight: weight(card.word.weight))
         let box = (text as NSString).boundingRect(with: CGSize(width: most, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin],
                                                   attributes: [.font: font])
-        let lines = ceil(box.height) + CGFloat(card.wordsLeading) * 2
+        let limit = maxLines.map { CGFloat($0) * ceil(font.ascender - font.descender + font.leading) } ?? .greatestFiniteMagnitude
+        let lines = min(ceil(box.height), limit) + CGFloat(card.wordsLeading) * 2
         return CGSize(width: ceil(min(box.width, most)) + sides * 2, height: max(CGFloat(card.height), lines))
     }
 

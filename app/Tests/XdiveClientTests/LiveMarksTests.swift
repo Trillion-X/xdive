@@ -86,6 +86,34 @@ final class MarkCount: @unchecked Sendable {
         #expect(rows.filter { $0["save"] as? Bool == true }.count == 1)
     }
 
+    @Test func theFrameKeepsThePenAndPlacesTheStepAndWords() throws {
+        let day = MarkDay()
+        let words = "Send the message"
+        var rows = [[String: Any]]()
+        day.marks.layer = { rows += $0 }
+        day.marks.show([NewMark(id: "ring", by: "pen", kind: .circle, at: [MarkDay.spot(100, 120)],
+                                text: words, number: 2, says: words, width: 6)], now: day.now)
+        day.pass(3)
+        let saved = try #require(rows.last)
+        #expect(JSONSerialization.isValidJSONObject(saved))
+        let ink = try #require(saved["ink"] as? [String: Any])
+        #expect(ink["width"] as? Double == 6)
+        #expect(ink["pressure"] as? Double == MarkDay.look.ink.pressure)
+        #expect(ink["edge_width"] as? Double == MarkDay.look.ink.casingWidth)
+        #expect(ink["thin_ends"] as? Double == MarkDay.look.ink.thinEnds)
+        let labels = try #require(saved["labels"] as? [[Any]])
+        try #require(labels.count == 2 && labels[0].count == 7 && labels[1].count == 6)
+        #expect(labels[0][0] as? String == "2")
+        #expect(labels[0][1] as? CGFloat == 88)
+        #expect(labels[0][2] as? CGFloat == 108)
+        #expect(labels[0][6] as? String == "step")
+        let size = MarkWords.size(words, card: MarkDay.card, fontSize: 14)
+        #expect(labels[1][3] as? CGFloat == 14)
+        #expect(labels[1][4] as? CGFloat == size.width)
+        #expect(labels[1][5] as? CGFloat == size.height)
+        #expect(size != MarkWords.size(words, card: MarkDay.card, fontSize: 16))
+    }
+
     @Test func marksOfOneAIAreDrawnOneAfterAnother() {
         let day = MarkDay()
         day.marks.lead = nil

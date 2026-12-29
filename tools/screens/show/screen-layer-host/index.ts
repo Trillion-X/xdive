@@ -71,7 +71,8 @@ import { DrawingBar, STARTER_STICKER_CATALOG, colourOf, resolveStickerAssetUrl }
 import { layersPanel, morePanel, replayPanel, type LayersShown, type PanelCallbacks } from './panels.ts';
 import { LiveBridgeTransport } from './bridge.ts';
 import { el, iconButton, onDrag, onInterruption, penPointer, wordButton } from './parts.ts';
-import { areaShare, penBody, type PenFrame } from './pen.ts';
+import { felt, inkOf, inPaintOrder, penOf, travel } from './ribbon.ts';
+import { areaShare, isArea, panel, penBody, type PenFrame } from './pen.ts';
 import { Steps } from './steps.ts';
 import { playFeel, wakeFeelSound, type FeelTone } from '../../../ui/show/feel/play-feel';
 import type {
@@ -152,9 +153,10 @@ function layout(path: MarkMaterialPath) {
   const known = layouts.get(path);
   if (known) return known;
   const text = path.text!;
-  const size = text.fontSize ?? path.style?.fontSize ?? 28;
+  if (text.step) return {rows:[text.content],width:24,height:24,step:24};
+  const size = text.fontSize ?? path.style?.fontSize ?? (text.box ? 14 : 28);
   const step = size * 1.25;
-  const limit = text.maxWidth ?? Infinity;
+  const limit = text.box ? Math.min(text.maxWidth ?? 264,264)-22 : text.maxWidth ?? Infinity;
   const canvas = measure ??= document.createElement('canvas').getContext('2d')!;
   canvas.font = (text.fontWeight ?? 500) + ' ' + size + 'px system-ui';
   const width = (line: string) => canvas.measureText(line).width;
@@ -172,6 +174,18 @@ function layout(path: MarkMaterialPath) {
     if (line) rows.push(line);
   }
   const result = {rows, width: Math.max(size, ...rows.map(width)), height: step * rows.length, step};
+  if (text.box) {
+    result.width = Math.min(264,text.maxWidth ?? result.width+22);
+    result.height = Math.max(30,text.height ?? Math.min(4,rows.length)*step+14);
+    const count = Math.min(4,Math.max(1,Math.round((result.height-14)/step)));
+    if (rows.length>count) {
+      rows.length=count;
+      const last=Array.from(rows[count-1]!);
+      while (last.length && width(last.join('')+'…')>limit) last.pop();
+      rows[count-1]=last.join('')+'…';
+    }
+    result.step=(result.height-14)/rows.length;
+  }
   layouts.set(path, result);
   return result;
 }
@@ -185,7 +199,8 @@ function boxOf(path: MarkMaterialPath): Box {
     [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)];
   }
   const words = path.text && layout(path);
-  const box: Box = [left, top, right - left + (words?.width ?? 1), bottom - top + (words?.height ?? 1)];
+  const pad = isArea(path) ? 0 : 1;
+  const box: Box = [left, top, right - left + (words?.width ?? pad), bottom - top + (words?.height ?? pad)];
   boxes.set(path, box);
   return box;
 }
@@ -519,7 +534,7 @@ export class ScreenLayerHostApp {
       put: (item) => this.putItem(item),
       remove: (id) => this.removeItem(id),
       stroke: (path) => this.strokeOf(path),
-      plain: (draw, path) => this.drawPlain(draw, path),
+      plain: (draw, path, edge) => this.drawPlain(draw, path, edge),
       box: boxOf,
       tell: (type, what) => this.emit(type, what),
       changed: () => this.renderAll(),
@@ -1994,10 +2009,11 @@ export class ScreenLayerHostApp {
     if (rows.every(row => !row.lines && !row.gone && !row.save && row.alpha > 0 &&
         !this.stopped.has(row.id) && this.moving.get(row.id)?.[0]?.path.madeBy === row.by)) {
       for (const row of rows) {
-        for (const {path,group} of this.moving.get(row.id)!) {
-          Object.assign(path.operation.raw,{part:row.part,alpha:row.alpha});
-          this.progress(path,group);
-        }
+        const parts = this.moving.get(row.id)!;
+        const raw = parts[0]!.path.operation.raw;
+        const sameAlpha = raw.alpha === row.alpha;
+        Object.assign(raw,{part:row.part,alpha:row.alpha});
+        for (const {path,group} of parts) this.progress(path,group,sameAlpha);
       }
       this.drawingHand.progress();
       return;
@@ -3093,7 +3109,7 @@ export class ScreenLayerHostApp {
 
   private renderMarks(): void {
     this.moving.clear();
-    const groups: SVGGElement[] = [];
+    const groups: {path:MarkMaterialPath; group:SVGGElement}[] = [];
     let selected: [MarkMaterialPath, [number, number]] | undefined;
     const lines: Line[] = [];
     const dragging = new Set(this.moveMarkDrag ? this.family(this.moveMarkDrag.ref).map(p => p.ref) : []);
@@ -3112,7 +3128,7 @@ export class ScreenLayerHostApp {
       if (stroke && (strokes.length > 0 || !stroke.rubs)) strokes.push(stroke);
       if (!bodyOf(path).rubs) {
         const group = this.groupOf(path, by, Boolean(stroke));
-        groups.push(group);
+        groups.push({path,group});
         if (path.operation.raw.transient) {
           const parts = this.moving.get(path.operation.id) ?? [];
           parts.push({path,group});
@@ -3123,10 +3139,15 @@ export class ScreenLayerHostApp {
       }
     }
     let next: Node | null = this.marksSvgEl.firstChild;
-    for (const group of [...groups, this.draftGroupEl]) {
+    const place = (group:SVGGElement) => {
       if (group === next) next = next.nextSibling;
       else this.marksSvgEl.insertBefore(group, next);
     }
+    inPaintOrder(groups, ({group}) => {
+      const pen=penOf(group);
+      if (pen) place(pen.edge);
+    }, ({group}) => place(group));
+    place(this.draftGroupEl);
     while (next) {
       const gone = next;
       next = next.nextSibling;
@@ -3186,7 +3207,8 @@ export class ScreenLayerHostApp {
     const isSelected = path.ref === this.state.selectedMarkRef;
     const key = JSON.stringify([
       by, isPainted, isSelected, this.showsAs(path), points.length, points[0]?.values, points.at(-1)?.values, closed, path.style?.id, colourOf(path.style ?? undefined),
-      path.operation.raw.transient ? points : null, path.style?.fill, path.style?.fillOpacity,
+      path.operation.raw.transient, path.operation.raw.transient || inkOf(path) ? points : null,
+      inkOf(path), path.operation.raw.cover, path.style?.fill, path.style?.fillOpacity,
       path.style?.strokeWidth, path.style?.strokeOpacity, path.text, path.head, path.madeBy, path.layerPath, layer?.look_ref, layer?.accent, layer?.theme,
     ]);
     const known = this.groups.get(path.ref);
@@ -3196,32 +3218,43 @@ export class ScreenLayerHostApp {
     return group;
   }
 
-  private progress(path: MarkMaterialPath, group: SVGGElement) {
+  private progress(path: MarkMaterialPath, group: SVGGElement, sameAlpha = false) {
+    const part = Number(path.operation.raw.part ?? 1);
+    const pen = penOf(group);
+    if (pen) {
+      const {before,total,length} = travel(path);
+      const drawn = part>=1 ? length : Math.min(length,Math.max(0,total*part-before));
+      // The tip passes only a few strokes in a frame. Leave the rest alone.
+      if (sameAlpha && length && drawn===pen.shown) return;
+      const opacity = part<1 && total*part<=before ? '0' : String(this.showsAs(path));
+      group.style.opacity = pen.edge.style.opacity = opacity;
+      pen.shown = drawn;
+      pen.draw(drawn);
+      return;
+    }
     const opacity = String(this.showsAs(path));
     group.setAttribute('opacity',opacity);
     group.style.opacity = opacity;
     group.removeAttribute('stroke-dasharray');
-    const part = Number(path.operation.raw.part ?? 1);
     if (path.coordinateSet.closed && path.style?.fill) {
       const share = areaShare(path);
+      if (isArea(path)) {
+        group.querySelector('rect')!.setAttribute('width',String(boxOf(path)[2]*share));
+        if (!share) group.style.opacity = '0';
+        return;
+      }
       const left = boxOf(path)[0];
       group.setAttribute('transform','translate('+left*(1-share)+' 0) scale('+share+' 1)');
       if (!share) group.style.opacity = '0';
-    } else if (part < 1) {
-      let before = 0, total = 0, length = 0;
-      for (const set of path.operation.body.coordinateSets) {
-        const points = set.points;
-        let distance = 0;
-        for (let i = 1; i < points.length; i++) {
-          const [x, y] = points[i]!.values, [a, b] = points[i - 1]!.values;
-          distance += Math.hypot(x - a, y - b);
-        }
-        if (set.id === path.coordinateSet.id) { before = total; length = distance }
-        total += distance;
+    } else if (part<1) {
+      if (path.text) {
+        group.style.opacity='0';
+        return;
       }
-      const drawn = total * part - before;
-      if (drawn <= 0 || path.text) group.style.opacity = '0';
-      else if (drawn < length) group.setAttribute('stroke-dasharray', drawn + ' ' + (length * 2));
+      const {before,total,length}=travel(path);
+      const drawn=total*part-before;
+      if (drawn<=0) group.style.opacity='0';
+      else if (drawn<length) group.setAttribute('stroke-dasharray',drawn+' '+length*2);
     }
   }
 
@@ -3243,6 +3276,18 @@ export class ScreenLayerHostApp {
     const stroke = colourOf(path.style ?? undefined);
     const strokeWidth = path.style?.strokeWidth ?? 3;
     const opacity = path.style?.strokeOpacity ?? 1;
+
+    if (path.text?.box || path.text?.step || isArea(path)) {
+      const [x,y,w,h]=boxOf(path);
+      panel(g,path,[x+dx,y+dy,w,h],stroke,
+        path.text?.step ? this.rgb(stroke) : undefined,path.text && layout(path));
+      return g;
+    }
+    const ink=inkOf(path);
+    if (ink && !path.text && !isPainted) {
+      felt(path,all,ink).show(g,stroke);
+      return g;
+    }
 
     if (path.text) {
       const anchor = all[0];
@@ -3294,11 +3339,18 @@ export class ScreenLayerHostApp {
   }
 
   /** A thin line, or words, on a picture for somebody. */
-  private drawPlain(draw: CanvasRenderingContext2D, path: MarkMaterialPath): void {
+  private drawPlain(draw: CanvasRenderingContext2D, path: MarkMaterialPath, edge: boolean): void {
     const [red, green, blue] = this.rgb(colourOf(path.style ?? undefined));
     draw.globalAlpha = path.style?.strokeOpacity ?? 1;
     draw.fillStyle = draw.strokeStyle = `rgb(${red}, ${green}, ${blue})`;
     const { points, closed } = path.coordinateSet;
+    if (path.text?.box || path.text?.step || isArea(path)) {
+      panel(draw,path,boxOf(path),String(draw.strokeStyle),
+        [red,green,blue],path.text && layout(path));
+      return;
+    }
+    const ink=inkOf(path);
+    if (ink && !path.text) return felt(path,points,ink).paint(draw,edge);
     if (path.text) {
       const font = path.text.fontFamily ?? path.style?.fontFamily ?? 'system-ui';
       draw.font = `${path.text.fontWeight ?? 500} ${path.text.fontSize ?? path.style?.fontSize ?? 28}px "${font}", system-ui, sans-serif`;
