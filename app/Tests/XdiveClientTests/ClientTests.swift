@@ -74,7 +74,7 @@ import Testing
         let me = ProcessInfo.processInfo.processIdentifier
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: me)
         let out = Executor(mode: .background).executeElement(.pressElement(n: 1), node: AXNode.application(pid: me), expected: snap, mapping: nil)
-        #expect(out.error == "off_target_element" && out.planned.isEmpty)
+        #expect(out.error == Executor.ownWindows && out.planned.isEmpty)
     }
 
     @Test func driveTypeIntoElementNeverSendsKeysToAnotherApp() {
@@ -110,6 +110,7 @@ import Testing
         let poster = RecordingPoster()
         let e = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
         e.frontmostPID = front
+        e.whoHasTheKeys = front
         e.frontmostWait = 0
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = alive
@@ -125,7 +126,7 @@ import Testing
         #expect(poster.log.isEmpty && e.postedCount == 0)
         // A process that took the bound one's place (same pid, restarted) is not the target either.
         let (r, rec) = privateDrive(front: { 42 }, alive: { _ in false })
-        #expect(r.execute(.type(text: "x"), mapping: nil).error == Executor.keysOffTarget && rec.log.isEmpty)
+        #expect(r.execute(.type(text: "x"), mapping: nil).error == Executor.copyGone && rec.log.isEmpty)
     }
 
     @Test func privateDriveStopsTypingWhenFocusMovesBetweenChunks() {
@@ -146,6 +147,7 @@ import Testing
             let poster = RecordingPoster(), e = Executor(mode: .drive, poster: poster)
             e.appName = { [42: "Notes", 999: "Mail"][$0] }
             e.frontmostPID = front
+            e.whoHasTheKeys = { nil }
             return (e, poster)
         }
         let (e, _) = drive { 42 }
@@ -191,7 +193,7 @@ import Testing
     func executor(_ mode: InputMode) -> (Executor, RecordingPoster) {
         let poster = RecordingPoster()
         let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
-        e.frontmostPID = { 42 }
+        (e.frontmostPID, e.whoHasTheKeys) = ({ 42 }, { 42 })
         e.frontmostWait = 0
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = { _ in true }
@@ -406,6 +408,7 @@ import Testing
         }
         let poster = FailingPoster()
         let ex = Executor(mode: .drive, poster: poster)
+        ex.whoHasTheKeys = { nil }
         #expect(!ex.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
         #expect(poster.sent.map(\.kind) == [.keyDown, .keyUp])
         #expect(ex.held.isEmpty)

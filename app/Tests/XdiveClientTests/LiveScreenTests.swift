@@ -439,6 +439,16 @@ import Testing
         #expect(!viewer.screen.isShown)
     }
 
+    /// Two running copies of an app look alike. A click goes to the one that was in the look it is about.
+    @Test func eachLookKnowsWhichCopyOfAnAppItShowed() throws {
+        let viewer = Viewer(), whose = NSObject(), copies = [ProcessIdentity(pid: 41, startSec: 1, startUsec: 0), ProcessIdentity(pid: 42, startSec: 2, startUsec: 0)]
+        let looks = try copies.map {
+            try #require(viewer.screen.show(Self.picture(), of: Self.area, app: $0, changed: nil, cover: [], shownAt: 1, missed: 0, for: whose))
+        }
+        #expect(looks.map { viewer.screen.mapping(of: $0)?.app } == copies)
+        #expect(CapturedFrame(jpeg: Data(), seq: 1, ts: 0, width: 10, height: 10, display: Self.area, app: copies[1]).mapping.app == copies[1])
+    }
+
     @Test func aPlaceIsStaleOnceItChangedAndTheAICouldHaveSeenThat() {
         let viewer = Viewer(), whose = NSObject()
         let show = { (now: Double) in viewer.screen.show(Self.picture(), of: Self.area, changed: nil, cover: [], shownAt: 1, missed: 0, for: whose, now: now) }

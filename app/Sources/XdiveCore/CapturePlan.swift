@@ -48,23 +48,50 @@ public enum CaptureSource: String, Equatable, Sendable {
         }
     }
 
-    /// One window as ScreenCaptureKit lists it.
+    /// One window as macOS lists it (Quartz global points).
     public struct Window: Equatable, Sendable {
+        public var id: UInt32
         public var pid: Int32
         public var onScreen: Bool
         public var layer: Int
-        public init(pid: Int32, onScreen: Bool, layer: Int) {
-            self.pid = pid
-            self.onScreen = onScreen
-            self.layer = layer
+        public var x, y, w, h: Double
+        public init(id: UInt32 = 0, pid: Int32, onScreen: Bool, layer: Int, x: Double = 0, y: Double = 0, w: Double = 0, h: Double = 0) {
+            (self.id, self.pid, self.onScreen, self.layer) = (id, pid, onScreen, layer)
+            (self.x, self.y, self.w, self.h) = (x, y, w, h)
+        }
+
+        /// A window as a person means it: an ordinary one that isn't behind the menu bar. macOS keeps strips without a title there
+        /// for an app, on the same layer as its windows, and one of them can count as on screen while the app's windows do not.
+        /// `menuBars`: what is on the menu bar's level. Some apps lay a larger window there, so the lowest at that edge counts.
+        func isReal(_ menuBars: [Window]) -> Bool {
+            let midX = x + w / 2
+            let bar = menuBars.filter { $0.y == y && $0.x <= midX && midX < $0.x + $0.w }.map(\.h).min() ?? 0
+            return layer == 0 && (bar == 0 || h / 2 >= bar)
+        }
+
+        /// The area a picture of this window alone shows.
+        public func area(on d: DisplayGeometry) -> DisplayGeometry {
+            DisplayGeometry(id: d.id, x: x, y: y, widthPt: w, heightPt: h, scale: d.scale)
         }
     }
 
-    /// The target is capturable only when the exact process (by pid, so a
-    /// second instance of the same app does not count) has a normal window on
-    /// screen. Off-screen windows would capture as black at best.
-    public static func capturable(pid: Int32, windows: [Window]) -> Bool {
-        windows.contains { $0.pid == pid && $0.onScreen && $0.layer == 0 }
+    /// The target's windows in view, in the order of `windows`: only of the
+    /// exact process (by pid, so a second instance of the same app does not count).
+    public static func inView(pid: Int32, windows: [Window], menuBars: [Window]) -> [Window] {
+        windows.filter { $0.pid == pid && $0.onScreen && $0.isReal(menuBars) }
+    }
+
+    /// Whether the target has a window in view.
+    public static func capturable(pid: Int32, windows: [Window], menuBars: [Window] = []) -> Bool {
+        !inView(pid: pid, windows: windows, menuBars: menuBars).isEmpty
+    }
+
+    /// The one window to show of a target that has none in view, because it is on another desktop: the first that accessibility
+    /// names (`named`: the main one, the one with the focus, then the others), else the frontmost. `putAway`: those in the Dock.
+    /// Nothing is drawn in them, so their picture would be an old one.
+    public static func elsewhere(pid: Int32, windows: [Window], menuBars: [Window], named: [UInt32], putAway: [UInt32] = []) -> Window? {
+        let its = windows.filter { $0.pid == pid && !$0.onScreen && $0.isReal(menuBars) && $0.w >= 16 && $0.h >= 16 && !putAway.contains($0.id) }
+        return named.lazy.compactMap { id in its.first { $0.id == id } }.first ?? its.first
     }
 
     /// The crop around the target's windows (the same windows the mask

@@ -53,7 +53,7 @@ final class LivePictures {
 
     private func put(_ picture: PictureGate.Picture, cover: [LiveArea], everywhere: Bool) {
         let isAll = everywhere || lost > 0 || picture.changed == nil
-        let number = screen.show(picture.pixels, of: picture.area, changed: isAll ? nil : picture.changed, cover: cover,
+        let number = screen.show(picture.pixels, of: picture.area, app: gate.bound(), changed: isAll ? nil : picture.changed, cover: cover,
                                  shownAt: picture.shownAt, missed: lost, for: self)
         last = (picture, cover, gate.now(), isAll && number != nil)
         guard let number else { return }

@@ -178,6 +178,7 @@ import XdiveCore
         tracker.clock = { t }
         let e = Executor(mode: .drive, poster: RecordingPoster())
         e.injected = tracker
+        e.whoHasTheKeys = { nil }
         _ = e.execute(.press(keys: ["return"]), mapping: nil)
         #expect(tracker.posting)
         t += 1

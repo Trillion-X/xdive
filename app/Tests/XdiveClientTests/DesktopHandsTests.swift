@@ -12,7 +12,7 @@ extension Executor {
     /// The Finder runs on every Mac, but macOS can lose its list of what runs (second Mac, Dec 25 2026).
     func aimAtAMadeUpApp() {
         targetApp = "Made-up Mail"
-        programOf = { $0 == "Made-up Mail" ? Self.madeUpApp : nil }
+        copiesOf = { $0 == "Made-up Mail" ? [Self.madeUpApp] : [] }
     }
 }
 
@@ -92,7 +92,7 @@ extension Executor {
         executor.preferAX = false
         executor.isClosed = { _ in false }
         executor.appKeys = AppKeys()
-        executor.programOf = { _ in Executor.madeUpApp }
+        executor.copiesOf = { _ in [Executor.madeUpApp] }
         let choose = #"{"target_app":"Mail","actor_session":"one"}"#
         try session.applySessionConfigure(JSONDecoder().decode(SessionConfigure.self, from: Data(choose.utf8)))
         session.work.sync {}
@@ -422,6 +422,7 @@ extension Executor {
         var windows: [(title: String, frame: CGRect, id: CFHashCode)] = [("Its page", mail.frame, 1), ("The person's letter", mail.frame, 2)], cursor = 0
         var frontmost: pid_t = mode == .drive ? 7 : 1
         (executor.preferAX, executor.appKeys, executor.frontmostPID) = (false, AppKeys(), { frontmost })
+        executor.whoHasTheKeys = { frontmost }
         executor.hasWindow = { _ in true }
         (executor.windowsOf, executor.cursorsWindow) = ({ _ in windows }, { _ in windows[cursor] })
         (executor.personPause, executor.personClick) = ({ 9 }, { 9 })
@@ -495,7 +496,7 @@ extension Executor {
             #expect(out.observed["away"] == (isInView ? nil : "true") && out.observed["app"] == (isInView ? nil : "Dia"))
             // The next click by its place is looked up again.
             let sent = poster.log.count
-            (executor.targetApp, executor.programOf) = ("Another", { _ in 999_904 })
+            (executor.targetApp, executor.copiesOf) = ("Another", { _ in [999_904] })
             #expect(executor.execute(.click(x: 600, y: 400, button: .left, count: 1), mapping: mapping).ok)
             #expect(poster.log.count > sent && poster.log.dropFirst(sent).allSatisfy { $0.1 == .process(999_904) })
         }

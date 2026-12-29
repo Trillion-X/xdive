@@ -28,7 +28,10 @@ public struct CapturedFrame: Sendable {
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
 
-    public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
+    /// The running copy of the app it shows, nil for a whole screen.
+    public var app: ProcessIdentity?
+
+    public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display, app: app) }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
@@ -89,6 +92,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// never sent to the brain.
     public var onLog: ((String) -> Void)?
     var stream: SCStream?
+    /// The one that is being started.
+    private var coming: SCStream?
     /// A picture on its way is as urgent as drawing one: on a busy Mac it would wait behind builds otherwise.
     let queue = DispatchQueue(label: "ai.xdive.capture", qos: .userInteractive)
     var gate = FrameGate()
@@ -150,12 +155,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     /// The target's SCRunningApplication, matched by pid, when that process
-    /// has a normal window on screen (all of its windows are searched).
+    /// has a window, in view or on another desktop.
     static func capturableApp(pid: pid_t, in content: SCShareableContent) -> SCRunningApplication? {
-        let wins = content.windows.compactMap { w in
-            w.owningApplication.map { CaptureSource.Window(pid: $0.processID, onScreen: w.isOnScreen, layer: w.windowLayer) }
-        }
-        guard CaptureSource.capturable(pid: pid, windows: wins) else { return nil }
+        guard !windowBounds(pid: pid).isEmpty else { return nil }
         return content.applications.first { $0.processID == pid }
     }
 
@@ -170,7 +172,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     func ended(_ app: pid_t) { queue.async { if self.bound?.pid == app, !self.stopped { self.appExited() } } }
 
     private func begin() async throws {
-        queue.sync { (hasBegun, switching, pace) = (true, true, max(1, live?.screen.wish ?? 1)) }
+        queue.sync {
+            (hasBegun, switching, pace) = (true, true, max(1, live?.screen.wish ?? 1))
+            filterGeneration &+= 1
+        }
         wireMaskLog()
         var content = try await ScreenCapturer.screenContent()
         // A just-launched app can take a moment to appear in the shareable
@@ -195,18 +200,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             throw NSError(domain: "xdive", code: 4, userInfo: [NSLocalizedDescriptionKey: "this app keeps your passwords, so no AI sees it"])
         }
         let plan = CaptureSource.choose(mode: options.mode, targetApp: options.targetApp, appCapturable: targetApp != nil)
-        if plan == .refuse {
-            let why = options.targetApp.map { "target app '\($0)' has no capturable window; not capturing anything else" }
-                ?? "Private mode needs an app to share; not capturing anything"
-            throw NSError(domain: "xdive", code: 2, userInfo: [NSLocalizedDescriptionKey: why])
-        }
+        let noWindow = NSError(domain: "xdive", code: 2, userInfo: [NSLocalizedDescriptionKey:
+            options.targetApp.map { "target app '\($0)' has no capturable window; not capturing anything else" }
+                ?? "Private mode needs an app to share; not capturing anything"])
+        if plan == .refuse { throw noWindow }
         // With a target app, capture the display that holds its first
-        // on-screen window (it may live on a secondary display).
+        // window in view (it may live on a secondary display), else the one
+        // that holds its window on another desktop.
         var displayID = options.displayID
-        if let app = targetApp, let w = content.windows.first(where: {
-            $0.owningApplication?.processID == app.processID && $0.isOnScreen && $0.windowLayer == 0
-        }), let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
-            displayID = d.displayID
+        if let pid = targetApp?.processID {
+            let seen = Set(Self.windowsInView(pid: pid).map(\.id)), its = seen.isEmpty ? Self.windowElsewhere(pid: pid).map { [$0.id] } ?? [] : seen
+            if let w = content.windows.first(where: { its.contains($0.windowID) }),
+               let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
+                displayID = d.displayID
+            }
         }
         guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? (options.isOnlyThatDisplay ? nil : content.displays.first) else {
             throw NSError(domain: "xdive", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
@@ -219,12 +226,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             // Bind to this process instance (pid + start time) for the whole
             // capture; a later owner of the same pid is never captured.
             guard let app = targetApp, let id = ProcessIdentity.of(app.processID), bound == nil || bound == id else { throw Self.stoppedError }
-            filter = Self.appFilter(scDisplay, app: app)
+            guard let its = Self.show(app, on: scDisplay, in: content, crop: options.cropToTarget), let only = its.filter else { throw noWindow }
+            filter = only
             bound = id
+            display = its.area
+            alone = its.alone.map(watched)
             // Crop only here, to the process matched and bound above.
             if options.cropToTarget {
                 targetPID = id.pid
-                if let r = Self.appRegion(pid: id.pid, in: fullDisplay) { display = r }
                 onLog?("capture region \(Self.describe(display)); windows: \(Self.regionWindows(pid: id.pid))")
             }
         case .display:
@@ -238,17 +247,40 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
-        let s = SCStream(filter: filter, configuration: configuration(for: display), delegate: self)
+        try await run(filter)
+    }
+
+    /// The last step of every beginning: what the pictures show is set by now, so the first one already is of the right place.
+    private func run(_ filter: SCContentFilter) async throws {
+        let s = SCStream(filter: filter, configuration: configuration(), delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if stopped { throw Self.stoppedError }
-        try await s.startCapture()
+        queue.sync { coming = s }
+        do { try await s.startCapture() } catch {
+            queue.sync { if coming === s { coming = nil } }
+            throw error
+        }
         queue.async { [self] in
             switching = false
-            guard !stopped else { return Self.end(s) }  // stop() raced the asynchronous start
-            (stream, snapshotFilter, streamsSince) = (s, filter, clock.now())
+            // stop() raced the asynchronous start, or it ended before it began.
+            guard !stopped, coming === s else {
+                Self.end(s)
+                return beginAgain()
+            }
+            (stream, coming, snapshotFilter, streamsSince) = (s, nil, filter, clock.now())
             (lastRegionCheck, lastCallback) = (streamsSince, streamsSince)
             startWatchdog()
             settle()
+        }
+    }
+
+    /// A second later, from the start. With a live screen only while somebody looks.
+    private func beginAgain() {
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, !stopped, stream == nil, !switching else { return }
+            guard live == nil else { return settle() }
+            switching = true
+            Task { do { try await self.start() } catch { self.beginAgain() } }
         }
     }
 
@@ -301,7 +333,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             }
         } else if wish != pace {
             (switching, pace) = (true, wish)
-            s.updateConfiguration(configuration(for: display)) { [weak self] error in
+            s.updateConfiguration(configuration()) { [weak self] error in
                 self?.queue.async {
                     self?.switching = false
                     if error == nil { self?.settle() } else { self?.pace = 0 }  // tried again at the next tick
@@ -310,9 +342,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
     }
 
-    /// There is no stream any more, and nothing to be seen.
+    /// There is no stream any more, and nothing to be seen. What was on its way for it is void.
     private func letGo() {
-        stream = nil
+        (stream, coming, movingTo, regionPending) = (nil, nil, nil, false)
+        filterGeneration &+= 1
         watchdog?.cancel()
         watchdog = nil
         live?.rest()
@@ -346,7 +379,21 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     private func whatToHide(_ now: PictureGate.Moment, _ shown: Double, _ changed: [CGRect]?) -> PictureGate.Answer {
         guard options.guardsFrames else { return .init(found: secureFields(.screen(front: now.front), shown, changed)) }
         guard let id = now.bound else { return .init(found: .hold(.focusedUnknown)) }
-        return .init(found: secureFields(.app(id.pid), shown, changed), windows: appWindows(id.pid))
+        return whatToHide(of: id.pid, shown, changed)
+    }
+
+    /// The same for the shared app: its password fields, and the windows outside which everything is black.
+    private func whatToHide(of app: pid_t, _ shown: Double, _ changed: [CGRect]?) -> PictureGate.Answer {
+        guard let alone else { return .init(found: secureFields(.app(app), shown, changed), windows: appWindows(app)) }
+        let its = alone.window, place = CGRect(x: its.x, y: its.y, width: its.w, height: its.h)
+        func isThere() -> Bool { alone.mask.window(its.id).map { $0.pid == app && $0.rect == place } ?? false }
+        // Where a field is in the picture is counted from the window. When that moved or closed, nobody knows it.
+        guard isThere() else { return .init(found: .hold(.appUnknown), windows: []) }
+        var found = alone.mask.look(.app(app), since: shown)
+        found.servesOnce = true  // it can move before the next picture
+        // What was known stays known in the mask. But of a window nobody sees, only a complete look counts, and each time the last one.
+        if !isThere() || !alone.isWhole() { found.verdict = .hold(.appUnknown) } else if found.isTooOld, case .mask = found.verdict { found.verdict = .hold(.onItsWay) }
+        return .init(found: found, windows: [its.bounds])
     }
 
     private var untold: (number: UInt32, area: DisplayGeometry)?
@@ -377,14 +424,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     var targetPID: pid_t?
     var lastRegionCheck: Double = 0
 
-    /// `full`: the display the stream captures (default: the current one).
-    func configuration(for area: DisplayGeometry, full: DisplayGeometry? = nil) -> SCStreamConfiguration {
-        let full = full ?? fullDisplay
+    private func configuration() -> SCStreamConfiguration { configuration(for: display, full: fullDisplay, isAlone: alone != nil) }
+
+    /// `full`: the display the stream captures. `isAlone`: `area` is one window that is captured by itself.
+    func configuration(for area: DisplayGeometry, full: DisplayGeometry, isAlone: Bool) -> SCStreamConfiguration {
         let cfg = SCStreamConfiguration()
-        let (w, h, shows) = picture(of: area)
+        let (w, h, shows) = picture(of: area, isAlone: isAlone)
         cfg.width = w
         cfg.height = h
-        if shows != full {
+        if isAlone {
+            // Exactly the window fills the picture, so a place in it is a place in the window: no shadow around it, no sheet beside it.
+            cfg.scalesToFit = true
+            cfg.ignoreShadowsSingleWindow = true
+            if #available(macOS 14.2, *) { cfg.includeChildWindows = false }
+        } else if shows != full {
             cfg.sourceRect = CGRect(x: shows.x - full.x, y: shows.y - full.y, width: shows.widthPt, height: shows.heightPt)
         }
         if live != nil {
@@ -399,33 +452,50 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.showsCursor = true
+        cfg.showsCursor = !isAlone  // the pointer is on the desktop in view
         cfg.queueDepth = 3
         return cfg
     }
 
     /// How many pixels a picture of `area` has, and what it shows of it.
-    private func picture(of area: DisplayGeometry) -> (width: Int, height: Int, area: DisplayGeometry) {
-        if live != nil { return LiveScreen.pixels(of: area) }
+    private func picture(of area: DisplayGeometry, isAlone: Bool) -> (width: Int, height: Int, area: DisplayGeometry) {
+        if live != nil {
+            let its = LiveScreen.pixels(of: area)
+            return isAlone ? (its.width, its.height, area) : its  // a window is scaled to it, not cut
+        }
         let (w, h) = Mapping.frameSize(widthPt: area.widthPt, heightPt: area.heightPt, scale: area.scale, maxEdge: options.maxEdge)
         return (w, h, area)
     }
 
     /// The crop for `pid`: the bounding box of exactly the windows the mask
-    /// keeps (on-screen, layer 0; `windowBounds`), padded and clipped to the
-    /// display. Nil when the app shows no such window there.
+    /// keeps (`windowsInView`), padded and clipped to the display. With none in
+    /// view it is its window on another desktop. Nil when there is neither.
     ///
     /// It used to take every window of the process in any state and most
     /// layers, so a popup opened by typing, the capture indicator or a window
     /// on another Space could stretch the crop (872x776, 1280x439 seen live)
     /// while the mask still blacked those windows out.
     public static func appRegion(pid: pid_t, in display: DisplayGeometry, pad: Double = 8) -> DisplayGeometry? {
-        CaptureSource.cropRegion(windows: windowBounds(pid: pid), display: display, pad: pad)
+        let seen = windowsInView(pid: pid)
+        return seen.isEmpty ? windowElsewhere(pid: pid)?.area(on: display) : CaptureSource.cropRegion(windows: seen.map(\.bounds), display: display, pad: pad)
     }
 
     /// Private mode's filter: only the bound app's windows on `d`.
     static func appFilter(_ d: SCDisplay, app: SCRunningApplication) -> SCContentFilter {
         SCContentFilter(display: d, including: [app], exceptingWindows: [])
+    }
+
+    /// What is captured of the bound app: its windows in view on `d`, or, when it has none in view, one that is on another desktop.
+    /// A filter for a display only shows the desktop in view.
+    static func show(_ app: SCRunningApplication, on d: SCDisplay, in content: SCShareableContent, crop: Bool) -> DisplayMove? {
+        let pid = app.processID, full = Displays.geometry(for: d.displayID), seen = windowsInView(pid: pid)
+        guard seen.isEmpty else {
+            let area = crop ? CaptureSource.cropRegion(windows: seen.map(\.bounds), display: full) : nil
+            return DisplayMove(full: full, area: area ?? full, filter: appFilter(d, app: app))
+        }
+        guard let one = windowElsewhere(pid: pid),
+              let its = content.windows.first(where: { $0.windowID == one.id && $0.owningApplication?.processID == pid }) else { return nil }
+        return DisplayMove(full: full, area: one.area(on: full), filter: SCContentFilter(desktopIndependentWindow: its), alone: one)
     }
 
     /// The display the shared app moved to, or nil. A move only when every
@@ -450,15 +520,44 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
     // MARK: Display moves (public #844)
 
-    /// A finished move: the new display, the area frames show, and the filter now on the stream.
+    /// A finished move: the new display, the area frames show, and the filter now on the stream. `alone`: the window it shows, when
+    /// that is one on another desktop.
     struct DisplayMove {
         var full: DisplayGeometry
         var area: DisplayGeometry
         var filter: SCContentFilter?
+        var alone: CaptureSource.Window?
     }
 
-    /// The bound app's on-screen normal windows (Quartz points). Replaceable in tests.
-    var appWindows: (pid_t) -> [(x: Double, y: Double, w: Double, h: Double)] = { ScreenCapturer.windowBounds(pid: $0) }
+    /// The bound app's windows in view (Quartz points). Replaceable in tests.
+    var appWindows: (pid_t) -> [(x: Double, y: Double, w: Double, h: Double)] = { ScreenCapturer.windowsInView(pid: $0).map(\.bounds) }
+    /// The one to show when none is in view. `now`: the one that is shown already. Replaceable in tests.
+    var appWindowElsewhere: (pid_t, _ now: CGWindowID?) -> CaptureSource.Window? = { ScreenCapturer.windowElsewhere(pid: $0, now: $1) }
+    /// What finds the password fields of such a window. Replaceable in tests.
+    var maskAlone: (CaptureSource.Window) -> (mask: SecureFieldMask, isWhole: () -> Bool) = { ScreenCapturer.mask(of: $0) }
+
+    /// A window on another desktop that is captured by itself, and what finds its password fields.
+    struct Alone {
+        var window: CaptureSource.Window
+        var mask: SecureFieldMask
+        /// The last time it was looked through, nothing was left out.
+        var isWhole: () -> Bool
+    }
+    /// Nil: the picture is of a display. It is asked about beside the capture queue too.
+    var alone: Alone? {
+        get { aloneNow.withLockUnchecked { $0 } }
+        set { aloneNow.withLockUnchecked { $0 = newValue } }
+    }
+    private let aloneNow = OSAllocatedUnfairLock<Alone?>(uncheckedState: nil)
+
+    /// What is known of the same window stays known when it moves.
+    private func watched(_ window: CaptureSource.Window) -> Alone {
+        if let alone, alone.window.id == window.id { return Alone(window: window, mask: alone.mask, isWhole: alone.isWhole) }
+        let (mask, isWhole) = maskAlone(window)
+        mask.onLog = { [weak self] in self?.onLog?($0) }
+        mask.news(for: self) { [weak self] in self?.queue.async { self?.live?.gate.askAgain() } }
+        return Alone(window: window, mask: mask, isWhole: isWhole)
+    }
     /// Every connected display. Replaceable in tests.
     var displays: () -> [DisplayGeometry] = { Displays.all() }
     /// The display a move is waiting for; every frame is dropped meanwhile.
@@ -472,54 +571,84 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// with the new geometry, or nil when it could not. Replaceable in tests.
     lazy var retarget: (UInt32, ProcessIdentity, @escaping (DisplayMove?) -> Void) -> Void = { [weak self] dest, id, done in
         guard let self, let s = self.stream else { return done(nil) }
-        let crop = self.options.cropToTarget
+        let crop = self.options.cropToTarget, wasAlone = self.alone != nil
         Task {
             guard let content = try? await ScreenCapturer.screenContent(),
                   let d = content.displays.first(where: { $0.displayID == dest }),
                   ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)),
-                  let app = ScreenCapturer.capturableApp(pid: id.pid, in: content) else { return done(nil) }
-            let full = Displays.geometry(for: dest)
-            let area = crop ? (ScreenCapturer.appRegion(pid: id.pid, in: full) ?? full) : full
-            let filter = ScreenCapturer.appFilter(d, app: app)
+                  let app = ScreenCapturer.capturableApp(pid: id.pid, in: content),
+                  let move = ScreenCapturer.show(app, on: d, in: content, crop: crop), let filter = move.filter else { return done(nil) }
+            // A window by itself gets a stream of its own, and so does the display after it. See `followDisplay`.
+            if wasAlone || move.alone != nil { return done(move) }
             do {
                 try await s.updateContentFilter(filter)
-                try await s.updateConfiguration(self.configuration(for: area, full: full))
+                try await s.updateConfiguration(self.configuration(for: move.area, full: move.full, isAlone: false))
             } catch {
+                // Half of it can have worked, so nobody knows any more what this stream shows. A new one begins.
+                self.queue.async {
+                    guard self.stream === s else { return }
+                    Self.end(s)
+                    self.letGo()
+                    self.beginAgain()
+                }
                 return done(nil)
             }
-            done(DisplayMove(full: full, area: area, filter: filter))
+            done(move)
         }
     }
 
-    /// The shared app's windows all moved to another display: the stream's
-    /// filter stays on the display capture started on, so frames there show
-    /// no window and the view stalls. Move the filter to the new display.
+    /// The display to capture next, or nil while the picture is of the right thing: the app's windows in view, else the one on
+    /// another desktop, where it is now.
+    private func nextDisplay(_ pid: pid_t) -> UInt32? {
+        let seen = appWindows(pid), all = displays()
+        func display(of w: (x: Double, y: Double, w: Double, h: Double)) -> UInt32 {
+            all.first { CGRect(x: $0.x, y: $0.y, width: $0.widthPt, height: $0.heightPt).contains(CGPoint(x: w.x + w.w / 2, y: w.y + w.h / 2)) }?.id ?? fullDisplay.id
+        }
+        if let first = seen.first { return alone == nil ? Self.movedDisplay(from: fullDisplay.id, displays: all, windows: seen) : display(of: first) }
+        guard let next = appWindowElsewhere(pid, alone?.window.id), next != alone?.window else { return nil }
+        return display(of: next.bounds)
+    }
+
+    /// The shared app's windows all moved to another display, or to another
+    /// desktop, or came back into view: the stream's filter stays on what
+    /// capture started on, so frames there show no window and the view
+    /// stalls. Move the filter to where they are.
     /// From the moment the move is seen until the new filter and
     /// configuration are live, every frame is dropped, so nothing of the old
     /// display (or mapped with its geometry) goes out after the move. A failed
     /// move keeps dropping and is tried again a second later.
     /// Returns true while a move is in progress. Runs on the capture queue.
     func followDisplay(_ id: ProcessIdentity) -> Bool {
-        guard let dest = Self.movedDisplay(from: fullDisplay.id, displays: displays(), windows: appWindows(id.pid)) else {
-            movingTo = nil  // back on (or partly on) the capture display, or hidden: no move
+        guard let dest = nextDisplay(id.pid) else {
+            movingTo = nil  // back on (or partly on) the capture display, or closed: no move
             return false
         }
-        if movingTo != dest { onLog?("capture display \(fullDisplay.id) -> \(dest): the shared app moved") }
+        if movingTo != dest { onLog?("capture display \(fullDisplay.id) -> \(dest): the shared app's windows moved") }
         movingTo = dest
         regionPending = true
         filterGeneration &+= 1
+        let number = filterGeneration
         retarget(dest, id) { [weak self] move in
             guard let self else { return }
             let applied = mach_absolute_time()
             self.queue.async {
+                guard self.filterGeneration == number else { return }  // the stream was let go of meanwhile
                 self.regionPending = false
                 guard let move, !self.stopped, self.movingTo == dest else {
                     if move == nil, self.moveFailReported != dest {
                         self.moveFailReported = dest
-                        self.onError?("capture could not follow the shared app to another display; retrying, reconnect if it stays blank")
+                        self.onError?("capture could not follow the shared app to another display or desktop; retrying, reconnect if it stays blank")
                     }
                     return
                 }
+                // A stream that has shown one window by itself only gives black pictures of a display from then on (macOS 15.7). And
+                // with a new one no picture of the old place can be taken for one of the new.
+                let isNew = self.alone != nil || move.alone != nil
+                if isNew {
+                    if let old = self.stream { Self.end(old) }
+                    self.letGo()
+                }
+                self.alone = move.alone.map(self.watched)
                 self.fullDisplay = move.full
                 self.display = move.area
                 if let filter = move.filter { self.snapshotFilter = filter }
@@ -529,6 +658,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
                 self.movingTo = nil
                 self.moveFailReported = nil
                 self.onLog?("capture region \(Self.describe(move.area)) on display \(move.full.id)")
+                guard isNew, let filter = move.filter else { return }
+                self.switching = true
+                Task {
+                    do { try await self.run(filter) } catch {
+                        self.queue.async { (self.switching, self.coming) = (false, nil) }
+                        self.beginAgain()
+                    }
+                }
             }
         }
         return true
@@ -553,16 +690,18 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         // No window to crop to (closed, minimised, screen locked): keep the
         // current crop instead of widening to the whole display. The mask
         // drops frames that show no window anyway.
-        guard let next = Self.appRegion(pid: pid, in: fullDisplay), next != display else { return }
+        guard alone == nil, let next = CaptureSource.cropRegion(windows: appWindows(pid), display: fullDisplay), next != display else { return }
         onLog?("capture region \(Self.describe(display)) -> \(Self.describe(next))")
         // Until the new configuration is live, frames are dropped; afterwards
         // only frames captured after the switch (and of the new size) are
         // used, so no frame is masked or mapped with the other geometry.
         regionPending = true
-        s.updateConfiguration(configuration(for: next)) { [weak self] error in
+        let number = filterGeneration
+        s.updateConfiguration(configuration(for: next, full: fullDisplay, isAlone: false)) { [weak self] error in
             guard let self else { return }
             let applied = mach_absolute_time()
             self.queue.async {
+                guard self.filterGeneration == number else { return }  // another stream runs by now
                 if error == nil {
                     self.display = next
                     self.regionSince = applied
@@ -580,7 +719,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     var lastWindowsLogged = ""
 
     /// Diagnostics: every window of `pid` (any layer, on screen or not), with
-    /// the fields that decide whether the mask and crop (windowBounds) count it.
+    /// the fields that decide whether the mask and crop (windowsInView) count it.
     static func regionWindows(pid: pid_t) -> String {
         guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return "?" }
@@ -604,7 +743,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     func geometry(of pb: CVPixelBuffer, displayTime: UInt64?) -> DisplayGeometry? {
         if regionPending || movingTo != nil { return nil }
         if let t = displayTime, t < regionSince { return nil }
-        let (w, h, shows) = picture(of: display)
+        let (w, h, shows) = picture(of: display, isAlone: alone != nil)
         guard CVPixelBufferGetWidth(pb) == w, CVPixelBufferGetHeight(pb) == h else { return nil }
         return shows
     }
@@ -718,20 +857,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        onError?("capture stopped: \(error.localizedDescription)")
-        guard live != nil else { return }
-        // The person's own Stop in the menu bar holds until they connect again. After anything else, like a display that slept,
-        // it begins again for whoever looks.
-        if (error as NSError).domain == SCStreamErrorDomain, (error as NSError).code == SCStreamError.userStopped.rawValue { return stop() }
         queue.async { [self] in
-            guard self.stream === stream else { return }
+            guard stream === self.stream || stream === coming else { return }  // one that was replaced
+            onError?("capture stopped: \(error.localizedDescription)")
+            // The person's own Stop in the menu bar holds until they connect again. After anything else, like a display that slept,
+            // it begins again for whoever looks.
+            if (error as NSError).domain == SCStreamErrorDomain, (error as NSError).code == SCStreamError.userStopped.rawValue { return stop() }
+            guard live != nil else { return }
             letGo()
-            queue.asyncAfter(deadline: .now() + 1) { self.settle() }
+            beginAgain()
         }
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen else { return }
+        guard type == .screen, stream === self.stream || stream === coming else { return }  // not from one that was replaced
         lastCallback = clock.now()
         guard sb.isValid else { return }
         let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
@@ -798,7 +937,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         let asked = clock.now()
         snapshotPending = true
         let generation = filterGeneration
-        snapshot(configuration(for: display)) { [weak self] pb in
+        snapshot(configuration()) { [weak self] pb in
             guard let self else { return }
             self.queue.async {
                 self.snapshotPending = false
@@ -818,6 +957,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             self?.live?.tick()
             self?.tellShown()
             self?.settle()
+            self?.refreshRegionIfDue()  // no picture comes from a desktop that isn't in view any more
             self?.quietTick()
         }
         t.resume()
@@ -881,9 +1021,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
-            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid), captured, places) else { return }
+            guard let id = bound, boundAlive(id) else { return }
+            let its = whatToHide(of: id.pid, shown(captured), places)
+            guard let fields = self.fields(of: its.found.verdict) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
-            guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
+            guard let out = Self.maskedJPEG(image, windows: its.windows ?? [],
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
             else { return }
             windows = out.windows
@@ -913,16 +1055,105 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         onError?("capture stopped: the target app exited")
     }
 
-    /// On-screen normal windows of one process, Quartz global points.
+    /// The windows a picture of one process shows, Quartz global points: those in view, else the one on another desktop.
     static func windowBounds(pid: pid_t) -> [(x: Double, y: Double, w: Double, h: Double)] {
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return []
+        let seen = windowsInView(pid: pid)
+        return seen.isEmpty ? windowElsewhere(pid: pid).map { [$0.bounds] } ?? [] : seen.map(\.bounds)
+    }
+
+    /// The windows of one process that are in view.
+    static func windowsInView(pid: pid_t) -> [CaptureSource.Window] {
+        let all = listed([.optionOnScreenOnly, .excludeDesktopElements])
+        guard CaptureSource.capturable(pid: pid, windows: all) else { return [] }
+        // A menu bar that hides itself is only among those that aren't on the screen.
+        let bars = menuBars(among: all)
+        return CaptureSource.inView(pid: pid, windows: all, menuBars: bars.isEmpty ? menuBars(among: listed([.optionAll, .excludeDesktopElements])) : bars)
+            .filter { $0.w >= 16 && $0.h >= 16 }  // some apps keep a window of a point or two that nobody sees
+    }
+
+    /// Its window to show when none is in view, or nil. `now`: the one that is shown already stays while accessibility names none.
+    static func windowElsewhere(pid: pid_t, now: CGWindowID? = nil) -> CaptureSource.Window? {
+        let all = listed([.optionAll, .excludeDesktopElements])
+        guard all.contains(where: { $0.pid == pid && $0.layer == 0 }), NSRunningApplication(processIdentifier: pid)?.isHidden != true else { return nil }
+        let its = named(pid: pid)
+        return CaptureSource.elsewhere(pid: pid, windows: all, menuBars: menuBars(among: all), named: its.map { $0.id } + [now].compactMap(\.self),
+                                       putAway: its.filter { $0.node.attr(kAXMinimizedAttribute) as? Bool == true }.map { $0.id })
+    }
+
+    private static func menuBars(among windows: [CaptureSource.Window]) -> [CaptureSource.Window] {
+        windows.filter { $0.layer == Int(CGWindowLevelForKey(.mainMenuWindow)) }
+    }
+
+    /// Front to back.
+    private static func listed(_ which: CGWindowListOption) -> [CaptureSource.Window] {
+        (CGWindowListCopyWindowInfo(which, kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { w in
+            guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let layer = w[kCGWindowLayer as String] as? Int, let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+            return CaptureSource.Window(id: id, pid: pid, onScreen: w[kCGWindowIsOnscreen as String] as? Bool ?? false, layer: layer,
+                                        x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0), h: Double(b["Height"] ?? 0))
         }
-        return info.compactMap { w in
-            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
-            return (Double(b["X"] ?? 0), Double(b["Y"] ?? 0), Double(b["Width"] ?? 0), Double(b["Height"] ?? 0))
+    }
+
+    /// The windows an app names to accessibility, each with its number: the main one and the one with the focus first. It names
+    /// these also when they are on another desktop, and leaves them out of its list then.
+    private static func named(pid: pid_t) -> [(id: CGWindowID, node: AXNode)] {
+        let app = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(app.element, SecureFieldMask.messagingTimeout)
+        let first = [kAXMainWindowAttribute, kAXFocusedWindowAttribute].compactMap { app.node($0) }
+        var seen: Set<CGWindowID> = []
+        return (first + app.windows).compactMap { node in
+            var id: CGWindowID = 0
+            if Executor.windowNumber?(node.element, &id) != .success { id = Executor.identify(node)?.window.wid ?? 0 }
+            return id != 0 && seen.insert(id).inserted ? (id: id, node: node) : nil
         }
+    }
+
+    /// What finds the password fields of one window on another desktop. An app may leave such a window out of its list, and would
+    /// seem to have no field then. So this window itself is looked through, and until all of it was, no picture of it goes out.
+    static func mask(of window: CaptureSource.Window, element: @escaping (CaptureSource.Window) -> AXUIElement? = { its in
+        ScreenCapturer.named(pid: its.pid).first { $0.id == its.id }?.node.element
+    }) -> (mask: SecureFieldMask, isWhole: () -> Bool) {
+        let mask = SecureFieldMask(), isWhole = OSAllocatedUnfairLock(initialState: 0)  // looks in a row that left nothing out
+        var nothingSince: [Int: Double] = [:]
+        func scan(_ pid: pid_t, isAll: Bool) -> SecureFieldMask.Scan {
+            guard let its = element(window) else {
+                isWhole.withLock { $0 = -1 }
+                return .init(fields: [], isPart: true, isCut: true)
+            }
+            let isMain = Thread.isMainThread, patience = isMain || isAll ? SecureFieldMask.messagingTimeout : 1
+            var ax = SecureFieldMask.liveAX, showsPage = true
+            let parts = ax.parts, now = ax.now
+            ax.setTimeout = { AXUIElementSetMessagingTimeout($0, patience) }
+            ax.parts = { el, name in
+                if name == kAXWindowsAttribute { return (.success, [its]) }
+                let answer = parts(el, name)
+                // A window that doesn't say what is in it, and anything that failed to say it, hasn't been looked through.
+                if answer.0 != .success, CFEqual(el, its) || answer.0 == .failure { return (.cannotComplete, []) }
+                guard answer.0 == .noValue else {
+                    nothingSince[SecureFieldMask.identity(el)] = nil
+                    return answer
+                }
+                // A page that wakes up says at first that it has nothing. What still says so later is empty.
+                let id = SecureFieldMask.identity(el), t = now(), since = nothingSince[id] ?? t
+                nothingSince[id] = since
+                return t - since < SecureFieldMask.longestUnknown ? answer : (.success, [])
+            }
+            var found = SecureFieldMask.scan(AXUIElementCreateApplication(pid), ax, isAll: isAll, isMain: isMain,
+                                             field: { SecureFieldMask.field($0, of: pid, patience) },
+                                             askForPages: {
+                                                 showsPage = false
+                                                 DispatchQueue.global(qos: .userInteractive).async { SecureFieldMask.askForPages(pid: pid) }
+                                             })
+            // Nor of a browser that hasn't said yet what is on its page.
+            let hidesPage = !showsPage && SecureFieldMask.saysPagesOnlyWhenAsked(NSRunningApplication(processIdentifier: pid)?.bundleURL)
+            found.isCut = found.isCut || found.isPart || found.capped || hidesPage
+            isWhole.withLock { [isCut = found.isCut] in $0 = isCut ? -1 : $0 + 1 }
+            return found
+        }
+        mask.scan = { scan($0, isAll: false) }
+        mask.scanAll = { scan($0, isAll: true) }
+        mask.windows = { SecureFieldMask.window(window.id).map { [$0] } ?? [] }
+        return (mask, { isWhole.withLock { $0 > 0 } })  // after one that failed two are needed: what the first found is only known by the second
     }
 
     /// The pure part of emit() for target-app capture: black out everything
@@ -969,7 +1200,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              cropped: area != fullDisplay, windows: windows, captured: captured, app: bound))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {
@@ -987,4 +1218,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? data as Data : nil
     }
+}
+
+extension CaptureSource.Window {
+    var bounds: (x: Double, y: Double, w: Double, h: Double) { (x, y, w, h) }
 }

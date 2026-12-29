@@ -192,6 +192,7 @@ public struct AXWindowMover: WindowMover {
     /// Chromium/Dia and many AppKit apps ignore background `Cmd+N` CGEvents when inactive, but honor AXMenuItem `AXPress`.
     @discardableResult
     static func triggerNewWindowViaMenuBar(pid: pid_t) -> Bool {
+        guard !Apps.isXdive(pid) else { return false }  // what is in xDive's menu is the person's to press
         let app = AXNode.application(pid: pid)
         AXUIElementSetMessagingTimeout(app.element, 0.5)
         guard let menuBar = app.node(kAXMenuBarAttribute) else { return false }

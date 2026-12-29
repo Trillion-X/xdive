@@ -59,12 +59,16 @@ public struct ExecOutcome: Sendable {
 /// Every posted event carries `Xdive.eventTag`.
 public final class Executor {
     public var mode: InputMode {
-        willSet { if newValue != mode { releaseAll(); forgetWindows() } }  // what is held went out the old way
+        willSet { if newValue != mode { releaseAll(); forgetWindows(); lastPoint = nil } }  // what is held went out the old way
         didSet { if mode != oldValue, !isPosterGiven { poster = Self.poster(for: mode) } }
     }
     /// A target set by an AI belongs to its chat. A target picked by the person has no owner.
     public var targetApp: String? {
-        didSet { if oldValue != targetApp { forgetWindows() } }
+        didSet {
+            guard oldValue != targetApp else { return }
+            shown = nil
+            forgetWindows()
+        }
     }
     var targetOwner: String?
     private var actingChat: String?
@@ -120,7 +124,31 @@ public final class Executor {
     /// Whether an app is closed to AIs: nothing in it is read, clicked or typed into. The session sets it.
     public var isClosed: (pid_t) -> Bool = { _ in false }
     /// Whose window a real click at a point lands in, floating panels too. Replaceable in tests.
-    var whoseWindow: (CGPoint) -> pid_t? = { HandSight.program(under: CGRect(origin: $0, size: .zero)) }
+    var whoseWindow: (CGPoint) -> pid_t? = { point in
+        guard let screen = Displays.containing(point) else { return nil }
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let own = OwnWindows.snapshot(), pointer = Displays.pointer
+        return whoTakesAClick(at: point, rows, display: CGRect(x: screen.x, y: screen.y, width: screen.widthPt, height: screen.heightPt), own: getpid(),
+                              ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks, pointer: CGPoint(x: pointer.x, y: pointer.y))
+    }
+
+    /// Whose window a real click lands in. What lies clear over a whole screen is skipped, of xDive only what lets clicks through. While
+    /// the pointer rests on a part of xDive that takes clicks, the layer around that part takes them too, until the pointer leaves.
+    static func whoTakesAClick(at point: CGPoint, _ rows: [[String: Any]], display: CGRect, own: pid_t, ownClickThrough: Set<Int>,
+                               ownTakingClicks: [CGRect], pointer: CGPoint) -> pid_t? {
+        if ownTakingClicks.contains(where: { $0.contains(point) }) { return own }
+        let isOnAPart = ownTakingClicks.contains { $0.contains(pointer) }
+        for w in rows {
+            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat], let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { continue }
+            let frame = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard frame.contains(point) else { continue }
+            let isClear = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0 > 0 && frame.contains(display)
+            let isThrough = pid == own ? ownClickThrough.contains((w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0) || isClear && isOnAPart : isClear
+            if !isThrough { return pid }
+        }
+        return nil
+    }
     /// The app that has the keyboard. Its panel can, while another app stays in front. Replaceable in tests.
     /// Throws when nobody can say right now.
     var whoHasTheKeys: () throws -> pid_t? = {
@@ -128,6 +156,37 @@ public final class Executor {
         return isOurs ? getpid() : AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid
     }
     static let keepsPasswords = "password_manager"
+    static let ownWindows = "nothing was pressed: this is xDive's own window, and only the person presses something in there. Tell them what to press. You may open xDive's menu"
+    /// xDive's own windows, of another running copy too. Only a test can let itself in, and nothing an AI sends changes it.
+    var isXdive: (pid_t) -> Bool = { Apps.isXdive($0) }
+    var isDock: (pid_t) -> Bool = { Apps.isDock($0) }
+
+    /// Why no AI may press or type anything in this app, nil when it may. Every press asks here. In xDive a press would be the
+    /// person's own yes. Its menu may be opened, but what is in it is theirs.
+    func refusal(_ pid: pid_t, role: String? = nil) -> String? {
+        if isXdive(pid), role != "AXMenuBarItem" { return Self.ownWindows }
+        return isClosed(pid) ? Self.keepsPasswords : nil
+    }
+
+    /// Replaceable in tests.
+    var isInItsDockMenu: (AXNode) -> Bool = { isLineOfItsDockMenu($0) }
+
+    /// Whether this is a line in the menu of xDive's own icon in the Dock. The Dock draws it, and it is still xDive's.
+    static func isLineOfItsDockMenu(_ line: AXNode) -> Bool {
+        var node: AXNode? = line, steps = 0
+        while let n = node, steps < 8 {
+            if n.role == "AXDockItem" { return steps > 0 && Apps.isXdive(at: n.attr(kAXURLAttribute) as? URL) }
+            (node, steps) = (n.parent, steps + 1)
+        }
+        return false
+    }
+
+    /// The same for a real click, which lands in whatever is at that place.
+    private func refusal(at point: CGPoint) -> String? {
+        guard let pid = whoseWindow(point) else { return nil }
+        let it = isXdive(pid) || isDock(pid) ? outsideWindows(point) : nil
+        return it?.isInItsDockMenu == true ? Self.ownWindows : refusal(pid, role: it?.pid == pid ? it?.role : nil)
+    }
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
@@ -146,7 +205,7 @@ public final class Executor {
     /// click now, front to back, marked when the target owns it; nil when the
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
-        guard let name = self.targetApp, let pid = self.programOf(name) else { return nil }
+        guard let pid = self.target() else { return nil }
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
@@ -197,8 +256,44 @@ public final class Executor {
         return (Double(p.x), Double(p.y))
     }
 
-    /// The program of the target app, by its name or id. Replaceable in tests.
-    var programOf: (String) -> pid_t? = { Apps.find($0)?.processIdentifier }
+    /// The running copies of the target app, by its name or id. Replaceable in tests.
+    var copiesOf: (String) -> [pid_t] = { Apps.copies(of: $0).map(\.processIdentifier) }
+    /// Whose window is in view at a place, of these programs only, front to back. Replaceable in tests.
+    var whoseIsThere: (CGPoint, [pid_t]) -> pid_t? = { point, programs in
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return rows.lazy.compactMap { row -> pid_t? in
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, programs.contains(pid), (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = row[kCGWindowBounds as String] as? [String: Any], CGRect(dictionaryRepresentation: bounds as CFDictionary)?.contains(point) == true
+            else { return nil }
+            return pid
+        }.first
+    }
+    /// The copy whose windows alone the picture of this command shows.
+    private var shown: ProcessIdentity?
+    static let copyGone = "nothing was pressed: the app in that picture was closed, or isn't the chosen one any more. Take a new picture first"
+
+    /// Which running copy of the target app is meant. With several, a name isn't enough: it is the one in the picture, else the one
+    /// whose window is at that place, else the one this AI works in.
+    func target(at point: CGPoint? = nil) -> pid_t? {
+        if targetApp != nil, let shown { return targetAlive(shown) ? shown.pid : nil }
+        let all = copies()
+        guard all.count > 1 else { return all.first }
+        return point.flatMap { whoseIsThere($0, all) } ?? worksIn.flatMap { all.contains($0.pid) ? $0.pid : nil } ?? all.first
+    }
+
+    private func copies() -> [pid_t] { targetApp.map { name in shown.map { [$0.pid] } ?? copiesOf(name) } ?? [] }
+
+    /// Takes what the picture of a command shows. False: that copy is gone, or another app was chosen since. A place comes from the
+    /// picture the AI saw, keys and names from what is shown now.
+    private func meansWhatWasShown(_ cmd: Command, _ mapping: Mapping?) -> Bool {
+        guard cmd.point != nil, let app = mapping?.app else {
+            shown = boundTarget()
+            return shown.map(targetAlive) ?? true
+        }
+        shown = app
+        return targetAlive(app) && targetApp.map(copiesOf)?.contains(app.pid) == true
+    }
+
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
     /// Private mode: the process instance capture is bound to (the app the
@@ -209,8 +304,9 @@ public final class Executor {
     public var targetAlive: (ProcessIdentity) -> Bool = { ProcessIdentity.stillBound($0, current: ProcessIdentity.of($0.pid)) }
 
     func keyTarget() -> ProcessIdentity? {
-        if let bound = boundTarget() { return bound }
-        return targetApp.flatMap(programOf).flatMap { ProcessIdentity.of($0) }
+        // Taken once for each command, so what was allowed is what gets the keys, also when another app is chosen meanwhile.
+        if let shown { return shown }
+        return target().flatMap { ProcessIdentity.of($0) }
     }
 
     struct TargetLeftFront: Error {}
@@ -294,7 +390,7 @@ public final class Executor {
         guard let window = node.node(kAXWindowAttribute), window.pid == node.pid else { return nil }
         return Executor.identify(window)
     }
-    private static func identify(_ window: AXNode) -> (window: BackgroundWindow, isInView: Bool)? {
+    static func identify(_ window: AXNode) -> (window: BackgroundWindow, isInView: Bool)? {
         guard let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
         var number: CGWindowID = 0
         let known = windowNumber?(window.element, &number) == .success
@@ -479,7 +575,7 @@ public final class Executor {
     }
 
     /// Swift doesn't know this one by its name.
-    private static let windowNumber: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError)? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map {
+    static let windowNumber: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError)? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map {
         unsafeBitCast($0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)
     }
 
@@ -487,7 +583,12 @@ public final class Executor {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        return backgroundWindow(for: pid, at: point, in: info)
+        let real = Set(ScreenCapturer.windowsInView(pid: pid).map(\.id))
+        // The strip macOS keeps behind the menu bar for an app is no window to click in.
+        let its = info.filter { ($0[kCGWindowLayer as String] as? NSNumber)?.intValue != 0 || ($0[kCGWindowNumber as String] as? NSNumber).map { real.contains($0.uint32Value) } == true }
+        return backgroundWindow(for: pid, at: point, in: its) ?? ScreenCapturer.windowElsewhere(pid: pid).map {
+            BackgroundWindow(pid: pid, wid: $0.id, bounds: CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h))  // the one its picture shows
+        }
     }
 
     /// Converts a global Quartz point into the `location` expected by
@@ -559,9 +660,7 @@ public final class Executor {
             if let point { return there.first { $0.frame.contains(point) }?.pid }
             return (there.first { $0.pid == lastPID } ?? there.first)?.pid
         }
-        if let name = targetApp {
-            return programOf(name)
-        }
+        if targetApp != nil { return target(at: point) }
         // Used for client.state only. A pid alone can never authorize input.
         return lastPID
     }
@@ -586,8 +685,9 @@ public final class Executor {
         self.judged = judged
         defer { self.judged = nil }
         let spot = (cmd.end ?? cmd.point).flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }.map { CGPoint(x: $0.x, y: $0.y) }
+        _ = meansWhatWasShown(cmd, mapping)
         guard desktop == nil, mode == .drive || mode == .background, ["click", "double", "drag", "type", "press", "focus"].contains(cmd.verb),
-              let pid = node?.pid ?? (mode == .background ? targetApp.flatMap(programOf) : spot.flatMap { Apps.pidAt($0, excluding: [ownPID]) } ?? frontmostPID())
+              let pid = node?.pid ?? (mode == .background ? target(at: spot) : spot.flatMap { Apps.pidAt($0, excluding: [ownPID]) } ?? frontmostPID())
         else { return act() }
         let start = Date(), was = cursorsWindow(pid)
         if let was, worksIn?.pid != pid { works(in: was, of: pid) }  // also when its first words are broken off
@@ -691,6 +791,10 @@ public final class Executor {
         if cmd.isShow {  // points and ink: the overlay draws them, in every mode
             return ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), cursor: cursor)
         }
+        if !meansWhatWasShown(cmd, mapping), mode.postsInput, cmd.isMutating || cmd.point != nil {
+            releaseAll()
+            return ExecOutcome(ok: false, error: Self.copyGone, via: "none", planned: planned, cursor: cursor)
+        }
         switch mode {
         case .guide:
             // Only guide-safe commands get here, and they plan no input
@@ -702,8 +806,16 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            // A press without a place goes down where the last move left the pointer, and is checked there, wherever the person takes it meanwhile.
+            let here = lastPoint.map { (x: Double($0.x), y: Double($0.y)) } ?? pointerLocation()
+            let planned = planned.map { event in
+                guard event.kind == .mouseDown, event.x == nil else { return event }
+                var event = event
+                (event.x, event.y) = (here.x, here.y)
+                return event
+            }
             guard waitForPerson(planned) else { return ExecOutcome(ok: false, error: Self.personSteppedBack, via: "none", planned: planned, cursor: cursor) }
-            if landsInAClosedApp(planned) { return ExecOutcome(ok: false, error: Self.keepsPasswords, via: "none", planned: planned, cursor: cursor) }
+            if let why = refusal(planned) { return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
@@ -752,7 +864,7 @@ public final class Executor {
                 // On the whole screen any app may get them, but never the rest of what another one began to get.
                 let front = frontmostPID()
                 let stays = front.map { staysInItsWindow(cmd, cursorsWindow($0)?.id, $0) }
-                keyGuard = { [unowned self] in self.frontmostPID() == front && stays?() != false && !self.keysLandInAClosedApp() }
+                keyGuard = { [unowned self] in self.frontmostPID() == front && stays?() != false && self.keysRefusal() == nil }
             }
             let gets = !sendsKeys ? nil : keysTo == nil ? frontmostPID() : keyPID
             if let gets, let why = isElsewhere(gets, for: cmd) {
@@ -866,19 +978,20 @@ public final class Executor {
         return true
     }
 
-    /// Whether real keys, clicks or scrolls would reach an app that is closed to AIs. Letting go is always possible.
-    private func landsInAClosedApp(_ planned: [OSEvent]) -> Bool {
-        if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), keysLandInAClosedApp() { return true }
+    /// Whether real keys, clicks or scrolls would reach an app where AIs press nothing. Letting go is always possible.
+    private func refusal(_ planned: [OSEvent]) -> String? {
+        if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), let why = keysRefusal() { return why }
         let here = pointerLocation()
-        return planned.contains { event in
-            guard event.kind == .mouseDown || event.kind == .scroll || (event.kind == .mouseUp && event.x != nil) else { return false }
-            return whoseWindow(CGPoint(x: event.x ?? here.x, y: event.y ?? here.y)).map(isClosed) == true
-        }
+        // What a held button drags is let go where the last move ends.
+        let lands = planned.filter { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) } + planned.suffix(1).filter { $0.kind == .mouseDrag }
+        var places: [CGPoint] = []
+        for point in lands.map({ CGPoint(x: $0.x ?? here.x, y: $0.y ?? here.y) }) where !places.contains(point) { places.append(point) }
+        return places.lazy.compactMap { self.refusal(at: $0) }.first
     }
 
-    private func keysLandInAClosedApp() -> Bool {
-        guard let gets = try? keysStayInApp ? [keyTarget()?.pid] : [frontmostPID(), whoHasTheKeys()] else { return true }
-        return gets.contains { $0.map(isClosed) == true }
+    private func keysRefusal() -> String? {
+        guard let gets = try? keysStayInApp ? [keyTarget()?.pid] : [frontmostPID(), whoHasTheKeys()] else { return Self.keepsPasswords }
+        return gets.lazy.compactMap { $0.flatMap { self.refusal($0) } }.first
     }
 
     private enum KeysOfAnApp { case ours(giveBack: () -> Void), theirs(String) }
@@ -934,7 +1047,11 @@ public final class Executor {
     }
 
     func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, selection: SelectedAll?) -> ExecOutcome {
-        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
+        func fail(_ why: String) -> ExecOutcome {
+            // Letting go never waits for the right window: what is held goes up where it went down.
+            if !planned.isEmpty, planned.allSatisfy({ $0.kind == .keyUp || $0.kind == .mouseUp }) { releaseAll() }
+            return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
+        }
 
         switch cmd {
         case .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
@@ -951,11 +1068,13 @@ public final class Executor {
             break
         }
 
+        if case .click(_, _, let button, let count) = cmd, count == 1, button != .middle, let p = cursor, let out = pressOutsideWindows(p, button, planned: planned) { return out }
+
         // A point describes where inside a window, never whose window it is.
         var aimed = self.aimed
         if desktop == nil, aimed == nil {
             if let last = recent[actingChat], identity(last.process.pid) == last.process, let window = windowByID(last.process.pid, last.number),
-               targetApp == nil || targetApp.flatMap(programOf) == window.pid {
+               targetApp == nil || (cursor == nil ? copies().contains(window.pid) : target(at: cursor) == window.pid) {
                 aimed = window
             } else {
                 recent[actingChat] = nil  // a window that is gone must not shut this chat out of the app chosen for it
@@ -963,7 +1082,7 @@ public final class Executor {
             }
         }
         guard let pid = aimed?.pid ?? targetPID(at: cursor) else { return fail("no_target_app") }
-        if isClosed(pid) { return fail(Self.keepsPasswords) }
+        if let why = refusal(pid) { return fail(why) }
         if aimed == nil, desktop == nil, targetOwner != nil {
             aimed = cursor.flatMap { Self.liveBackgroundWindow(for: pid, at: $0) } ?? windowWithKeys(pid)
         }
@@ -1026,6 +1145,8 @@ public final class Executor {
 
         if case .type = cmd, desktop == nil, !hasWindow(pid) { return fail(Self.noWindow) }
 
+        if desktop == nil, let p = cursor, planned.contains(where: { $0.kind == .mouseDown }), pageRests(pid, p, aimed?.wid) { return fail(Self.pageRests) }
+
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
         do {
@@ -1042,6 +1163,84 @@ public final class Executor {
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
+
+    static let pageRests = "nothing was clicked: this page is on a desktop that isn't in view, and there it takes no click at a bare place. Press something in it by its name instead, or ask the person to bring it into view"
+
+    /// A page of a browser like Chromium rests while its window isn't in view: it takes keys and what is pressed by name, and drops
+    /// each click without a word (seen on macOS 15.7). Replaceable in tests.
+    /// The number is the window the click is meant for, when that is known: another one of the app can be in view.
+    var pageRests: (pid_t, CGPoint, CGWindowID?) -> Bool = { pid, point, window in
+        guard SecureFieldMask.saysPagesOnlyWhenAsked(NSRunningApplication(processIdentifier: pid)?.bundleURL),
+              let window = window ?? liveBackgroundWindow(for: pid, at: point)?.wid, !ScreenCapturer.windowsInView(pid: pid).contains(where: { $0.id == window })
+        else { return false }
+        var node = AXNode.application(pid: pid).elementOrDeepest(at: point)
+        // Its own buttons around the page are native and do take it. What says nothing about itself is the page.
+        for _ in 0..<40 {
+            guard let n = node, n.role != "AXWindow", n.role != "AXApplication" else { break }
+            if n.role == "AXWebArea" { return true }
+            if n.role == "AXToolbar" || n.role == "AXTabGroup" { return false }
+            node = n.parent
+        }
+        return true
+    }
+
+    /// What a person sees at a place that belongs to no window: an icon in the Dock, a sign in the menu bar, a line of an open menu.
+    struct OutsideWindows {
+        var pid: pid_t
+        var role: String
+        var isInItsDockMenu = false
+        var summary: [String: String] = [:]
+        var perform: (String) -> Bool
+    }
+
+    /// macOS says itself what is there, so no app has to be chosen for it, and none is named here. Replaceable in tests.
+    var outsideWindows: (CGPoint) -> OutsideWindows? = { point in
+        guard let hit = AXNode(AXUIElementCreateSystemWide()).element(at: point) else { return nil }
+        var way = [hit.role], node = hit.parent
+        while let n = node, way.last != "AXApplication", way.count < 14 { (way, node) = (way + [n.role], n.parent) }
+        guard isOutsideWindows(way) else { return nil }
+        return OutsideWindows(pid: hit.pid, role: hit.role, isInItsDockMenu: way.contains("AXDockItem") && isLineOfItsDockMenu(hit), summary: hit.summary) { hit.actions.contains($0) && hit.perform($0) }
+    }
+
+    /// `way`: the kinds of thing from what was hit up to its app. Only the Dock and menus count, all the way up. A dialog can stand
+    /// there without a window too, and what doesn't say what it is could be one: those are the person's.
+    static func isOutsideWindows(_ way: [String]) -> Bool {
+        guard way.last == "AXApplication", let first = way.first, ["AXDockItem", "AXMenuBarItem", "AXMenuItem"].contains(first) else { return false }
+        return way.dropLast().allSatisfy { ["AXDockItem", "AXList", "AXMenuBar", "AXMenuBarItem", "AXMenu", "AXMenuItem"].contains($0) }
+    }
+
+    /// Nil: something in a window is there, or nothing that can be pressed.
+    private func pressOutsideWindows(_ point: CGPoint, _ button: MouseButton, planned: [OSEvent]) -> ExecOutcome? {
+        guard desktop == nil, aimed == nil, let it = outsideWindows(point) else { return nil }
+        // An AI that may only use one app gets nothing of the others.
+        if targetApp != nil, restrictClicksToTarget, keyTarget()?.pid != it.pid { return nil }
+        if let why = it.isInItsDockMenu ? Self.ownWindows : refusal(it.pid, role: it.role) {
+            return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: point)
+        }
+        let front = frontmostPID(), t = clock.now()
+        guard it.perform(button == .right ? kAXShowMenuAction : kAXPressAction) else { return nil }
+        if it.role == "AXDockItem" { keepInFront(front, personPause) }
+        return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: it.summary, planned: planned, cursor: point)
+    }
+
+    /// An app that such a press opens comes to the front by itself, some only after seconds. The one the person has in front goes back
+    /// there, unless they did anything meanwhile: then it can be their own change. `pause`: seconds since they last did.
+    var keepInFront: (pid_t?, @escaping () -> Double) -> Void = { was, pause in
+        guard let was, let app = NSRunningApplication(processIdentifier: was) else { return }
+        let start = Date()
+        DispatchQueue.global(qos: .userInitiated).async {
+            while -start.timeIntervalSinceNow < 5 {
+                usleep(50_000)
+                guard pause() > -start.timeIntervalSinceNow else { return }
+                guard let now = Apps.frontmost?.processIdentifier, now != was else { continue }
+                app.activate()
+                return
+            }
+        }
+    }
+
+    /// In these it can matter where the click lands, so they get the click itself, not a press.
+    static let placeMatters: Set<String> = ["AXGroup", "AXImage", "AXWebArea", "AXScrollArea", "AXCanvas", "AXUnknown", "AXApplication", "AXWindow"]
 
     /// Press a button-like element, or focus a text element.
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
@@ -1062,7 +1261,7 @@ public final class Executor {
                 obs["focused"] = "true"
                 return ExecOutcome(ok: true, via: via, postedAt: t, observed: obs, planned: planned, cursor: cursor)
             }
-            if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
+            if n.isPressable, !Self.placeMatters.contains(n.role), n.actions.contains(kAXPressAction) {
                 let t = clock.now()
                 guard n.perform(kAXPressAction) else { return nil }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
@@ -1480,21 +1679,22 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        // On an AI's own desktop it works in whatever stands there. Without a target app, the thing's own program is the one it is
-        // in, never xDive's own.
+        // On an AI's own desktop it works in whatever stands there. Without a target app, the thing's own program is the one it is in.
         let pid: pid_t
         if let there = desktop?() {
             guard let found = there.first(where: { $0.pid == node.pid })?.pid else { return fail("no_target_app") }
             pid = found
-        } else if let name = targetApp {
-            guard let found = programOf(name) else { return fail("no_target_app") }
+        } else if targetApp != nil {
+            guard meansWhatWasShown(cmd, mapping) else { return fail(Self.copyGone) }
+            guard let found = copies().first(where: { $0 == expected.pid }) ?? copies().first else { return fail("no_target_app") }
             pid = found
         } else {
-            guard expected.pid != ownPID else { return fail("off_target_element") }
             pid = expected.pid
         }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
-        if isClosed(pid) { return fail(Self.keepsPasswords) }
+        // Showing the person something in xDive presses nothing.
+        if !cmd.isShow || isClosed(pid), let why = refusal(pid, role: expected.role) { return fail(why) }
+        if !cmd.isShow, isDock(pid), isInItsDockMenu(node) { return fail(Self.ownWindows) }
         let now = lookAt(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }

@@ -36,11 +36,14 @@ public struct Mapping: Equatable, Sendable {
     public var shotW: Int
     public var shotH: Int
     public var display: DisplayGeometry
+    /// The running copy of the app whose windows alone the picture shows. Nil: the picture shows a screen.
+    public var app: ProcessIdentity?
 
-    public init(shotW: Int, shotH: Int, display: DisplayGeometry) {
+    public init(shotW: Int, shotH: Int, display: DisplayGeometry, app: ProcessIdentity? = nil) {
         self.shotW = max(1, shotW)
         self.shotH = max(1, shotH)
         self.display = display
+        self.app = app
     }
 
     /// Size of a frame whose long edge is capped at `maxEdge` pixels.

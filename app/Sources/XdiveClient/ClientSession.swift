@@ -948,7 +948,7 @@ public final class ClientSession {
 
     func targetFrontmost() -> Bool {
         if let check = targetFrontmostCheck { return check() }
-        guard let t = config.targetApp, let pid = Apps.find(t)?.processIdentifier else { return false }
+        guard let t = config.targetApp, let pid = capturer?.bound?.pid ?? Apps.find(t)?.processIdentifier else { return false }
         return Apps.frontmost?.processIdentifier == pid
     }
 
@@ -1103,7 +1103,9 @@ public final class ClientSession {
 
     /// What a command means may be gone since the look it is about.
     func isStale(_ look: UInt32?, at point: (x: Int, y: Int)) -> Bool {
-        liveScreen?.isStale(look, at: point, ms: config.staleMs) ?? history.isStale(seq: look, now: clock.now(), point: point)
+        // Too old to know which copy of the app it showed.
+        if let look, mapping(of: nil)?.app != nil, liveScreen?.mapping(of: look) ?? frames[look] == nil { return true }
+        return liveScreen?.isStale(look, at: point, ms: config.staleMs) ?? history.isStale(seq: look, now: clock.now(), point: point)
     }
 
     // MARK: element tables (ax.elements)
@@ -1279,7 +1281,7 @@ public final class ClientSession {
         s.frontmost_bundle = Self.reportedBundle(
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
                                    hasTarget: config.isPrivate, targetPID: targetPID),
-            frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
+            frontPID: front?.processIdentifier, keysPID: config.targetApp == nil ? executor.targetPID(at: nil) : targetPID)
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
         s.closed_apps = picked.captureMode == .app ? nil : OpenManagers.shared.names
@@ -1575,7 +1577,8 @@ public final class ClientSession {
     func inkClip(_ m: Mapping?) -> [CGRect]? {
         if config.targetApp != nil {
             guard let pid = capturer?.bound?.pid else { return m.map { [Self.area($0)] } ?? [] }
-            return ScreenCapturer.windowBounds(pid: pid).map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
+            // In view only: a mark for a window on another desktop would land on whatever is in view there.
+            return ScreenCapturer.windowsInView(pid: pid).map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
         }
         return m.map { [Self.area($0)] }
     }
@@ -1910,6 +1913,8 @@ public final class ClientSession {
 
     static func refusal(_ error: String?) -> String {
         if error == PostError.noPostAccess.description { return "Input is blocked. Allow xDive in Accessibility." }
+        if error == Executor.copyGone { return "That window is gone. Open it again." }
+        if error == Executor.ownWindows { return "Only you press what is in xDive." }
         if error == Executor.personIsThere || error == Executor.anotherIsThere { return "The app is busy. Try again in a moment." }
         switch error?.components(separatedBy: ":").first {
         case "covered", "off_target_window": return "Another window is in the way. Bring the target forward."

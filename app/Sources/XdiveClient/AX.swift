@@ -422,13 +422,18 @@ public enum AXPermission {
 
 /// Finding running apps by name or bundle id.
 public enum Apps {
-    public static func find(_ nameOrBundle: String) -> NSRunningApplication? {
+    public static func find(_ nameOrBundle: String) -> NSRunningApplication? { copies(of: nameOrBundle).first }
+
+    /// Every running copy of it. A number is one of them, by its process.
+    static func copies(of nameOrBundle: String) -> [NSRunningApplication] {
         let q = nameOrBundle.lowercased()
-        guard !q.isEmpty else { return nil }
+        guard !q.isEmpty else { return [] }
+        if let pid = pid_t(q) { return [NSRunningApplication(processIdentifier: pid)].compactMap(\.self) }
         let apps = NSWorkspace.shared.runningApplications
-        return apps.first { $0.bundleIdentifier?.lowercased() == q }
-            ?? apps.first { sameName($0.localizedName, q) }
-            ?? apps.first { sameName($0.executableURL?.lastPathComponent, q) }
+        let byID = apps.filter { $0.bundleIdentifier?.lowercased() == q }
+        if !byID.isEmpty { return byID }
+        let byName = apps.filter { sameName($0.localizedName, q) }
+        return byName.isEmpty ? apps.filter { sameName($0.executableURL?.lastPathComponent, q) } : byName
     }
 
     /// Program names match in any letter case, with or without spaces: "control center" is "ControlCenter".
@@ -438,6 +443,22 @@ public enum Apps {
     }
 
     private static func squash(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
+
+    static let xdive = "ai.xdive.app"
+
+    /// This program, or a running copy of xDive.
+    static func isXdive(_ pid: pid_t) -> Bool {
+        pid == getpid() || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == xdive
+    }
+
+    /// The same for the app at this place on the disk.
+    static func isXdive(at url: URL?) -> Bool {
+        guard let url else { return false }
+        return url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL || Bundle(url: url)?.bundleIdentifier == xdive
+    }
+
+    /// By its program: macOS doesn't always name the Dock among the running apps.
+    static func isDock(_ pid: pid_t) -> Bool { SecureFieldMask.processPath(pid) == "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock" }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
