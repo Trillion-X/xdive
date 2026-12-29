@@ -2823,6 +2823,13 @@
           ],
           "description": "true: it works on something. false: it waits for the person. Absent: nobody can tell."
         },
+        "rests": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "true: its program is closed, and it stands there because the person picked or pinned it. It wakes up when they speak."
+        },
         "connections": {
           "description": "Every connection its chat has, and id is the one in use.",
           "type": [
