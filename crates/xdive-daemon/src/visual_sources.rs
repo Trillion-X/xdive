@@ -226,7 +226,6 @@ impl VisualSourceRegistry {
                     broadcast: ConsentDecision { allowed: true, basis: "own_computer_screen_enabled".to_string() },
                 },
                 telemetry: json!({
-                    "reachable": true,
                     "lease_ttl_ms": DEFAULT_LEASE_TTL_MS
                 }),
                 ingest: json!({
@@ -344,11 +343,11 @@ impl VisualSourceRegistry {
                     let mut telemetry = Map::new();
                     telemetry.insert("reachable".into(), json!(true));
                     telemetry.insert("alive".into(), json!(true));
-                    if let Some(w) = row.get("width").and_then(Value::as_u64) {
-                        telemetry.insert("width".into(), json!(w));
+                    if let Some(w) = row.get("width").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0) {
+                        telemetry.insert("width".into(), json!(w.round() as u64));
                     }
-                    if let Some(h) = row.get("height").and_then(Value::as_u64) {
-                        telemetry.insert("height".into(), json!(h));
+                    if let Some(h) = row.get("height").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0) {
+                        telemetry.insert("height".into(), json!(h.round() as u64));
                     }
                     out.push(VisualSource {
                         schema: SOURCE_SCHEMA.to_string(),
@@ -563,12 +562,38 @@ impl VisualSourceRegistry {
     }
 }
 
-struct ChildGuard(Child);
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+struct SharedChildGuard(Arc<Mutex<Option<Child>>>);
+impl SharedChildGuard {
+    fn kill_now(slot: &Mutex<Option<Child>>) {
+        if let Ok(mut g) = slot.lock() {
+            if let Some(child) = g.as_mut() {
+                let _ = child.kill();
+            }
+        }
     }
+}
+impl Drop for SharedChildGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.0.lock() {
+            if let Some(mut child) = g.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+fn peer_disconnected(stream: &TcpStream) -> bool {
+    let mut probe = [0u8; 1];
+    let _ = stream.set_nonblocking(true);
+    let gone = match stream.peek(&mut probe) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(_) => true,
+    };
+    let _ = stream.set_nonblocking(false);
+    gone
 }
 
 fn find_look_from_here_script() -> Option<String> {
@@ -621,7 +646,7 @@ pub fn handle_stream_mjpeg(
         return;
     }
 
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
     let _ = stream.set_nodelay(true);
     let head = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
     if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
@@ -650,18 +675,54 @@ pub fn handle_stream_mjpeg(
             cmd.arg(remote_cmd);
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let Ok(child) = cmd.spawn() else {
+        let Ok(mut child) = cmd.spawn() else {
             return;
         };
-        let mut guard = ChildGuard(child);
-        let (Some(mut child_in), Some(child_out)) = (guard.0.stdin.take(), guard.0.stdout.take()) else {
+        let (Some(mut child_in), Some(child_out)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
             return;
         };
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let _guard = SharedChildGuard(Arc::clone(&child_slot));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+
+        // Independent cancellation watchdog: detects TCP peer disconnect, lease revocation/expiry,
+        // or daemon shutdown within <= 150ms even when the SSH reader is stalled mid-line or mid-JPEG.
+        let watchdog = if let Ok(probe_stream) = stream.try_clone() {
+            let wd_state = Arc::clone(&state);
+            let wd_shutdown = Arc::clone(&shutdown);
+            let wd_stop = Arc::clone(&stop_flag);
+            let wd_child = Arc::clone(&child_slot);
+            let wd_dir = data_dir.clone();
+            let wd_source = source_id.clone();
+            let wd_token = token.clone();
+            std::thread::Builder::new()
+                .name("xdive-src-watchdog".to_string())
+                .spawn(move || {
+                    while !wd_stop.load(Ordering::Acquire) {
+                        if wd_shutdown.load(Ordering::Relaxed)
+                            || peer_disconnected(&probe_stream)
+                            || wd_state.visual_sources().validate_lease(&wd_state, &wd_dir, &wd_source, &wd_token).is_err()
+                        {
+                            wd_stop.store(true, Ordering::Release);
+                            SharedChildGuard::kill_now(&wd_child);
+                            let _ = probe_stream.shutdown(std::net::Shutdown::Both);
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                })
+                .ok()
+        } else {
+            None
+        };
+
         let mut reader = BufReader::new(child_out);
         let ask_line = format!("{{\"edge\":{STREAM_EDGE_PX}}}\n");
 
-        while !shutdown.load(Ordering::Relaxed) {
-            if registry.validate_lease(&state, &data_dir, &source_id, &token).is_err() {
+        while !shutdown.load(Ordering::Relaxed) && !stop_flag.load(Ordering::Acquire) {
+            if registry.validate_lease(&state, &data_dir, &source_id, &token).is_err() || peer_disconnected(&stream) {
                 break;
             }
             let tick_start = Instant::now();
@@ -672,6 +733,9 @@ pub fn handle_stream_mjpeg(
             match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
+            }
+            if stop_flag.load(Ordering::Acquire) {
+                break;
             }
             let Ok(meta) = serde_json::from_str::<Value>(&line) else {
                 break;
@@ -685,7 +749,9 @@ pub fn handle_stream_mjpeg(
                 if reader.read_exact(&mut buf).is_err() {
                     break;
                 }
-                if registry.validate_lease(&state, &data_dir, &source_id, &token).is_err() {
+                if stop_flag.load(Ordering::Acquire)
+                    || registry.validate_lease(&state, &data_dir, &source_id, &token).is_err()
+                {
                     break;
                 }
                 if write_mjpeg_frame(&mut stream, &buf).is_err() {
@@ -697,15 +763,25 @@ pub fn handle_stream_mjpeg(
                 std::thread::sleep(Duration::from_millis(FRAME_INTERVAL_MS) - elapsed);
             }
         }
+
+        stop_flag.store(true, Ordering::Release);
+        SharedChildGuard::kill_now(&child_slot);
+        drop(_guard);
+        if let Some(h) = watchdog {
+            let _ = h.join();
+        }
         return;
     }
 
-    // Stream branch 2: AI Virtual Desktop via ComputerRpcHub latest JPEG (with active keep-alive)
+    // Stream branch 2: AI Virtual Desktop via ComputerRpcHub latest JPEG (with active keep-alive
+    // and immediate idle disconnect/revocation detection)
     if let Some(desk_id) = source_id.strip_prefix("ai-desktop:") {
         let mut last_seq: u32 = 0;
         let mut last_keepalive = Instant::now() - Duration::from_secs(60);
         while !shutdown.load(Ordering::Relaxed) {
-            if registry.validate_lease(&state, &data_dir, &source_id, &token).is_err() {
+            if peer_disconnected(&stream)
+                || registry.validate_lease(&state, &data_dir, &source_id, &token).is_err()
+            {
                 break;
             }
             if last_keepalive.elapsed() >= Duration::from_secs(15) {
@@ -816,11 +892,11 @@ mod tests {
                 "catalog:studio-b:cam"
             ]
         );
-        // OutputSink parity checks
+        // OutputSink parity checks: unknown reachability and measurements stay omitted
         let mac2 = &sources[0];
         assert_eq!(mac2["label"], "Mac 2");
         assert_eq!(mac2["capabilities"][0]["modality"], "video");
-        assert_eq!(mac2["telemetry"]["reachable"], true);
+        assert!(mac2["telemetry"].get("reachable").is_none(), "omit unknown reachability for configured SSH computer");
         assert!(mac2["telemetry"].get("width").is_none(), "leave unknown measurements unset");
         assert_eq!(mac2["consent"]["record"]["allowed"], true);
 
@@ -906,6 +982,134 @@ mod tests {
             reg.validate_lease(&state, &tmp, "own-computer:mac2-local:screen", tok).unwrap_err().0,
             403
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stalled_or_partial_jpeg_reader_and_idle_ai_desktop_stop_within_2s_on_disconnect_or_revocation() {
+        use std::net::TcpListener;
+
+        let tmp = temp_test_dir("watchdog");
+        let pid_file = tmp.join("child.pid");
+        // Helper script writes its PID, sends a partial JPEG header + 4 bytes (never finishes), then sleeps 30s
+        let stall_cmd = format!(
+            "import os, sys, time; open({:?}, 'w').write(str(os.getpid())); sys.stdin.readline(); sys.stdout.write('{{\"picture\":4096}}\\n'); sys.stdout.flush(); sys.stdout.buffer.write(b'\\xff\\xd8\\xff\\xe0'); sys.stdout.buffer.flush(); time.sleep(30)",
+            pid_file.to_string_lossy()
+        );
+        std::fs::write(
+            tmp.join("computers.json"),
+            serde_json::to_string(&json!([
+                {
+                    "id": "stalled-box",
+                    "name": "Stalled Box",
+                    "ssh": ["/usr/bin/python3", "-I", "-u", "-c"],
+                    "screen": true,
+                    "reader": stall_cmd
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let state = make_state(&tmp);
+        state.computer_rpc().know_desks(&json!({
+            "desktops": [{ "id": "d-idle", "name": "Idle Desk", "of": ["nova"], "theirs": false }]
+        }));
+
+        // Case 1: Partial JPEG stall reaped within < 2s on lease revocation
+        let lease1 = state
+            .visual_sources()
+            .issue_lease(&state, &tmp, "own-computer:stalled-box:screen", "record", Some(60_000))
+            .unwrap();
+        let tok1 = lease1["lease_token"].as_str().unwrap().to_string();
+
+        let listener1 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr1 = listener1.local_addr().unwrap();
+        let client1 = TcpStream::connect(addr1).unwrap();
+        let (server1, _) = listener1.accept().unwrap();
+
+        let sd1 = Arc::new(AtomicBool::new(false));
+        let st1 = Arc::clone(&state);
+        let tok1_clone = tok1.clone();
+        let t1 = std::thread::spawn(move || {
+            handle_stream_mjpeg(server1, st1, sd1, "own-computer:stalled-box:screen".to_string(), tok1_clone);
+        });
+
+        // Wait until child is alive and stalled in partial JPEG
+        let wait_start = Instant::now();
+        while !pid_file.exists() && wait_start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(pid_file.exists(), "stalled child started");
+        let child_pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+
+        let revoke_t0 = Instant::now();
+        assert!(state.visual_sources().revoke_lease(&tok1));
+        t1.join().unwrap();
+        assert!(revoke_t0.elapsed() < Duration::from_secs(2), "revocation reaped stalled partial-JPEG child in {:?}", revoke_t0.elapsed());
+        // Verify child process is actually gone
+        let alive = unsafe { libc::kill(child_pid, 0) } == 0;
+        assert!(!alive, "stalled child PID {child_pid} must be reaped");
+        drop(client1);
+
+        // Case 2: Stalled child reaped within < 2s on TCP client disconnect
+        let _ = std::fs::remove_file(&pid_file);
+        let lease2 = state
+            .visual_sources()
+            .issue_lease(&state, &tmp, "own-computer:stalled-box:screen", "record", Some(60_000))
+            .unwrap();
+        let tok2 = lease2["lease_token"].as_str().unwrap().to_string();
+
+        let listener2 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let client2 = TcpStream::connect(addr2).unwrap();
+        let (server2, _) = listener2.accept().unwrap();
+
+        let sd2 = Arc::new(AtomicBool::new(false));
+        let st2 = Arc::clone(&state);
+        let t2 = std::thread::spawn(move || {
+            handle_stream_mjpeg(server2, st2, sd2, "own-computer:stalled-box:screen".to_string(), tok2);
+        });
+        let wait_start2 = Instant::now();
+        while !pid_file.exists() && wait_start2.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(pid_file.exists(), "stalled child 2 started");
+        let child_pid2: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+
+        let disc_t0 = Instant::now();
+        drop(client2);
+        t2.join().unwrap();
+        assert!(disc_t0.elapsed() < Duration::from_secs(2), "disconnect reaped stalled child in {:?}", disc_t0.elapsed());
+        let alive2 = unsafe { libc::kill(child_pid2, 0) } == 0;
+        assert!(!alive2, "stalled child 2 PID {child_pid2} must be reaped");
+
+        // Case 3: Idle AI desktop (zero frames ever written) exits loop within < 2s on disconnect so keep-alives stop
+        let lease3 = state
+            .visual_sources()
+            .issue_lease(&state, &tmp, "ai-desktop:d-idle", "record", Some(60_000))
+            .unwrap();
+        let tok3 = lease3["lease_token"].as_str().unwrap().to_string();
+
+        let listener3 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr3 = listener3.local_addr().unwrap();
+        let client3 = TcpStream::connect(addr3).unwrap();
+        let (server3, _) = listener3.accept().unwrap();
+
+        let sd3 = Arc::new(AtomicBool::new(false));
+        let st3 = Arc::clone(&state);
+        let t3 = std::thread::spawn(move || {
+            handle_stream_mjpeg(server3, st3, sd3, "ai-desktop:d-idle".to_string(), tok3);
+        });
+        std::thread::sleep(Duration::from_millis(150));
+
+        let desk_t0 = Instant::now();
+        drop(client3);
+        t3.join().unwrap();
+        assert!(desk_t0.elapsed() < Duration::from_secs(2), "idle AI desktop stream exited in {:?}", desk_t0.elapsed());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
