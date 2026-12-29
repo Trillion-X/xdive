@@ -1373,98 +1373,98 @@ struct PopoverView: View {
                         }
                     }
 
-                HStack(spacing: ScreenLookControlMetrics.gap) {
-                    WallSign(state: state, group: hoverPopoverGroup, title: "Screens") { openSurfaceViewer([]) }
+                // Flattened so Invite measures the real remaining width before the drag handle.
+                WallSign(state: state, group: hoverPopoverGroup, title: "Screens") { openSurfaceViewer([]) }
 
-                    if !isCutOff {
-                        ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle, isActive: isLiveOn) {
-                            if !state.pressedByAnAI() { state.setLive(!isLiveOn) }
-                        }
-                        .xdiveTooltip(Self.liveButtonTooltip(isLiveOn: isLiveOn), visibleTriggerLabel: "Live")
+                if !isCutOff {
+                    ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle, isActive: isLiveOn) {
+                        if !state.pressedByAnAI() { state.setLive(!isLiveOn) }
+                    }
+                    .xdiveTooltip(Self.liveButtonTooltip(isLiveOn: isLiveOn), visibleTriggerLabel: "Live")
 
-                        if isLiveOn {
-                            ScreenLookTactileButton(
-                                symbol: state.isMicMuted ? "mic.slash.fill" : "mic.fill",
-                                variant: .subtle,
-                                isActive: state.isMicMuted,
-                                tint: state.isMicMuted ? P.cutaway : nil
-                            ) {
-                                if !state.pressedByAnAI() { state.toggleMicMute() }
-                            }
-                            .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
-                            .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+                    if isLiveOn {
+                        ScreenLookTactileButton(
+                            symbol: state.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                            variant: .subtle,
+                            isActive: state.isMicMuted,
+                            tint: state.isMicMuted ? P.cutaway : nil
+                        ) {
+                            if !state.pressedByAnAI() { state.toggleMicMute() }
                         }
+                        .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+                        .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
                     }
-
-                    // Invite (zero-click hover + click popover; preserves Tour target "Invite anyone to this room")
-                    ScreenLookTactileButton(
-                        symbol: inviteCopied ? "checkmark" : "paperplane",
-                        variant: .subtle,
-                        isOpen: inviteActive,
-                        tint: inviteCopied ? P.landed : nil
-                    ) {
-                        ensureInviteLinkReady()
-                        hoverPopoverGroup.toggleClickPin(id: "invite")
-                    }
-                    .onHover { if $0 { ensureInviteLinkReady() } }
-                    .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                        ScreenOpener.open("screen:xdive/invite-popover") {
-                            InviteHoverPopoverView(
-                                surfaceShare: state.surfaceShare,
-                                roomDisplayName: state.activeRoomDisplayName,
-                                controlSocketPort: state.controlSocketPort,
-                                onTryAgain: ensureInviteLinkReady,
-                                inviteCopied: $inviteCopied,
-                                showShareQRPopover: $showShareQRPopover,
-                                onShareListOpenChanged: { hoverPopoverGroup.isInteracting = $0 }
-                            )
-                        }
-                    }
-                    .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
-
-                    // Notifications bell (zero-click hover + click popover)
-                    NoticeBellButton(center: NoticeFeed.shared.center, notices: state.overlay.model, isOpen: noticesActive) {
-                        hoverPopoverGroup.toggleClickPin(id: "notices")
-                    }
-                    .screenLookHoverPopover(id: "notices", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                        ScreenOpener.open("screen:xdive/notifications-popover") { noticesPopoverView }
-                    }
-
-                    // Far-right zero-click Controls & Settings drawer (matches xStage's far-right hover pattern)
-                    ScreenLookTactileButton(
-                        symbol: "slider.horizontal.3",
-                        variant: .subtle,
-                        isOpen: controlsActive
-                    ) {
-                        controlsSubpanel = .root
-                        hoverPopoverGroup.toggleClickPin(id: "controls")
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        if let dotTint = controlsStatusDotTint {
-                            Circle()
-                                .fill(dotTint)
-                                .frame(width: 6, height: 6)
-                                .offset(x: -2, y: 2)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .onHover { hovering in
-                        if hovering && !shotStatic {
-                            Task { _ = await state.refreshDropsInbox() }
-                        }
-                    }
-                    .screenLookHoverPopover(
-                        id: "controls",
-                        group: hoverPopoverGroup,
-                        arrowEdge: .top,
-                        enabled: !shotStatic,
-                        handlesTap: false,
-                        contentStamp: controlsSubpanel
-                    ) {
-                        controlsHoverPopoverView
-                    }
-                    .accessibilityLabel("Controls and settings")
                 }
+
+                // Invite shows its word when the row has room, else just the plane; keeps Tour target "Invite anyone to this room".
+                InviteHeaderButton(
+                    symbol: inviteCopied ? "checkmark" : "paperplane",
+                    title: inviteCopied ? "Copied" : "Invite",
+                    isOpen: inviteActive,
+                    tint: inviteCopied ? P.landed : nil,
+                    helpText: inviteCopied ? "Copied invite" : "Invite anyone to this room"
+                ) {
+                    ensureInviteLinkReady()
+                    hoverPopoverGroup.toggleClickPin(id: "invite")
+                }
+                .layoutPriority(-0.5)
+                .onHover { if $0 { ensureInviteLinkReady() } }
+                .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                    ScreenOpener.open("screen:xdive/invite-popover") {
+                        InviteHoverPopoverView(
+                            surfaceShare: state.surfaceShare,
+                            roomDisplayName: state.activeRoomDisplayName,
+                            controlSocketPort: state.controlSocketPort,
+                            onTryAgain: ensureInviteLinkReady,
+                            inviteCopied: $inviteCopied,
+                            showShareQRPopover: $showShareQRPopover,
+                            onShareListOpenChanged: { hoverPopoverGroup.isInteracting = $0 }
+                        )
+                    }
+                }
+
+                // Notifications bell (zero-click hover + click popover)
+                NoticeBellButton(center: NoticeFeed.shared.center, notices: state.overlay.model, isOpen: noticesActive) {
+                    hoverPopoverGroup.toggleClickPin(id: "notices")
+                }
+                .screenLookHoverPopover(id: "notices", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                    ScreenOpener.open("screen:xdive/notifications-popover") { noticesPopoverView }
+                }
+
+                // Far-right zero-click Controls & Settings drawer
+                ScreenLookTactileButton(
+                    symbol: "slider.horizontal.3",
+                    variant: .subtle,
+                    isOpen: controlsActive
+                ) {
+                    controlsSubpanel = .root
+                    hoverPopoverGroup.toggleClickPin(id: "controls")
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let dotTint = controlsStatusDotTint {
+                        Circle()
+                            .fill(dotTint)
+                            .frame(width: 6, height: 6)
+                            .offset(x: -2, y: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .onHover { hovering in
+                    if hovering && !shotStatic {
+                        Task { _ = await state.refreshDropsInbox() }
+                    }
+                }
+                .screenLookHoverPopover(
+                    id: "controls",
+                    group: hoverPopoverGroup,
+                    arrowEdge: .top,
+                    enabled: !shotStatic,
+                    handlesTap: false,
+                    contentStamp: controlsSubpanel
+                ) {
+                    controlsHoverPopoverView
+                }
+                .accessibilityLabel("Controls and settings")
                 .fixedSize(horizontal: true, vertical: false)
             }
         }
@@ -1541,6 +1541,51 @@ struct PopoverView: View {
                 )
             }
         )
+    }
+
+    /// Shows the Invite button with its word while the header has room, or icon-only when narrow.
+    /// Wrapped in one Button so tooltip, accessibility label, tour target, and hover popover stay single.
+    struct InviteHeaderButton: View {
+        let symbol: String
+        let title: String
+        let isOpen: Bool
+        let tint: Color?
+        let helpText: String
+        let action: () -> Void
+        @State private var hovered = false
+        @State private var presses = 0
+
+        var body: some View {
+            Button {
+                presses += 1
+                action()
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    IconButtonDrawing(
+                        symbol: symbol,
+                        title: title,
+                        variant: .subtle,
+                        isOpen: isOpen,
+                        tint: tint,
+                        hovered: hovered,
+                        pokes: presses
+                    )
+                    IconButtonDrawing(
+                        symbol: symbol,
+                        title: nil,
+                        variant: .subtle,
+                        isOpen: isOpen,
+                        tint: tint,
+                        hovered: hovered,
+                        pokes: presses
+                    )
+                }
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .xdiveTooltip(helpText)
+            .accessibilityLabel(helpText)
+        }
     }
 
     /// Zero-click hover popover for `[Main · N ⌄]` combining room switching and peer kind filtering.
