@@ -1188,6 +1188,50 @@ test('R16: when the other computer falls asleep the page says so, and the pictur
   }
 });
 
+test('a stalled preview retries its live track once and leaves a playing preview alone', { skip: SKIP, timeout: 60000 }, async () => {
+  const env = await setupEnv();
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    await host.context.addInitScript(syntheticMedia);
+    await host.context.addInitScript(() => {
+      const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'srcObject');
+      const held = new WeakMap();
+      window.previewAttempts = [];
+      Object.defineProperty(HTMLVideoElement.prototype, 'srcObject', {
+        get() { return held.get(this) || source.get.call(this); },
+        set(stream) {
+          if (stream && this.closest('.surface-btn')) {
+            window.previewAttempts.push(stream.getVideoTracks()[0]);
+            // The first element accepts its stream but never loads metadata.
+            if (window.previewAttempts.length === 1) {
+              held.set(this, stream);
+              return;
+            }
+          }
+          held.delete(this);
+          source.set.call(this, stream);
+        },
+      });
+    });
+    await host.page.goto(room.hostUrl);
+    await shareScreen(host.page);
+    await host.page.click('#btnCameraDesktop');
+    await host.page.waitForFunction(() => window.previewAttempts.length >= 2);
+    assert.ok(await until(() => host.page.evaluate(() => {
+      const videos = [...document.querySelectorAll('.surface-btn video')];
+      return videos.length === 2 && videos.every(v => v.videoWidth > 0 && !v.paused);
+    }), { timeout: 7000 }), 'both previews play');
+    assert.equal(await host.page.evaluate(() => {
+      const [first, other, retried] = window.previewAttempts;
+      return window.previewAttempts.length === 3 && first !== other && first === retried;
+    }), true, 'only the stalled track was reattached');
+    assertNoPageErrors([host]);
+  } finally {
+    await env.close();
+  }
+});
+
 // After a lost network the page makes a new connection. Both people already send then, so both offer at the same moment.
 for (const engineName of ['chromium', 'webkit']) {
   test(`R16 with ${engineName}: two people who both send see and hear each other again after a lost network`, { timeout: 120000, skip: SKIP }, async (t) => {

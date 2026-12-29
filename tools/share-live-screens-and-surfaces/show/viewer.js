@@ -3089,7 +3089,18 @@ function initViewer() {
     for (const [id, btn] of smallPictures) {
       const small = pictureOf(id);
       const video = btn.querySelector('video');
-      if (small && video.srcObject?.getVideoTracks()[0] !== small.getVideoTracks()[0]) video.srcObject = small;
+      if (small && video.srcObject?.getVideoTracks()[0] !== small.getVideoTracks()[0]) {
+        video.srcObject = small;
+        // WebKit can leave a visible preview without metadata when the two
+        // streams arrive together. Reattach the same live track once.
+        setTimeout(() => {
+          if (ended || video.srcObject !== small || video.readyState !== 0) return;
+          const [track] = small.getVideoTracks();
+          if (track?.readyState !== 'live') return;
+          video.srcObject = new MediaStream([track]);
+          video.play().catch(() => {});
+        }, 1500);
+      }
     }
     const owner = surfaces.get(activeSurfaceId)?.owner_actor;
     if (peerConnections.get(owner)?.noWay) return sayNoWay(owner);
