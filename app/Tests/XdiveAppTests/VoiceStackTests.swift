@@ -258,6 +258,7 @@ import Testing
         #expect(snap.engines(.speaking).map(\.id) == ["caramel-2"])
         #expect(snap.engines(.speaking).first?.voices == ["caramel-2-female", "caramel-2-male"])
         #expect(snap.voices?.map(\.id) == ["caramel-2-female", "caramel-2-male"])
+        #expect(snap.voices?.allSatisfy { $0.engine == "caramel-2" } == true)
         #expect(snap.voices?.filter(\.default).map(\.id) == ["caramel-2-male"])
         #expect(snap.ai_interruption_modes?.map(\.id) == ["polite", "coach_strict"])
         #expect(snap.active.ai_interruption_mode == "coach_strict")

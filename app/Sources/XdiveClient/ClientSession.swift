@@ -915,12 +915,9 @@ public final class ClientSession {
         send(EventType.voicesSet, ["agents": agents])
     }
 
-    /// Rename a seat and/or give it another voice (seats.set). Only the parts given are changed.
-    public func setSeat(_ key: String, name: String? = nil, voice: String? = nil) {
-        var body: [String: String] = ["key": key]
-        if let name { body["name"] = name }
-        if let voice { body["voice"] = voice }
-        send(EventType.seatsSet, body)
+    /// Rename a seat (seats.set).
+    public func setSeat(_ key: String, name: String) {
+        send(EventType.seatsSet, ["key": key, "name": name])
     }
 
     /// Ask the brain to type `text` into the focused field. It runs as a

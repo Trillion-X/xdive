@@ -136,7 +136,7 @@ struct VoiceStackSnapshot: Decodable, Equatable {
 
     /// The voices of the engine that is picked now. Nil when it isn't on the list.
     var voices: [VoiceChoice]? {
-        engine(.speaking, picked(.speaking))?.voiceOptions.map { VoiceChoice(id: $0.value, label: $0.label, default: $0.value == active.tts_voice) }
+        engine(.speaking, picked(.speaking))?.voiceOptions.map { VoiceChoice(id: $0.value, label: $0.label, default: $0.value == active.tts_voice, engine: picked(.speaking)) }
     }
 
     struct LiveConnection: Equatable {

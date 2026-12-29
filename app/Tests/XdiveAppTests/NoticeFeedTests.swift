@@ -49,6 +49,17 @@ import XdiveCore
         #expect(record(f, "voice:problem")?.detail == "Please try again.")
     }
 
+    @Test func aVoiceThatWasNotSavedIsNoNewsOnceALaterOneIs() {
+        let f = feed()
+        f.voiceWasSaved(false)
+        #expect(record(f, "voice:problem")?.detail?.hasPrefix("That voice wasn't saved") == true)
+        f.voiceWasSaved(true)
+        #expect(record(f, "voice:problem") == nil)
+        f.voiceProblem("Please try again.")
+        f.voiceWasSaved(true)
+        #expect(record(f, "voice:problem")?.detail == "Please try again.", "this one is about something else")
+    }
+
     func records(_ feed: NoticeFeed) -> [NoticeRecord] { feed.center.rows.flatMap(\.members) }
 
     func record(_ feed: NoticeFeed, _ id: String) -> NoticeRecord? { records(feed).first { $0.id == id } }

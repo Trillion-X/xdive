@@ -1295,9 +1295,29 @@ final class AppState: ObservableObject {
     func setVoice(_ voice: String, of actor: ActorSeen) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let isKept = await postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice])
-            if isKept { setVoice(voice, of: actor.name) } else { NoticeFeed.shared.voiceProblem("That voice wasn't saved. Try it again or pick another one.") }
+            if await setVoice(voice, from: nil, ofAI: actor.canonicalKey ?? actor.id) { setVoice(voice, of: actor.name) }
         }
+    }
+    /// `engine` is the one whose voices they saw, and the voice holds with that one. Nil is the one that speaks now. False: it wasn't kept.
+    @MainActor
+    @discardableResult
+    func setVoice(_ voice: String, from engine: String?, ofAI key: String) async -> Bool {
+        var pick = ["voice": voice]
+        pick["engine"] = engine
+        var isKept = await postPeerIdentity(key, pick)
+        // The service can take longer than the app waits, and keep it all the same.
+        if !isKept { isKept = await voiceNow(of: key)?.hasSuffix(voice) == true }
+        NoticeFeed.shared.voiceWasSaved(isKept)
+        return isKept
+    }
+    /// The voice an AI speaks with now, as the service says it.
+    @MainActor
+    private func voiceNow(of key: String) async -> String? {
+        var request = URLRequest(url: ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors"))
+        request.timeoutInterval = 3
+        guard let (data, _) = try? await performPeerHTTPRequest(request), let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = said["actors"] as? [[String: Any]] else { return nil }
+        return Self.parseActors(from: rows).first { $0.id == key || $0.canonicalKey == key }?.voice
     }
     /// Behind a locked screen nobody can see who hears them, so nobody does. What listens all the time goes on with the unlocking.
     func screenLocked(_ isLocked: Bool) {

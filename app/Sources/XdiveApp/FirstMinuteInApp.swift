@@ -227,7 +227,6 @@ import XdiveCore
     func keep(voice: String) {
         hearsThem()
         guard let one = whoIsHere else { return }
-        if let seat = state.seatsByAgent[one.name] ?? state.seatsByAgent[ActiveActors.shortName(for: one.name)] { state.session?.setSeat(seat.key, voice: voice) }
         state.setVoice(voice, of: one)
     }
 

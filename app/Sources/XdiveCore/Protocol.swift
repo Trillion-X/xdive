@@ -607,10 +607,13 @@ public struct VoiceChoice: Codable, Equatable, Hashable, Sendable {
     public var id: String
     public var label: String
     public var `default`: Bool
-    public init(id: String, label: String, default: Bool = false) {
+    /// Who speaks with it. A voice picked for an AI holds with this one.
+    public var engine: String?
+    public init(id: String, label: String, default: Bool = false, engine: String? = nil) {
         self.id = id
         self.label = label
         self.default = `default`
+        self.engine = engine
     }
 }
 
