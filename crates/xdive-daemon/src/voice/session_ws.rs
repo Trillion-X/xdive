@@ -1853,6 +1853,7 @@ fn handle_binary_frame(
                 if state.capture_mode(audio_cap.capture_mode())["wakes_the_voice"] == true {
                     state.wakes_its_voice();
                 }
+                super::thinks_with::begins_to_look(state.voice_runtime().coordinator_config_path(), state.computer_rpc(), &sess.session_id, mic_paused);
                 cancel_active_interjection(&sess.active_interjection_cancel, "speech_start");
                 let new_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel) + 1;
                 state.voice_runtime().speaker_gate().clear_epoch_owner_cache(None);

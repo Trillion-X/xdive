@@ -336,6 +336,11 @@ impl LivePicture {
         self.looks(|looks| looks.last = Some(Instant::now()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_wanted(&self) -> bool {
+        locked(&self.looks).pace() > 0
+    }
+
     /// Somebody begins to look. The app hears it at once when it has to show more than until now.
     fn looks(&self, begins: impl FnOnce(&mut Looks)) -> bool {
         let more = {

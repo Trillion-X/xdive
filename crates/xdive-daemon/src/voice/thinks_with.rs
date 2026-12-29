@@ -64,7 +64,7 @@ impl Screen<'_> {
         let (hub, session, paused) = (self.hub.clone(), self.session.to_string(), self.paused.clone());
         let (maker, model) = (maker.clone(), model.to_string());
         std::thread::Builder::new().spawn(move || {
-            if !maker.sees(&model) || paused.load(Ordering::Acquire) || !hub.voice_may_see(&session) { return }
+            if !maker.sees(&model, Duration::from_millis(60)) || paused.load(Ordering::Acquire) || !hub.voice_may_see(&session) { return }
             hub.live.look();
             while Instant::now() < end && !paused.load(Ordering::Acquire) && hub.voice_may_see(&session) {
                 if let Some((until, bytes)) = hub.voice_picture(&session, FOR_A_PICTURE) {
@@ -76,6 +76,19 @@ impl Screen<'_> {
         }).ok()?;
         Some((end, receive))
     }
+}
+
+/// Somebody begins to speak. The app needs a moment to begin looking, so it begins now and not only when the question is there.
+pub(super) fn begins_to_look(config: &Path, hub: &Arc<ComputerRpcHub>, session: &str, paused: &Arc<AtomicBool>) {
+    if paused.load(Ordering::Acquire) || !hub.voice_may_see(session) { return }
+    let (config, hub, session, paused) = (config.to_path_buf(), hub.clone(), session.to_string(), paused.clone());
+    let _ = std::thread::Builder::new().name("xdive-voice-looks".into()).spawn(move || {
+        let Some(pick) = Pick::of(&read_coordinator_config_at(&config)) else { return };
+        let Some(maker) = Maker::all(&custom_voice_engines_path_for(&config)).into_iter().find(|m| m.id == pick.maker) else { return };
+        if maker.company.is_none() && maker.sees(&pick.model, MOST_FOR_A_LIST) && !paused.load(Ordering::Acquire) && hub.voice_may_see(&session) {
+            hub.live.look();
+        }
+    });
 }
 
 /// Somebody who runs models: a company, or a program on this Mac.
@@ -302,12 +315,12 @@ impl Maker {
         match rows { Value::Array(rows) => Ok(rows), _ => Err(Trouble::Refused) }
     }
 
-    fn sees(&self, model: &str) -> bool {
+    fn sees(&self, model: &str, most: Duration) -> bool {
         let key = (self.chat.clone(), model.to_string());
         let known = || TAKES_PICTURES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&yes) = known().get(&key) { return yes }
         // A missing answer isn't a no. Ask again on the next turn.
-        let Ok(rows) = self.model_rows(Duration::from_millis(60)) else { return false };
+        let Ok(rows) = self.model_rows(most) else { return false };
         let Some(row) = rows.iter().find(|row| model_id(row) == Some(model)) else { return false };
         *known().entry(key).or_insert_with(|| takes_pictures(row))
     }
@@ -916,6 +929,34 @@ mod tests {
         let sent = chats(&asked);
         assert_eq!(sent.len(), 2);
         for messages in sent { picture(&messages); }
+    }
+
+    #[test]
+    fn the_app_begins_to_look_when_somebody_begins_to_speak() {
+        use std::io::{BufRead, BufReader};
+        let (url, asked) = server(|_, _| sees());
+        let config = settings("looks-early", &[("mine", &url)]);
+        let hub = screen();
+        let (app, service) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (other, turn) = (hub.clone(), hub.live.anew());
+        std::thread::spawn(move || other.live.keep(service, turn, &AtomicBool::new(false), || other.picture_came(), || ()));
+        app.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut lines = BufReader::new(app.try_clone().unwrap()).lines();
+        let mut wanted = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap()["value"]["pictures_a_second"].as_u64().unwrap();
+        assert_eq!(wanted(), 0);
+        pick(&config, "mine:a");
+        begins_to_look(&config, &hub, "here", &Arc::new(AtomicBool::new(true)));
+        begins_to_look(&config, &hub, "somebody else's", &Arc::default());
+        pick(&config, "mine:b");
+        begins_to_look(&config, &hub, "here", &Arc::default());
+        let end = Instant::now() + Duration::from_secs(10);
+        while asked.lock().unwrap().is_empty() && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!hub.live.is_wanted(), "paused, another session and a model without eyes wake nobody");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        pick(&config, "mine:a");
+        begins_to_look(&config, &hub, "here", &Arc::default());
+        assert!(wanted() > 0);
     }
 
     #[test]
