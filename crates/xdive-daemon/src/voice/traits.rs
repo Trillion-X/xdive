@@ -38,12 +38,14 @@ pub(crate) fn sex(voice: &Value) -> Option<&'static str> {
     said(voice, "sex_fields").into_iter().chain(names.into_iter().flatten().filter_map(Value::as_str)).find_map(sex_in)
 }
 
-/// The first word that is a language: `en` in `en-us-m2`, `ja` in "Japanese 2".
+/// The first word that is a language: `en` in `en-us-m2`, `ja` in "Japanese 2" and in `jf_alpha`.
 fn language_in(words: &str) -> Option<&'static str> {
     let languages = table()["languages"].as_object()?;
-    words.to_lowercase().split(|c: char| !c.is_alphanumeric()).find_map(|word| {
+    words.to_lowercase().split_inclusive(|c: char| !c.is_alphanumeric()).find_map(|part| {
+        let word = part.trim_end_matches(|c: char| !c.is_alphanumeric());
         let is = |names: &Value| names.as_array().is_some_and(|names| names.iter().any(|name| name == word));
-        languages.iter().find(|(code, names)| *code == word || is(names)).map(|(code, _)| code.as_str())
+        let by_letters = || table()["languages_before_an_underscore"][word].as_str().filter(|_| part.ends_with('_'));
+        languages.iter().find(|(code, names)| *code == word || is(names)).map(|(code, _)| code.as_str()).or_else(by_letters)
     })
 }
 
@@ -104,8 +106,10 @@ mod tests {
             (json!("es-ar"), Some("es")),
             (json!("record:voice:pokka-fa"), Some("fa")),
             (json!({ "id": "x", "name": "German 2" }), Some("de")),
+            (json!("af_heart"), Some("en")),
+            (json!("record:voice:kokoro-jf_alpha"), Some("ja")),
             // Words that only look like it.
-            (json!("af_heart"), None),
+            (json!("if-ever"), None),
             (json!("fable"), None),
             (json!("voice-no-3"), None),
         ];

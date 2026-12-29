@@ -1,5 +1,5 @@
 {
-  "about": "How xDive reads from a list of voices who each one sounds like. A field of the list counts first, then the parts of the id, then those of the name: 'en-us-f2' and 'Female 2' are women, 'bm_george' is a man. The language is read the same way: 'ja-f' is Japanese, and in 'en-us-m2' the first one counts. Codes that are also words or the beginning of an id, such as 'no' and 'af', count only by the name of the language. Where nothing says so it stays unknown.",
+  "about": "How xDive reads from a list of voices who each one sounds like. A field of the list counts first, then the parts of the id, then those of the name: 'en-us-f2' and 'Female 2' are women, 'bm_george' is a man. The language is read the same way: 'ja-f' is Japanese, and in 'en-us-m2' the first one counts. Codes that are also words or the beginning of an id, such as 'no' and 'af', count only by the name of the language, and two letters before an underscore as in Kokoro's ids: 'jf_alpha' is Japanese. Where nothing says so it stays unknown.",
   "sex_fields": ["sex", "gender", "labels.sex", "labels.gender"],
   "language_fields": ["accent", "locale", "language", "lang", "labels.accent", "labels.locale", "labels.language"],
   "languages": {
@@ -13,6 +13,10 @@
     "sl": ["slovenian"], "sq": ["albanian"], "sr": ["serbian"], "sv": ["swedish"], "sw": ["swahili"], "ta": ["tamil"],
     "te": ["telugu"], "th": ["thai"], "tr": ["turkish"], "uk": ["ukrainian"], "ur": ["urdu"], "vi": ["vietnamese"],
     "yue": ["cantonese"], "zh": ["chinese", "mandarin", "cmn"], "iw": ["hebrew"]
+  },
+  "languages_before_an_underscore": {
+    "af": "en", "am": "en", "bf": "en", "bm": "en", "ef": "es", "em": "es", "ff": "fr", "fm": "fr", "hf": "hi", "hm": "hi",
+    "if": "it", "im": "it", "jf": "ja", "jm": "ja", "pf": "pt", "pm": "pt", "zf": "zh", "zm": "zh"
   },
   "sexes": {
     "female": {

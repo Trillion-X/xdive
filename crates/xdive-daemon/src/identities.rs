@@ -339,8 +339,8 @@ pub struct PeerIdentity {
 pub struct ItsVoice {
     pub id: String,
     pub by_person: bool,
-    /// It has none of its own with this engine yet, and this one fits best.
-    is_new: bool,
+    /// It has none of its own that the engine offers, and this one is from its next line on.
+    becomes_own: Option<String>,
 }
 
 /// Everybody who was heard out loud within this time is in one conversation.
@@ -598,7 +598,7 @@ CREATE TABLE IF NOT EXISTS peer_voices (
     by_person          INTEGER NOT NULL,
     voice_id           TEXT NOT NULL,
     since_ms           INTEGER NOT NULL,
-    PRIMARY KEY (canonical_key, engine, by_person)
+    PRIMARY KEY (canonical_key, engine, by_person, voice_id)
 );
 
 -- What each engine said last about its voices.
@@ -931,9 +931,10 @@ impl IdentityStore {
     fn carry_over(conn: &SqliteConn, from: &PeerIdentity, to: &PeerIdentity, newer: bool) -> Result<(), String> {
         let (theirs, own) = (Self::weight_of_name(from), Self::weight_of_name(to));
         let name = if theirs > own || (newer && theirs == own && theirs > 0) { from } else { to };
-        // A voice from before counts before others, so it never comes to one that has a voice of its own.
-        let has_none = "by_person = 0 AND engine = '' AND NOT EXISTS (SELECT 1 FROM peer_voices WHERE canonical_key = ?1 AND by_person = 0)";
-        for (or, which) in [(if newer { "REPLACE" } else { "IGNORE" }, "by_person = 1"), ("IGNORE", has_none), ("IGNORE", "by_person = 0 AND engine <> ''")] {
+        // It keeps its own voice with each engine. One from before would count before that.
+        let has_none = "by_person = 0 AND NOT EXISTS (SELECT 1 FROM peer_voices AS its WHERE its.canonical_key = ?1 AND its.by_person = 0 \
+             AND peer_voices.engine IN ('', its.engine))";
+        for (or, which) in [(if newer { "REPLACE" } else { "IGNORE" }, "by_person = 1"), ("IGNORE", has_none)] {
             let stmt = conn.prepare(&format!("UPDATE OR {or} peer_voices SET canonical_key = ?1 WHERE canonical_key = ?2 AND {which}"))?;
             stmt.bind_text(1, &to.canonical_key)?;
             stmt.bind_text(2, &from.canonical_key)?;
@@ -1195,15 +1196,15 @@ impl IdentityStore {
         }
     }
 
-    /// The person can choose again. Its own voice is written once.
+    /// Adds a voice to those an AI has. No other one is replaced, so whatever is gone for a while is there again.
     fn keep_voice_locked(conn: &SqliteConn, key: &str, engine: &str, voice: &str, by_person: bool) -> Result<(), String> {
-        let or = if by_person { "REPLACE" } else { "IGNORE" };
-        let stmt = conn.prepare(&format!("INSERT OR {or} INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)"))?;
+        let stmt = conn.prepare("INSERT OR REPLACE INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)")?;
         stmt.bind_text(1, key)?;
         stmt.bind_text(2, engine)?;
         stmt.bind_i64(3, i64::from(by_person))?;
         stmt.bind_text(4, voice)?;
-        stmt.bind_i64(5, now_epoch_ms())?;
+        // Without an engine it's from before.
+        stmt.bind_i64(5, if engine.is_empty() { 0 } else { now_epoch_ms() })?;
         stmt.step().map(drop)
     }
 
@@ -1214,15 +1215,16 @@ impl IdentityStore {
         Self::keep_voice_locked(&conn, &key, engine, voice, true)
     }
 
-    /// What it has with an engine: the voice, whether the person chose it, and whether that was with this engine. The person's choice comes
-    /// first, the newer one before the older one, then its own, the older one before the newer one.
-    fn voices_it_has(conn: &SqliteConn, key: &str, engine: &str) -> Result<Vec<(String, bool, bool)>, String> {
-        let stmt = conn.prepare("SELECT voice_id, by_person, engine <> '' FROM peer_voices WHERE canonical_key = ?1 AND engine IN (?2, '') ORDER BY by_person DESC, (engine = '') = by_person")?;
+    /// The voices it has with an engine, and whether the person chose them. The first one that is offered counts: of the person's the
+    /// newest, else of its own the oldest.
+    fn voices_it_has(conn: &SqliteConn, key: &str, engine: &str) -> Result<Vec<(String, bool)>, String> {
+        let stmt = conn.prepare("SELECT voice_id, by_person FROM peer_voices WHERE canonical_key = ?1 AND engine IN (?2, '') \
+             ORDER BY by_person DESC, since_ms * (1 - 2 * by_person), rowid * (1 - 2 * by_person)")?;
         stmt.bind_text(1, key)?;
         stmt.bind_text(2, engine)?;
         let mut has = Vec::new();
         while stmt.step()? {
-            has.push((stmt.col_text(0), stmt.col_i64(1) != 0, stmt.col_i64(2) != 0));
+            has.push((stmt.col_text(0), stmt.col_i64(1) != 0));
         }
         Ok(has)
     }
@@ -1243,36 +1245,53 @@ impl IdentityStore {
         Ok((sex, has.into_iter().find_map(|(.., language)| language)))
     }
 
-    /// The one place where it's decided in which voice an AI speaks: each of `who` now, with this engine, which offers these voices, to a
-    /// person who speaks this language. Its own voice is chosen once and stays. While the engine doesn't list it, or somebody else in
-    /// this conversation is heard with it, another one stands in. What the person chose only gives way to an engine that doesn't have it.
+    /// The voices that these would speak with now, with this engine, which offers these voices, to a person who speaks this language.
     pub fn voices_with(&self, engine: &str, offered: &[Value], language: Option<&str>, who: &[String]) -> Result<HashMap<String, ItsVoice>, String> {
         let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
-        let since = now_epoch_ms() - ONE_CONVERSATION_MS;
-        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        heard.retain(|it| it.engine == engine && it.last_ms > since);
-        for it in &mut heard {
-            // Two may have turned out to be one.
-            it.key = Self::resolve_key_locked(&conn, &it.key)?.unwrap_or_default();
-        }
-        let used = Self::how_many_have(&conn, engine)?;
-        let mut voices = HashMap::new();
+        let (heard, mut used, mut voices) = (self.heard_lately(&conn, engine)?, None, HashMap::new());
         for name in who {
             let Some(key) = Self::resolve_key_locked(&conn, name)? else { continue };
-            if let Some(voice) = Self::voice_now(&conn, &key, engine, offered, language, &heard, &used)? {
+            if let Some(voice) = Self::voice_now(&conn, &key, engine, offered, language, &heard, &mut used)? {
                 voices.insert(name.clone(), voice);
             }
         }
         Ok(voices)
     }
 
-    fn voice_now(conn: &SqliteConn, key: &str, engine: &str, offered: &[Value], language: Option<&str>, heard: &[Heard], used: &HashMap<String, usize>) -> Result<Option<ItsVoice>, String> {
-        let has = Self::voices_it_has(conn, key, engine)?;
+    /// The voice of the line that `who` says now. If it has none of its own with this engine, it has one from this line on.
+    pub fn voice_to_speak(&self, engine: &str, offered: &[Value], language: Option<&str>, who: &str) -> Result<Option<ItsVoice>, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let Some(key) = Self::resolve_key_locked(&conn, who)? else { return Ok(None) };
+        let its = Self::voice_now(&conn, &key, engine, offered, language, &self.heard_lately(&conn, engine)?, &mut None)?;
+        if let Some(own) = its.as_ref().and_then(|its| its.becomes_own.as_deref()) {
+            if let Err(problem) = Self::keep_voice_locked(&conn, &key, engine, own, false) {
+                eprintln!("xdive-daemon: the voice of {who} with {engine} isn't kept: {problem}");
+            }
+        }
+        Ok(its)
+    }
+
+    /// Everybody who was heard with this engine in this conversation.
+    fn heard_lately(&self, conn: &SqliteConn, engine: &str) -> Result<Vec<Heard>, String> {
+        let since = now_epoch_ms() - ONE_CONVERSATION_MS;
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        heard.retain(|it| it.engine == engine && it.last_ms > since);
+        for it in &mut heard {
+            // Two may have turned out to be one.
+            it.key = Self::resolve_key_locked(conn, &it.key)?.unwrap_or_default();
+        }
+        Ok(heard)
+    }
+
+    /// The one place where it's decided in which voice an AI speaks. What the person chose only gives way to an engine that doesn't have
+    /// it. Its own voice is chosen for who it is, whoever else is speaking, and stays. While somebody else in this conversation is heard
+    /// with that one, another one stands in for it.
+    fn voice_now(conn: &SqliteConn, key: &str, engine: &str, offered: &[Value], language: Option<&str>, heard: &[Heard], used: &mut Option<HashMap<String, usize>>) -> Result<Option<ItsVoice>, String> {
         // Without a list any one counts.
-        let offers = |id: &str| if offered.is_empty() { Some(id.to_string()) } else { crate::voice::speaks_with::named(id, offered) };
-        let of = |by_person: bool| has.iter().filter(|it| it.1 == by_person).find_map(|it| offers(&it.0));
-        if let Some(id) = of(true) {
-            return Ok(Some(ItsVoice { id, by_person: true, is_new: false }));
+        let offers = |id: String| if offered.is_empty() { Some(id) } else { crate::voice::speaks_with::named(&id, offered) };
+        let has = Self::voices_it_has(conn, key, engine)?.into_iter().find_map(|(id, by_person)| Some((offers(id)?, by_person)));
+        if let Some((id, true)) = has {
+            return Ok(Some(ItsVoice { id, by_person: true, becomes_own: None }));
         }
         let me = heard.iter().find(|it| it.key == key);
         let mut others: HashMap<&str, usize> = HashMap::new();
@@ -1283,30 +1302,29 @@ impl IdentityStore {
                 *others.entry(&it.voice).or_default() += 1;
             }
         }
-        let own = of(false);
-        let is_free = |id: &String| !others.contains_key(id.as_str());
-        if own.as_ref().is_some_and(is_free) {
-            return Ok(own.map(|id| ItsVoice { id, by_person: false, is_new: false }));
+        let is_free = |id: &str| !others.contains_key(id);
+        if let Some((id, _)) = has.as_ref().filter(|(id, _)| is_free(id)) {
+            return Ok(Some(ItsVoice { id: id.clone(), by_person: false, becomes_own: None }));
         }
         let (sex, theirs) = Self::sounds_like(conn, key)?;
-        let fits = (sex.as_deref(), language.or(theirs.as_deref()));
-        let closest = closest_voice(offered, fits, me.map(|me| me.voice.as_str()), &others, used, key).map(String::from);
-        let is_new = own.is_none() && closest.is_some() && !has.iter().any(|it| it.2);
-        // One that somebody else is heard with too is no better than its own.
-        Ok(closest.filter(|id| own.is_none() || is_free(id)).or(own).map(|id| ItsVoice { id, by_person: false, is_new }))
-    }
-
-    /// The voice of the line that `who` says now. The first one with an engine is its own from then on.
-    pub fn voice_to_speak(&self, engine: &str, offered: &[Value], language: Option<&str>, who: &str) -> Result<Option<ItsVoice>, String> {
-        let its = self.voices_with(engine, offered, language, &[who.to_string()])?.remove(who);
-        if let Some(voice) = its.as_ref().filter(|voice| voice.is_new) {
-            let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
-            let key = Self::resolve_key_locked(&conn, who)?;
-            if let Err(problem) = key.map_or(Ok(()), |key| Self::keep_voice_locked(&conn, &key, engine, &voice.id, false)) {
-                eprintln!("xdive-daemon: the voice of {who} with {engine} isn't kept: {problem}");
+        let closest = |last, others: &HashMap<&str, usize>, used: &HashMap<String, usize>| {
+            closest_voice(offered, (sex.as_deref(), language.or(theirs.as_deref())), last, others, used, key).map(String::from)
+        };
+        let (own, becomes_own) = match has {
+            Some((id, _)) => (id, None),
+            None => {
+                let used = match used {
+                    Some(used) => used,
+                    None => used.insert(Self::how_many_have(conn, engine)?),
+                };
+                let Some(id) = closest(None, &HashMap::new(), used) else { return Ok(None) };
+                (id.clone(), Some(id))
             }
-        }
-        Ok(its)
+        };
+        // One that somebody else is heard with too is no better than its own.
+        let stands_in = || closest(me.map(|me| me.voice.as_str()), &others, &HashMap::new()).filter(|id| is_free(id));
+        let id = if is_free(&own) { None } else { stands_in() }.unwrap_or(own);
+        Ok(Some(ItsVoice { id, by_person: false, becomes_own }))
     }
 
     /// Somebody was heard out loud with this voice just now. `''` is xdive itself, and the person picks its voice.
@@ -1835,6 +1853,14 @@ mod tests {
             assert_eq!(keys.map(|key| voice(&store, "one", &many, key))[..3], own[..3]);
             assert_eq!(voice(&store, "one", &many, "d"), MANY[6], "the person chose it");
         }
+        // Whoever came while the list was short has a voice of its own as soon as there are some, and keeps that one.
+        for key in ["e", "f"] {
+            comes(&store, key, "Emma");
+            assert_eq!(voice(&store, "one", &offers(&["default"]), key), "default");
+        }
+        let late = ["e", "f"].map(|key| voice(&store, "one", &many, key));
+        for n in 0..9 { comes(&store, &format!("new:{n}"), "Emma"); voice(&store, "one", &many, &format!("new:{n}")); }
+        assert!(late.iter().all(|id| MANY[..4].contains(&id.as_str())) && ["e", "f"].map(|key| voice(&store, "one", &many, key)) == late, "{late:?}");
         assert_eq!(voice(&store, "one", &[], "a"), own[0], "nobody says what is offered");
         assert_eq!(voice(&store, "one", &offers(&[&own[0].to_uppercase()]), "a"), own[0].to_uppercase(), "it is still offered");
     }
@@ -1998,7 +2024,11 @@ mod tests {
         let (women, men): (Vec<String>, Vec<String>) = ((0..4).map(|n| come(n, "Emma")).collect(), (0..7).map(|n| come(n, "Max")).collect());
         assert!(women.iter().chain(&men).all(|voice| voice.starts_with("en-")), "{women:?} {men:?}");
         assert_eq!(women.iter().chain(&men).collect::<HashSet<_>>().len(), 11, "all of them differ");
+        // For the fifth woman of this hour another one stands in. Her own speaks English.
+        let fifth = come(40, "Emma");
+        assert!(!women.contains(&fifth) && fifth.ends_with("-f"), "{fifth}");
         store.an_hour_goes_by();
+        assert!(women.contains(&shown(&store, "pokka", &pokka, "Emma:40")));
         assert!((4..40).all(|n| { store.an_hour_goes_by(); come(n, "Emma").starts_with("en-") }), "alone each speaks English, however many there are");
     }
 
@@ -2036,7 +2066,7 @@ mod tests {
         let has = |store: &IdentityStore| before.map(|(key, ..)| store.voice_to_speak("one", &offered, Some("en"), key).unwrap().unwrap().id);
         let is = has(&IdentityStore::open(&dir).unwrap());
         assert_eq!([&is[0], &is[1], &is[4]], ["en-us-f", "x-af_bea", "ja-m"]);
-        assert_eq!([&is[2], &is[3]], ["en-us-f"; 2], "a woman who speaks English");
+        assert!(is[2..4].iter().all(|id| ["en-us-f", "x-af_bea"].contains(&id.as_str())), "a woman who speaks English: {is:?}");
         // Whoever has a voice of its own keeps it, whatever would fit by now.
         fs::write(dir.join("voice-config.json"), r#"{ "tts_language": "ja" }"#).unwrap();
         let store = IdentityStore::open(&dir).unwrap();
