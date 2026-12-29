@@ -15,34 +15,49 @@ enum TeammatesSelection {
     /// so xdive steers peers over `actor_steer` / `xdive-daemon mcp` with zero LLM middleman.
     static func resolveMentionedActorIDs(in text: String, actors: [ActorSeen]) -> [String] {
         guard !actors.isEmpty, text.contains("@") else { return [] }
-        let lower = text.lowercased()
         var matched: [String] = []
         for actor in actors {
-            let whole = actor.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let short = ActiveActors.shortName(for: actor.name).trimmingCharacters(in: .whitespacesAndNewlines)
-            // Two with the same short name are told apart by the whole one.
-            let isShared = actors.contains { $0.id != actor.id && $0.name.lowercased() != whole.lowercased() && ActiveActors.shortName(for: $0.name).lowercased() == short.lowercased() }
-            let candidates = [whole, isShared ? "" : short].filter { !$0.isEmpty }
-            let hit = candidates.contains { candidate in
-                let token = "@\(candidate.lowercased())"
-                guard let range = lower.range(of: token) else { return false }
-                let beforeOK = range.lowerBound == lower.startIndex
-                    || lower[lower.index(before: range.lowerBound)].isWhitespace
-                let afterOK = range.upperBound == lower.endIndex
-                    || !lower[range.upperBound].isLetter && !lower[range.upperBound].isNumber
-                return beforeOK && afterOK
-            }
-            if hit && !matched.contains(actor.id) {
-                matched.append(actor.id)
-            }
+            let names = [actor.name, ActiveActors.shortName(for: actor.name)]
+            if names.contains(where: { name in
+                !name.isEmpty && containsMention(name, in: text) && !actors.contains {
+                    $0.id != actor.id && [$0.name, ActiveActors.shortName(for: $0.name)].contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+                }
+            }), !matched.contains(actor.id) { matched.append(actor.id) }
         }
         return matched
+    }
+
+    static func containsMention(_ name: String, in text: String) -> Bool {
+        var start = text.startIndex
+        while let range = text.range(of: "@" + name, options: .caseInsensitive, range: start..<text.endIndex) {
+            let before = range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)].isWhitespace
+            let after = range.upperBound == text.endIndex || text[range.upperBound].isWhitespace || text[range.upperBound].isPunctuation
+            if before && after { return true }
+            start = range.upperBound
+        }
+        return false
     }
 }
 
 /// The person's AIs in the menu, in their groups. It keeps three things as one: who was pressed in the list, who the next
 /// message goes to, and whose card is open.
-struct TeammatesView: View {
+typealias TeammatesView = OrganizedActorsView
+
+struct OrganizedActorsView: View {
+    /// Filter only the projection. Pins, nested folders and resting actors survive in the list.
+    static func available(_ actors: [ActorSeen]) -> [ActorSeen] {
+        ActiveActors.awake(ActiveActors.strip(from: actors).visible).filter { actor in
+            !["retired", "archived", "dormant"].contains(actor.lifecycle?.lowercased() ?? "") &&
+            [actor.name, actor.sessionTitle ?? ""].allSatisfy {
+                $0.range(of: #"\(\s*retired\b"#, options: [.regularExpression, .caseInsensitive]) == nil
+            }
+        }
+    }
+
+    var wall: SurfaceViewerController?
+    @ViewState private var subscription = UUID()
+    @ViewState private var browsing: String?
+
     let actors: [ActorSeen]
     /// The person's order and groups, and every way to change them.
     @ObservedObject var list: AIList
@@ -97,6 +112,7 @@ struct TeammatesView: View {
     @MainActor init(
         actors: [ActorSeen],
         list: AIList? = nil,
+        wall: SurfaceViewerController? = nil,
         needing: Set<String> = [],
         questions: [String: CoordinatorDecisionItem] = [:],
         rooms: [String: RoomSummary] = [:],
@@ -135,6 +151,7 @@ struct TeammatesView: View {
         onDropNote: ((ActorSeen) -> Void)? = nil
     ) {
         self.actors = actors
+        self.wall = wall
         _list = ObservedObject(wrappedValue: list ?? AIList())
         self.needing = needing
         self.questions = questions
@@ -175,16 +192,23 @@ struct TeammatesView: View {
     }
 
     var body: some View {
-        let visible = ActiveActors.strip(from: actors, connectedNames: connectedNames).visible
+        let visible = Self.available(actors)
         if !visible.isEmpty {
             let ais = memory.keyed(visible)
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
-                if let fitting = list.fitting {
+                if let wall {
+                    AIRooms(list: list, ais: here(ais), width: width, hidesEmpty: true, memory: memory,
+                            hands: AIHands(press: { wall.focusActor($0.actor) }, enter: { id in
+                                browsing = browsing == id ? list.arrangement.row(id)?.parent : id
+                            }, point: { ai, inside, anchor in
+                                wall.hoverActor(ai.actor, avatarKey: ai.face, inside: inside, anchor: anchor)
+                            }, viewSurface: wall.focusActor), browsing: $browsing)
+                } else if let fitting = list.fitting {
                     AIFitting(list: list, fitting: fitting, ais: ais, faces: memory.faces(for: ais.map(\.actor))).transition(.opacity)
                 } else {
                     PopoverLookHostView(
                         context: PopoverLookContext(
-                            list: list, ais: here(ais), width: width, hidesEmpty: isFiltered,
+                            list: list, ais: here(ais), width: width, hidesEmpty: true,
                             memory: memory, hands: hands, mutedActorIDs: mutedActorIDs, onToggleMute: onToggleMute
                         ),
                         forcingStandard: list.search != nil
@@ -192,10 +216,15 @@ struct TeammatesView: View {
                 }
                 AIListLine(list)
             }
-            .onAppear { list.takeFirst = { if let first = memory.order.first { press(first) } } }
-            .onChange(of: visible, initial: true) { _, next in list.know(memory.keyed(next).map(\.actor)) }
-            .onChange(of: Hearers(ids: hearers, isNobody: isNobody), initial: true) { _, next in follow(next) }
-            .onChange(of: targetedActorIDs) { _, next in others(chose: next) }
+            .onChange(of: wall?.appState?.liveAgents, initial: true) { _, full in
+                guard let state = wall?.appState, let full else { return }
+                list.watch(subscription, in: state.showsAllRooms ? .allRooms : .room(state.activeRoomID), actors: full)
+            }
+            .onDisappear { if wall != nil { list.unwatch(subscription) } }
+            .onAppear { if wall == nil { list.takeFirst = { if let first = memory.order.first { press(first) } } } }
+            .onChange(of: visible, initial: true) { _, next in if wall == nil && !isFiltered { list.know(memory.keyed(next).map(\.actor)) } }
+            .onChange(of: Hearers(ids: hearers, isNobody: isNobody), initial: true) { _, next in if wall == nil { follow(next) } }
+            .onChange(of: targetedActorIDs) { _, next in if wall == nil { others(chose: next) } }
             // Kept up to date here, not set from a hover: a row that wasn't built again holds what was true when it was.
             .onChange(of: installedHarnesses, initial: true) { _, next in hoverGlance.state.installedHarnesses = next }
             .onChange(of: loadingHarnesses, initial: true) { _, next in hoverGlance.state.loadingHarnesses = next }

@@ -124,7 +124,7 @@ enum DesktopWall {
 
     /// Calm, plain-English summary for Computer View's right rail — guarantees raw terminal logs,
     /// file paths, shell scripts, PIDs, tool names, and exit codes never leak into the human summary.
-    static func humanComputerSummary(_ computer: ComputerNow) -> (headline: String, detail: String?, hasRawDetails: Bool) {
+    static func humanComputerSummary(_ computer: ComputerNow, people: [ActorSeen] = []) -> (headline: String, detail: String?, hasRawDetails: Bool) {
         let hasRaw = computer.last.map { !$0.jobs.isEmpty || !$0.programs.isEmpty || !$0.ready.isEmpty } == true
         if computer.entry.isThisMac {
             return ("This Mac", "Your live desktop", hasRaw)
@@ -149,6 +149,7 @@ enum DesktopWall {
             let longest = last.programs.map(\.seconds).max().map { "Active for \(time($0))" }
             return (headline, longest, hasRaw)
         }
+        if !people.isEmpty { return ("Connected", nil, hasRaw) }
         return ("Nothing running right now", nil, hasRaw)
     }
 
@@ -441,27 +442,44 @@ struct DesktopWallView: View {
     }
 
     private func inOrder(_ wall: Wall, in room: CGSize) -> some View {
-        ScrollView {
-            WallLayout(room: CGSize(width: room.width - 2 * WallPlan.gap, height: room.height - 2 * Theme.Space.s16)) {
-                ForEach(wall.all) { spot in
-                    let isLifted = lifted?.id == spot.id
-                    WallSpotView(spot: spot, side: controller.side, controller: controller, avatarKeys: avatarKeys)
-                        .highPriorityGesture(lift(spot, in: room), including: controller.canArrange ? .all : .subviews)
-                        .offset(isLifted ? lifted?.by ?? .zero : .zero)
-                        .modifier(stands(spot, in: room, among: wall))
-                        .zIndex(isLifted ? 1 : 0)
-                        .transition(.opacity.combined(with: .scale(scale: Theme.Motion.surfacePreScaleDialog)))
-                        .layoutValue(key: WallLayout.Kind.self, value: spot.tile.hasScreen ? .screen : .rest)
+        let grouped = controller.side == .everyone && controller.appState != nil
+        let people = grouped ? wall.rest.filter { !$0.tile.isComputer && !$0.tile.isFriendWithoutScreen && $0.tile.shared == nil } : []
+        let keys = Set(people.map(\.id))
+        let remaining = wall.all.filter { !keys.contains($0.id) }
+        let actors = OrganizedActorsView.available(people.map(\.tile.actor))
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Space.s12) {
+                if !remaining.isEmpty {
+                    WallLayout(room: CGSize(width: room.width - 2 * WallPlan.gap, height: room.height - 2 * Theme.Space.s16)) {
+                        ForEach(remaining) { spot in
+                            let isLifted = lifted?.id == spot.id
+                            WallSpotView(spot: spot, side: controller.side, controller: controller, avatarKeys: avatarKeys)
+                                .highPriorityGesture(lift(spot, in: room), including: controller.canArrange ? .all : .subviews)
+                                .offset(isLifted ? lifted?.by ?? .zero : .zero)
+                                .modifier(stands(spot, in: room, among: wall))
+                                .zIndex(isLifted ? 1 : 0)
+                                .transition(.opacity.combined(with: .scale(scale: Theme.Motion.surfacePreScaleDialog)))
+                                .layoutValue(key: WallLayout.Kind.self, value: spot.tile.hasScreen ? .screen : .rest)
+                        }
+                        if people.isEmpty, let heading = heading(wall) {
+                            Text(heading)
+                                .font(T.headline)
+                                .foregroundStyle(P.ink2)
+                                .lineLimit(1)
+                                .padding(.top, Theme.Space.s4)
+                                .layoutValue(key: WallLayout.Kind.self, value: .heading)
+                        }
+                    }
                 }
-                if let heading = heading(wall) {
-                    Text(heading)
-                        .font(T.headline)
-                        .foregroundStyle(P.ink2)
-                        .lineLimit(1)
-                        .padding(.top, Theme.Space.s4)
-                        .layoutValue(key: WallLayout.Kind.self, value: .heading)
+                if let state = controller.appState, !actors.isEmpty {
+                    Text("Without a screen").font(T.headline).foregroundStyle(P.ink2)
+                    let width = min(580, room.width - 2 * WallPlan.gap)
+                    OrganizedActorsView(actors: actors, list: state.aiList, wall: controller, width: width)
+                        .frame(width: width)
                 }
+                if wall.isMore && !people.isEmpty { Color.clear.frame(height: 1).id(wall.all.count).onAppear { controller.showMore() } }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, WallPlan.gap)
             .padding(.vertical, Theme.Space.s16)
         }
@@ -966,6 +984,7 @@ struct ComputerCard: View {
     let state: AppState
     @ObservedObject var controller: SurfaceViewerController
     let avatarKeys: [String: String]
+    var initialTalk = false
     var initialDrawing: Bool = false
     var initialControlling: Bool = false
     var initialDraftStrokes: [SurfaceDrawingStroke] = []
@@ -981,9 +1000,6 @@ struct ComputerCard: View {
     @ViewState private var drawingState = SurfaceDrawingState()
     @ViewState private var talking = false
     @ViewState private var selectedActorID: String? = nil
-    @ViewState private var draftText = ""
-    @ViewState private var attachedImageData: Data? = nil
-    @ViewState private var attachedImagePreview: NSImage? = nil
     @ViewState private var sending = false
     @ViewState private var flashNote: String? = nil
     @ViewState private var flashIsError = false
@@ -1000,7 +1016,8 @@ struct ComputerCard: View {
             targetName: computer.entry.name,
             hasPeople: !spot.people.isEmpty,
             canGiveDesktop: false,
-            hasPinnedDrawings: !pinnedDrawings.isEmpty
+            hasPinnedDrawings: !pinnedDrawings.isEmpty,
+            composerOpen: talking
         )
     }
     private var targetActor: ActorSeen? {
@@ -1010,7 +1027,7 @@ struct ComputerCard: View {
 
     var body: some View {
         let hasScreen = computer.entry.hasScreen
-        let summary = DesktopWall.humanComputerSummary(computer)
+        let summary = DesktopWall.humanComputerSummary(computer, people: spot.people)
 
         HStack(alignment: .top, spacing: Theme.Space.s20) {
             if hasScreen {
@@ -1090,6 +1107,7 @@ struct ComputerCard: View {
         .onAppear {
             if !seededInitial {
                 seededInitial = true
+                if initialTalk { talking = true }
                 if initialDrawing { isDrawingOnSurface = true }
                 if !initialDraftStrokes.isEmpty { drawingState.strokes = initialDraftStrokes }
             }
@@ -1123,16 +1141,13 @@ struct ComputerCard: View {
                         }
                     }
                 }
-                let recipient = targetActor.map { ActiveActors.shortName(for: $0.name) } ?? computer.entry.name
-                SurfaceTalkComposerRow(
-                    prompt: "Write to \(recipient)…",
-                    text: $draftText,
-                    attachedImageData: $attachedImageData,
-                    attachedImagePreview: $attachedImagePreview,
-                    sending: sending,
-                    allowsPhoto: targetActor != nil,
-                    onSend: { submitTalk() }
-                )
+                Group {
+                    if let targetActor {
+                        DirectTalk(state: state, actor: targetActor).id(targetActor.id)
+                    } else {
+                        Text("Nobody is on this computer.").font(T.body)
+                    }
+                }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
@@ -1380,40 +1395,6 @@ struct ComputerCard: View {
         }
     }
 
-    private func submitTalk() {
-        guard let target = targetActor else { return }
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let imagePayload = attachedImageData
-        let hasImage = (imagePayload?.isEmpty == false)
-        guard !sending, (!trimmed.isEmpty || hasImage) else { return }
-        sending = true
-        flashIsError = false
-
-        Task { @MainActor in
-            let ok: Bool
-            if let imagePayload, hasImage {
-                ok = await state.sendQuickDrop(to: target, text: trimmed, strokes: [], imageData: imagePayload)
-            } else {
-                ok = await state.steerActor(target, text: trimmed)
-            }
-            sending = false
-            let spoken = ActiveActors.shortName(for: target.name)
-            if ok {
-                draftText = ""
-                attachedImageData = nil
-                attachedImagePreview = nil
-                talking = false
-                flashIsError = false
-                flashNote = hasImage ? "Sent photo to \(spoken)" : "Sent to \(spoken)"
-            } else {
-                flashIsError = true
-                flashNote = "Could not reach \(spoken) — try again"
-            }
-            try? await Task.sleep(for: .milliseconds(2000))
-            flashNote = nil
-            flashIsError = false
-        }
-    }
 }
 
 // MARK: - New

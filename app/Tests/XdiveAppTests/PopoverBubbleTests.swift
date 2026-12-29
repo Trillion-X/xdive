@@ -108,6 +108,10 @@ struct PopoverBubbleTests {
         glance.onSendMessage = { _, _ in true }
         let writer = ActorSeen(id: "bubble:\(begun.count)", name: "Ada", voice: nil, working_on: "Reviewing", speaking: false,
                                provider: "claude", on_call: true)
+        let app = try EveryScreenPictures().state([writer])
+        let original = ActorHoverGlanceCard.talkBar
+        app.installTalkBar()
+        defer { withExtendedLifetime(app) { ActorHoverGlanceCard.talkBar = original } }
         ActorHoverGlanceCard.drafts[writer.id] = begun.isEmpty ? nil : begun
         defer {
             glance.dismissImmediately()

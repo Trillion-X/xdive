@@ -239,14 +239,15 @@ struct AIRooms: View {
     var hidesEmpty = false
     let memory: ListMemory
     let hands: AIHands
+    var browsing: Binding<String?>? = nil
     @Namespace private var walk
     @Environment(\.popoverShotStatic) private var shotStatic
 
     var body: some View {
         let measure = AIRoomsMeasure(width: width)
         let things = AIThing.read(list.arrangement, ais: ais, name: list.name(of:), hidesEmpty: hidesEmpty)
-        let open = list.inside.flatMap { AIThing.group($0, in: things) }
-        let found = list.search.map { self.found($0, in: things) }
+        let open = (browsing == nil ? list.inside : browsing?.wrappedValue).flatMap { AIThing.group($0, in: things) }
+        let found = (browsing == nil ? list.search : nil).map { self.found($0, in: things) }
         let names = self.names(things, open: found == nil ? open : nil, measure: measure)
         let lines = open.map { self.lines(of: $0, measure: measure) } ?? []
         let beside = length(lines) + (open?.row.parent == nil ? 0 : AIRoomsMeasure.row)

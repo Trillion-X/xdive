@@ -78,7 +78,7 @@ struct AIRoomsRow: Identifiable, Equatable {
     @MainActor var plate: CGFloat {
         switch (thing, side) {
         case (.ai(let ai), .line), (.ai(let ai), .found):
-            guard let title = ai.title, TextWidth.of(title, size: 12, weight: ai.activityLine == nil ? .regular : .semibold) > wide - beside(ai) else { return AIRoomsMeasure.plate }
+            guard let title = ai.title, TextWidth.of(title, size: 12, weight: .regular) > wide - beside(ai) else { return AIRoomsMeasure.plate }
             return AIRoomsMeasure.plate + 15
         case (.group, .whole), (.group, .name), (.group, .line): return max(AIRoomsMeasure.plate, (crowd?.height ?? 0) + 2)
         default: return AIRoomsMeasure.plate
@@ -143,7 +143,9 @@ struct AIRoomsRowView: View {
         Group {
             if row.isHeld { KeptPlace(cornerRadius: Theme.Radius.button).frame(width: row.side == .whole ? row.measure.left : nil, height: AIRoomsMeasure.plate) } else {
                 switch (row.thing, row.side) {
-                case (.ai(let ai), .whole), (.ai(let ai), .name): sides { name(of: ai) } there: { there(ai) }
+                case (.ai(let ai), .whole), (.ai(let ai), .name):
+                    sides { name(of: ai) } there: { there(ai) }
+                        .modifier(LinePlate(ground: ground(ai.isPicked ? .chosen : .free, false)))
                 case (.group(let group), .whole), (.group(let group), .name): sides { name(of: group) } there: { there(group) }
                 case (.ai(let ai), _): line(ai)
                 case (.group(let group), .head): name(of: group).fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity, alignment: .leading)
@@ -172,7 +174,8 @@ struct AIRoomsRowView: View {
                 AIName(ai.name)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .onPlate(ground(ai.isPicked ? .chosen : .free, hovered))
+            .onPlate(AIGround())
+            .preference(key: IsUnderPointer.self, value: hovered)
         }
     }
 
@@ -208,7 +211,7 @@ struct AIRoomsRowView: View {
             if let question = ai.question { AIQuestion(ai: ai, question: question, width: row.measure.right, showsWho: false, answer: hands.answer) } else {
                 HStack(spacing: Theme.Space.s8) {
                     if let title = ai.title {
-                        Text(title).font(Theme.Typography.callout.weight(ai.activityLine == nil ? .regular : .semibold)).foregroundStyle(ai.activityLine == nil ? P.ink2 : P.ink).lineLimit(2)
+                        Text(title).font(Theme.Typography.callout.weight(.regular)).foregroundStyle(ai.actor.speaking ? P.ink : P.ink2).lineLimit(2)
                     }
                     Spacer(minLength: 0)
                     ends(of: ai)
@@ -269,7 +272,7 @@ struct AIRoomsRowView: View {
                         AIFace(ai: ai).walks(isInTheAir ? nil : into.map { $0 + "/" + ai.key }, in: walk).frame(width: AIRoomsMeasure.post)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(ai.name).font(Theme.Typography.headline).foregroundStyle(P.ink).lineLimit(1)
-                            if let title = ai.title { Text(title).font(Theme.Typography.callout.weight(ai.activityLine == nil ? .regular : .semibold)).foregroundStyle(ai.activityLine == nil ? P.ink2 : P.ink).lineLimit(2).multilineTextAlignment(.leading) }
+                            if let title = ai.title { Text(title).font(Theme.Typography.callout.weight(.regular)).foregroundStyle(ai.actor.speaking ? P.ink : P.ink2).lineLimit(2).multilineTextAlignment(.leading) }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -484,6 +487,38 @@ private struct AIButton<Label: View>: View {
     }
 }
 
+private struct PeopleCascadeKey: EnvironmentKey {
+    static let defaultValue: ScreenLookHoverPopoverGroup? = nil
+}
+
+extension EnvironmentValues {
+    var peopleCascade: ScreenLookHoverPopoverGroup? {
+        get { self[PeopleCascadeKey.self] }
+        set { self[PeopleCascadeKey.self] = newValue }
+    }
+}
+
+/// Browsing a folder is a preview. Only pressing a person or group changes the audience.
+private struct GroupPreview: View {
+    let group: AIGroupHere
+    let list: AIList
+    let hands: AIHands
+    let level: ScreenLookHoverPopoverGroup
+    @Namespace private var walk
+
+    var body: some View {
+        MenuCard(group.name) {
+            MenuCardLines(high: 360) {
+                ForEach(group.things) { thing in
+                    let row = AIRoomsRow(thing: thing, side: .line, measure: AIRoomsMeasure(width: 460))
+                    AIRoomsRowView(row: row, list: list, hands: hands, walk: walk, into: group.id)
+                }
+            }
+        }
+        .environment(\.peopleCascade, level.submenu)
+    }
+}
+
 /// A group, wherever its name stands. One press goes in, and everybody in it hears you. The same press goes out.
 private struct AIGroupButton<Label: View>: View {
     let group: AIGroupHere
@@ -491,6 +526,7 @@ private struct AIGroupButton<Label: View>: View {
     let hands: AIHands
     let choices: [GroupChoice]
     let isChosen: Bool
+    @Environment(\.peopleCascade) private var level
     @ViewBuilder let label: (Bool) -> Label
     @ViewState private var hovered = false
     #if DEBUG
@@ -501,7 +537,7 @@ private struct AIGroupButton<Label: View>: View {
         #if DEBUG
         probe?.built.append(group.id)
         #endif
-        return Button { hands.enter(group.id) } label: { label(hovered) }
+        let button = Button { hands.enter(group.id) } label: { label(hovered) }
             .buttonStyle(TactilePressStyle())
             .onHover { hovered = $0 }
             .contextMenu { AIGroupMenu(list: list, group: group, groups: list.choices(for: group.row, of: choices)) }
@@ -509,6 +545,14 @@ private struct AIGroupButton<Label: View>: View {
             .accessibilityValue("\(group.everybody.count) AIs\(group.everybody.contains(where: \.needs) ? ", one needs you" : "")")
             .accessibilityAddTraits(isChosen ? .isSelected : [])
             .accessibilityActions { AIListActions(list: list, id: group.id, isPinned: group.row.isPinned, isInside: group.row.parent != nil) }
+        return Group {
+            if let level, !group.things.isEmpty {
+                button.screenLookHoverPopover(id: group.id, group: level, arrowEdge: .trailing,
+                                              handlesTap: false, contentStamp: group.everybody.map(\.id)) {
+                    GroupPreview(group: group, list: list, hands: hands, level: level)
+                }
+            } else { button }
+        }
     }
 }
 

@@ -1378,7 +1378,6 @@ public struct ActorHoverGlanceCard: View {
     @StateObject private var ownOpenInGroup = ScreenLookHoverPopoverGroup.xdive()
     @ObservedObject private var audioStore: ActorAudioPreferencesStore
     @ObservedObject private var cursorVisibilityStore: CursorSettings
-    @StateObject private var voiceDictation = LosslessVoiceDictationController()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1389,19 +1388,20 @@ public struct ActorHoverGlanceCard: View {
     @ViewState private var fallbackRenaming = false
     @ViewState private var fallbackCharacter = false
     @ViewState private var renameDraft = ""
-    @ViewState private var messageDraft = ""
     /// What you had begun to write to each AI, so a card that closes loses none of it.
-    @MainActor static var drafts: [String: String] = [:]
+    /// The host supplies its own transport without making the client depend on XdiveApp.
+    @MainActor public static var talkBar: ((ActorSeen, String?, @escaping (ActorSeen, String) async -> Bool) -> AnyView)?
+    @MainActor public static var drafts: [String: String] = [:]
     /// Who has a cursor because of what they do now. Their card never says the opposite.
     @MainActor static var isAtWork: (ActorSeen) -> Bool = { _ in false }
     /// The AI you are saying a message to, and what ends that. What you said is kept.
-    @MainActor static var hearing: (id: String, stop: () -> String)? { didSet { if hearing != nil { beginsToHear.send() } } }
+    @MainActor public static var hearing: (id: String, stop: () -> String)? { didSet { if hearing != nil { beginsToHear.send() } } }
     @MainActor static let beginsToHear = PassthroughSubject<Void, Never>()
 
     /// Whoever it is.
     @MainActor public static func stopHearing() { stopHearing(hearing?.id) }
 
-    @MainActor static func stopHearing(_ id: String?) {
+    @MainActor public static func stopHearing(_ id: String?) {
         guard let now = hearing, now.id == id else { return }
         hearing = nil
         let said = now.stop()
@@ -1411,12 +1411,12 @@ public struct ActorHoverGlanceCard: View {
     }
 
     /// What you said and nobody got. It comes back beside what you may have begun to write since, never over it.
-    @MainActor static func keep(_ said: String, for id: String) {
+    @MainActor public static func keep(_ said: String, for id: String) {
         guard !said.isEmpty, drafts[id]?.contains(said) != true else { return }
         drafts[id] = [said, drafts[id]].compactMap(\.self).joined(separator: "\n")
         kept.send(id)
     }
-    @MainActor static let kept = PassthroughSubject<String, Never>()
+    @MainActor public static let kept = PassthroughSubject<String, Never>()
 
     /// What you sent leaves the box. What you wrote on meanwhile stays in it.
     @MainActor static func went(_ said: String, to id: String) -> String {
@@ -1426,10 +1426,6 @@ public struct ActorHoverGlanceCard: View {
         drafts[id] = left.isEmpty ? nil : left
         return left
     }
-    @ViewState private var sending = false
-    @ViewState private var sentNotice = false
-    @ViewState private var sendError: String? = nil
-    @FocusState private var composerFocused: Bool
     @FocusState private var renameFieldFocused: Bool
 
     public init(
@@ -1935,8 +1931,8 @@ public struct ActorHoverGlanceCard: View {
                 .transition(.opacity)
             }
 
-            if messageBinding.wrappedValue, onSendMessage != nil {
-                hoverMessageComposer(shortName: shortName, messageBinding: messageBinding)
+            if messageBinding.wrappedValue, let onSendMessage, let talkBar = Self.talkBar {
+                talkBar(actor, beginning, onSendMessage).id(actor.id)
                     .clipped()
                     .transition(.opacity)
             }
@@ -2063,265 +2059,6 @@ public struct ActorHoverGlanceCard: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
         .background(shape.fill(Theme.Palette.glassWell))
-    }
-
-    private func appendHoverDictatedText(_ spoken: String) {
-        let clean = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        let existing = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        messageDraft = existing.isEmpty ? clean : "\(existing) \(clean)"
-    }
-
-    private func hoverBorderlessWellFill(focused: Bool = false, lifted: Bool = false) -> Color {
-        if colorScheme == .dark {
-            if focused { return Color.white.opacity(0.095) }
-            return lifted ? Color.white.opacity(0.11) : Color.white.opacity(0.07)
-        } else {
-            if focused { return Color.black.opacity(0.06) }
-            return lifted ? Color.black.opacity(0.07) : Color.black.opacity(0.045)
-        }
-    }
-
-    @ViewBuilder
-    private func hoverMessageComposer(shortName: String, messageBinding: Binding<Bool>) -> some View {
-        let trayRadius: CGFloat = 16
-        let railInset: CGFloat = 8 // same rail as PopoverView peerComposerTray (16 tray - 8 inset = 8 button corner)
-        let ask = about.map { "Ask \(shortName) about \($0)…" } ?? "Message \(shortName)…"
-        // The box itself says that the message went.
-        let placeholder = sentNotice ? "Sent." : ask
-        let canSend = !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending
-
-        let submitText: (String) -> Void = { raw in
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !sending, let onSendMessage else { return }
-            sending = true
-            sendError = nil
-            let target = actor
-            Task { @MainActor in
-                let ok = await onSendMessage(target, trimmed)
-                sending = false
-                if ok {
-                    messageDraft = Self.went(trimmed, to: target.id)
-                    AccessibilityNotification.Announcement("Sent.").post()
-                    guard messageDraft.isEmpty else { return }
-                    sentNotice = true
-                    try? await Task.sleep(for: .milliseconds(900))
-                    sentNotice = false
-                    guard messageDraft.isEmpty else { return }
-                    withAnimation(Theme.Motion.snappy) {
-                        messageBinding.wrappedValue = false
-                    }
-                } else {
-                    sendError = "Could not deliver message to \(shortName)."
-                }
-            }
-        }
-
-        let submitDraft = {
-            submitText(messageDraft)
-        }
-
-        VStack(alignment: .leading, spacing: 5) {
-            if voiceDictation.isListening && !voiceDictation.partialText.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Theme.Palette.canopy.opacity(0.85))
-                        .padding(.top, 2)
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: false) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(voiceDictation.partialText)
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(Theme.Palette.ink2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Color.clear.frame(height: 1).id("hover-voice-tail")
-                            }
-                        }
-                        .frame(maxHeight: 54)
-                        .onChange(of: voiceDictation.partialText) { _, _ in
-                            proxy.scrollTo("hover-voice-tail", anchor: .bottom)
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: trayRadius, style: .continuous)
-                        .fill(hoverBorderlessWellFill(focused: false, lifted: false))
-                )
-                .transition(.opacity)
-            }
-
-            if let voiceErr = voiceDictation.errorText, !voiceErr.isEmpty {
-                Text(voiceErr)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Theme.Palette.cutaway)
-                    .padding(.horizontal, 4)
-            } else if let sendError, !sendError.isEmpty {
-                Text(sendError)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Theme.Palette.cutaway)
-                    .padding(.horizontal, 4)
-            }
-
-            // Exact duplicate of the Mac menu popover borderless Liquid Glass composer tray
-            // (16pt tray, 8pt symmetric rail inset, ScreenLookTactileButton controls, 0px stroke border, voice + multi-line)
-            VStack(alignment: .leading, spacing: 4) {
-                Group {
-                    if avatarStatic {
-                        Text(messageDraft.isEmpty ? placeholder : messageDraft)
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(messageDraft.isEmpty ? Theme.Palette.ink3 : Theme.Palette.ink)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                    } else {
-                        ZStack(alignment: .topLeading) {
-                            if messageDraft.isEmpty {
-                                Text(placeholder)
-                                    .font(.system(size: 13.5, weight: .regular))
-                                    .foregroundStyle(sentNotice ? Theme.Palette.ink2 : Theme.Palette.ink3)
-                                    .allowsHitTesting(false)
-                            }
-                            TextField("", text: $messageDraft, axis: .vertical)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 13.5, weight: .regular))
-                                .foregroundStyle(Theme.Palette.ink)
-                                .lineLimit(1...4)
-                                .focused($composerFocused)
-                                .disabled(sending)
-                                .onSubmit {
-                                    if canSend { submitDraft() }
-                                }
-                                .onKeyPress(keys: [.return]) { press in
-                                    if press.modifiers.contains(.shift) {
-                                        return .ignored
-                                    }
-                                    if canSend {
-                                        submitDraft()
-                                        return .handled
-                                    }
-                                    return .ignored
-                                }
-                                .accessibilityLabel(placeholder)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .padding(.bottom, 4)
-                .onAppear {
-                    if messageDraft.isEmpty, let begun = Self.drafts[actor.id] ?? beginning { messageDraft = begun }
-                }
-                .onChange(of: messageDraft) { _, text in
-                    Self.drafts[actor.id] = text.isEmpty || text == beginning ? nil : text
-                }
-                .onReceive(Self.kept) { id in
-                    if id == actor.id { messageDraft = Self.drafts[id] ?? messageDraft }
-                }
-
-                // Bottom action rail INSIDE the borderless Liquid Glass composer tray
-                HStack(spacing: ScreenLookControlMetrics.gap) {
-                    if voiceDictation.isListening {
-                        // Left: [✕] Cancel dictation
-                        ScreenLookTactileButton(
-                            symbol: "xmark",
-                            variant: .subtle,
-                            tooltip: "Cancel",
-                            accessibilityLabelText: "Cancel dictation",
-                            action: { voiceDictation.cancel() }
-                        )
-
-                        // Center: Live glowing silk-thread wave ribbon (tap to insert into draft)
-                        VoiceWaveView(
-                            level: voiceDictation.audioLevel,
-                            bands: voiceDictation.audioBands,
-                            frozen: avatarStatic
-                        )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: ScreenLookControlMetrics.height)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            let spoken = voiceDictation.finishAndCommit()
-                            appendHoverDictatedText(spoken)
-                            composerFocused = true
-                        }
-                        .tooltip("Stop, and edit it first")
-                        .accessibilityLabel("Stop, and edit it first")
-                        .accessibilityAddTraits(.isButton)
-
-                        // Right: [↑] Finish dictating and send immediately
-                        ScreenLookTactileButton(
-                            symbol: "arrow.up",
-                            variant: .primary,
-                            tooltip: "Send",
-                            accessibilityLabelText: "Finish dictating and send to \(shortName)",
-                            action: {
-                                let spoken = voiceDictation.finishAndCommit()
-                                appendHoverDictatedText(spoken)
-                                submitText(messageDraft)
-                            }
-                        )
-                    } else {
-                        Spacer(minLength: 6)
-
-                        // Right-1: [🎙] Local on-device voice dictation (exact duplicate of Mac menu popover)
-                        ScreenLookTactileButton(
-                            symbol: "mic.fill",
-                            variant: .subtle,
-                            tooltip: "Dictate",
-                            accessibilityLabelText: "Dictate message to \(shortName)",
-                            action: {
-                                sendError = nil
-                                voiceDictation.onAutoCommit = { rescued in
-                                    appendHoverDictatedText(rescued)
-                                }
-                                let dictation = voiceDictation
-                                Self.hearing = (actor.id, { dictation.finishAndCommit() })  // from the press on, closing the box ends it
-                                dictation.start()
-                            }
-                        )
-                        .disabled(sending)
-
-                        // Right-2: [↑] Send button
-                        ScreenLookTactileButton(
-                            symbol: sentNotice ? "checkmark" : "arrow.up",
-                            variant: canSend || sentNotice ? .primary : .subtle,
-                            isBusy: sending,
-                            accessibilityLabelText: "Send message to \(shortName)",
-                            action: submitDraft
-                        )
-                        .disabled(!canSend)
-                    }
-                }
-                .padding(.horizontal, railInset)
-                .padding(.bottom, railInset)
-                .padding(.top, 2)
-            }
-            .background(
-                RoundedRectangle(cornerRadius: trayRadius, style: .continuous)
-                    .fill(hoverBorderlessWellFill(focused: composerFocused, lifted: false))
-            )
-        }
-        .animation(Theme.Motion.snappy, value: voiceDictation.isListening)
-        .onAppear {
-            DispatchQueue.main.async {
-                composerFocused = true
-            }
-        }
-        .onChange(of: voiceDictation.isListening) { _, on in
-            let dictation = voiceDictation
-            if on {
-                Self.hearing = (actor.id, { dictation.finishAndCommit() })
-            } else if Self.hearing?.id == actor.id {
-                Self.hearing = nil
-            }
-        }
-        .onChange(of: voiceDictation.errorText) { _, wrong in
-            if wrong != nil, Self.hearing?.id == actor.id { Self.hearing = nil }
-        }
-        .onDisappear { Self.stopHearing(actor.id) }
     }
 
     @ViewBuilder

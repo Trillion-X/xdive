@@ -465,7 +465,8 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
         hasPeople: Bool,
         canGiveDesktop: Bool = false,
         hasPinnedDrawings: Bool = false,
-        isRoomShareActive: Bool = false
+        isRoomShareActive: Bool = false,
+        composerOpen: Bool = false
     ) -> SurfaceCapabilityContract {
         let isRemoteOwnComputer = tile.computer.map { !$0.entry.isThisMac } == true
         let isFriendShared = tile.shared != nil
@@ -564,10 +565,10 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
             if hasPeople || !tile.isComputer {
                 actions.append(SurfaceCapabilityAction(
                     id: "talk",
-                    label: "Talk",
-                    symbol: "bubble.left",
+                    label: composerOpen ? "Close chat" : "Talk",
+                    symbol: composerOpen ? "chevron.down" : "bubble.left",
                     tier: "primary",
-                    tooltip: "Write to \(targetName)"
+                    tooltip: composerOpen ? "Close chat" : "Write to \(targetName)"
                 ))
             }
             if !tile.hasScreen && canGiveDesktop && !tile.isComputer {

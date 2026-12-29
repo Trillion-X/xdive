@@ -1,3 +1,5 @@
+import struct SwiftUI.AnyView
+import struct SwiftUI.EmptyView
 import AppKit
 import AVFoundation
 import Combine
@@ -1777,6 +1779,7 @@ final class AppState: ObservableObject {
             }
             overlay.whoIsAsked = { [weak self] in self?.whoIsAsked($0) }
         }
+        if reachesDaemon { installTalkBar() }
         overlay.actorActions = FloatingActorActionHandlers(
             onLoadHarnesses: { [weak self] actor in
                 guard let self else { return [] }
@@ -3117,6 +3120,12 @@ final class AppState: ObservableObject {
     private let audienceSaves = SavesInOrder()
 
     @MainActor func saveAudience(_ payload: [String: Any]) {
+        // The control socket can be slower than opening the microphone. Address
+        // the audio stream itself first, on the same ordered line as the words.
+        if status == .connected, session != nil,
+           let data = try? JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: payload)) {
+            sendSessionEnvelope("audience.set", data: data)
+        }
         let send = controlSocketSend, path = controlSocketPath
         audienceSaves.save(back: {}) {
             (try? await send(path, payload, 4.0)) != nil
@@ -5359,6 +5368,13 @@ final class AppState: ObservableObject {
         return true
     }
 
+    @MainActor func installTalkBar() {
+        ActorHoverGlanceCard.talkBar = { [weak self] actor, beginning, send in
+            guard let self else { return AnyView(EmptyView()) }
+            return AnyView(DirectTalk(state: self, actor: actor, beginning: beginning, deliver: send))
+        }
+    }
+
     /// Where a photo dropped on an AI is kept so the AI can open it.
     var droppedPhotosFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/dropped-photos")
 
@@ -5384,12 +5400,13 @@ final class AppState: ObservableObject {
         strokes: [[String: Any]] = [],
         imageData: Data? = nil,
         imageMimeType: String = "image/png",
+        file: DropFile? = nil,
         authorName: String? = nil,
         authorID: String? = nil
     ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasImage = (imageData?.isEmpty == false)
-        guard !trimmed.isEmpty || !strokes.isEmpty || hasImage else { return false }
+        guard !trimmed.isEmpty || !strokes.isEmpty || hasImage || file != nil else { return false }
 
         let resolvedAuthorName = authorName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             ? authorName!.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5397,6 +5414,7 @@ final class AppState: ObservableObject {
         let resolvedAuthorID = authorID ?? localAuthorID
         let socketPath = controlSocketPath
         let payloadKind: String = {
+            if file != nil { return "file" }
             if hasImage && !strokes.isEmpty { return "annotated_image" }
             if hasImage && !trimmed.isEmpty { return "image_note" }
             if hasImage { return "image" }
@@ -5416,6 +5434,12 @@ final class AppState: ObservableObject {
         if !strokes.isEmpty {
             dropPayload["strokes"] = strokes
             dropPayload["stroke_count"] = strokes.count
+        }
+        if let file {
+            dropPayload["file_name"] = file.name
+            dropPayload["file_base64"] = file.data.base64EncodedString()
+            dropPayload["file_size_bytes"] = file.data.count
+            dropPayload["file_mime_type"] = file.mime
         }
         if let imageData, !imageData.isEmpty {
             dropPayload["image_base64"] = imageData.base64EncodedString()
@@ -5440,6 +5464,8 @@ final class AppState: ObservableObject {
             }
         }
 
+        // Never send a path to a different computer or downgrade a refused file to an empty note.
+        if file != nil { return false }
         // An AI on this Mac takes messages, not drops, so the photo goes as a file it can open.
         var photoPath: String?
         if let imageData, hasImage {
@@ -6162,6 +6188,26 @@ enum PermissionsModel {
     static func link(to pane: String) -> URL? { URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") }
 }
 
+struct DropFile: Sendable, Equatable {
+    let name: String
+    let data: Data
+    let mime: String
+
+    init(name: String, data: Data, mime: String) {
+        self.name = (name as NSString).lastPathComponent
+        self.data = data
+        self.mime = mime
+    }
+
+    init?(_ payload: [String: Any]) {
+        guard let name = payload["file_name"] as? String,
+              let encoded = payload["file_base64"] as? String,
+              let data = Data(base64Encoded: encoded),
+              data.count == payload["file_size_bytes"] as? Int else { return nil }
+        self.init(name: name, data: data, mime: payload["file_mime_type"] as? String ?? "application/octet-stream")
+    }
+}
+
 /// One Locket Drop envelope returned by `drop_list` (used by the Popover Drops Inbox).
 struct LocketDropItem: Identifiable, Equatable, Sendable {
     let id: String
@@ -6171,6 +6217,7 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
     let payloadKind: String
     let text: String?
     let hasImage: Bool
+    let file: DropFile?
     let strokeCount: Int
     let deliveredChannel: String
     let acked: Bool
@@ -6184,6 +6231,7 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
         payloadKind: String,
         text: String?,
         hasImage: Bool,
+        file: DropFile? = nil,
         strokeCount: Int,
         deliveredChannel: String,
         acked: Bool,
@@ -6196,6 +6244,7 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
         self.payloadKind = payloadKind
         self.text = text
         self.hasImage = hasImage
+        self.file = file
         self.strokeCount = strokeCount
         self.deliveredChannel = deliveredChannel
         self.acked = acked
@@ -6222,6 +6271,7 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
             payloadKind: (dict["payload_kind"] as? String) ?? (dict["kind"] as? String) ?? "note",
             text: (text?.isEmpty == false) ? text : nil,
             hasImage: (imageBase64?.isEmpty == false),
+            file: DropFile(payload),
             strokeCount: strokeCount,
             deliveredChannel: (dict["delivered_channel"] as? String) ?? "inbox",
             acked: (dict["acked"] as? Bool) ?? false,
@@ -6237,6 +6287,7 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
 
     var summaryText: String {
         if let text, !text.isEmpty { return text }
+        if let file { return file.name }
         if hasImage && strokeCount > 0 { return "Photo + \(strokeCount) sketch stroke(s)" }
         if hasImage { return "Photo drop" }
         if strokeCount > 0 { return "Sketch drop (\(strokeCount) stroke(s))" }

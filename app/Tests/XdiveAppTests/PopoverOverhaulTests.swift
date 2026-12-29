@@ -87,7 +87,8 @@ struct PopoverOverhaulTests {
         var opened = false
         let sign = WallSign(state: state, group: group, title: "Screens") { opened = true }
         let fitting = NSHostingView(rootView: sign).fittingSize
-        #expect(fitting.height == ScreenLookControlMetrics.height)
+        let adjacent = ScreenLookMenuRow(label: "Invite", symbol: "paperplane", trailingSymbol: "chevron.right") {}
+        #expect(fitting.height == NSHostingView(rootView: adjacent).fittingSize.height)
         sign.open()
         #expect(opened == true)
     }
@@ -142,93 +143,30 @@ struct PopoverOverhaulTests {
         #expect(mid.count <= 25 && mid.lowerBound > 400)
     }
 
-    @Test func inviteWordShowsWhenHeaderHasRoomAndCollapsesWhenTight() async throws {
-        let (state, store, suite) = try makeState(actors: syntheticFleet(45), suiteSuffix: "invite-word")
+    @Test func utilitiesAreBehindControlsAtEveryWidth() async throws {
+        let (state, store, suite) = try makeState(actors: syntheticFleet(45), suiteSuffix: "audience")
         defer { store.removePersistentDomain(forName: suite) }
-
-        func measureInvite(width: CGFloat, liveOn: Bool) async throws -> (invite: CGRect, header: CGRect) {
-            state.live = liveOn
+        for width in [PopoverView.minWidth, PopoverView.fixedWidth, PopoverView.maxWidth] {
             let host = AppWindows.host("screen:xdive/menu-bar-popover") {
-                PopoverView(state: state, maximumHeight: 700, preferredWidth: width, onToggleDock: {})
-                    .frame(width: width)
-                    .environment(\.popoverShotStatic, true)
-                    .environment(\.livingAvatarStatic, true)
+                PopoverView(state: state, maximumHeight: 700, preferredWidth: width)
+                    .environment(\.popoverShotStatic, true).environment(\.livingAvatarStatic, true)
             }
             let window = NSWindow(contentViewController: host)
             window.isReleasedWhenClosed = false
             window.setContentSize(CGSize(width: width, height: 700))
             let controls = OwnControls(), was = OwnControls.isOpen
             OwnControls.isOpen = { $0 === window }
-            defer {
-                OwnControls.isOpen = was
-                window.close()
-            }
-            var measured: (invite: CGRect, header: CGRect)?
+            defer { OwnControls.isOpen = was; window.close() }
             try await withAScreenReader {
                 try await settle(window, 8)
-                let invite = try #require(controls.find("Invite anyone to this room", on: "screen:xdive/menu-bar-popover")?.frame)
-                let whole = try #require(OwnControls.frame(of: "screen:xdive/menu-bar-popover"))
-                #expect(whole.insetBy(dx: -2, dy: -2).contains(invite), "Invite button must stay inside popover at width \(width) (live: \(liveOn)): \(invite) in \(whole)")
-                #expect(invite.height <= ScreenLookControlMetrics.height + 2, "Invite button must stay single-line at width \(width) (live: \(liveOn)): \(invite)")
-                let bell = try #require(controls.find("Notifications", on: "screen:xdive/menu-bar-popover")?.frame)
-                #expect(invite.maxX <= bell.minX + 1, "Invite button must not overlap bell at width \(width) (live: \(liveOn)): \(invite) vs \(bell)")
-                measured = (invite, whole)
+                let screen = "screen:xdive/menu-bar-popover"
+                let button = try #require(controls.find("Controls and settings", on: screen)?.frame)
+                let whole = try #require(OwnControls.frame(of: screen))
+                #expect(whole.insetBy(dx: -2, dy: -2).contains(button))
+                #expect(controls.find("Notifications", on: screen) == nil)
+                #expect(controls.find("Invite anyone to this room", on: screen) == nil)
             }
-            return try #require(measured)
         }
-
-        // Live off: word shows at default (548) and large (700), collapses to plane at narrow (480).
-        let narrowOff = try await measureInvite(width: PopoverView.minWidth, liveOn: false)
-        #expect(narrowOff.invite.width <= 34, "Narrow 480 header must collapse Invite to icon only, got \(narrowOff.invite.width)")
-
-        let normalOff = try await measureInvite(width: PopoverView.fixedWidth, liveOn: false)
-        #expect(normalOff.invite.width > 45, "Default 548 header must show the word Invite, got \(normalOff.invite.width)")
-
-        let largeOff = try await measureInvite(width: PopoverView.maxWidth, liveOn: false)
-        #expect(largeOff.invite.width > 45, "Large 700 header must show the word Invite, got \(largeOff.invite.width)")
-
-        // Live on (extra mic button): icon only at 480, word at 700, and real-room fit at 548 with zero overlap.
-        let narrowOn = try await measureInvite(width: PopoverView.minWidth, liveOn: true)
-        #expect(narrowOn.invite.width <= 34, "Narrow 480 header with Live on must collapse Invite to icon only, got \(narrowOn.invite.width)")
-
-        let normalOn = try await measureInvite(width: PopoverView.fixedWidth, liveOn: true)
-        #expect(normalOn.invite.width <= 34 || normalOn.invite.width > 45, "Normal 548 header with Live on must cleanly show word or icon only, got \(normalOn.invite.width)")
-
-        let largeOn = try await measureInvite(width: PopoverView.maxWidth, liveOn: true)
-        #expect(largeOn.invite.width > 45, "Large 700 header with Live on must show the word Invite, got \(largeOn.invite.width)")
-
-        // Copied state: shows checkmark + "Copied" when wide, checkmark only when narrow, with matching label.
-        let copiedScreen = "screen:xdive/menu-bar-popover"
-        func measureCopied(width: CGFloat) async throws -> CGRect {
-            let copied = PopoverView.InviteHeaderButton(
-                symbol: "checkmark",
-                title: "Copied",
-                isOpen: false,
-                tint: Theme.Palette.landed,
-                helpText: "Copied invite",
-                action: {}
-            )
-            let host = AppWindows.host(copiedScreen) { copied.frame(width: width) }
-            let win = NSWindow(contentViewController: host)
-            win.isReleasedWhenClosed = false
-            win.setContentSize(CGSize(width: width, height: 40))
-            let controls = OwnControls(), was = OwnControls.isOpen
-            OwnControls.isOpen = { $0 === win }
-            defer {
-                OwnControls.isOpen = was
-                win.close()
-            }
-            var rect: CGRect?
-            try await withAScreenReader {
-                try await settle(win, 4)
-                rect = controls.find("Copied invite", on: copiedScreen)?.frame
-            }
-            return try #require(rect)
-        }
-        let wideBtn = try await measureCopied(width: 140)
-        #expect(wideBtn.width > 45, "Copied state with room must show the word Copied, got \(wideBtn.width)")
-        let tightBtn = try await measureCopied(width: 32)
-        #expect(tightBtn.width <= 34, "Copied state without room must show checkmark only, got \(tightBtn.width)")
     }
 
     @Test func rendersLightAndDarkVisualProofsWhenRequested() async throws {

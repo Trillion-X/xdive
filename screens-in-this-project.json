@@ -17,10 +17,6 @@
   ],
   "parts": [
     {
-      "symbol": "ControlsHoverPopoverView",
-      "part_of": "screen:xdive/controls-popover"
-    },
-    {
       "symbol": "ShowSkyHoleView",
       "part_of": "screen:xdive/first-minute"
     },
@@ -70,10 +66,6 @@
     },
     {
       "symbol": "SurfaceDrawDockBar",
-      "part_of": "screen:xdive/surface-viewer"
-    },
-    {
-      "symbol": "SurfaceTalkComposerRow",
       "part_of": "screen:xdive/surface-viewer"
     },
     {
@@ -405,10 +397,6 @@
       "part_of": "screen:xdive/pane-history"
     },
     {
-      "symbol": "HeaderCountBadge",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "HearingBar",
       "part_of": "screen:xdive/screen-overlay"
     },
@@ -470,10 +458,6 @@
     },
     {
       "symbol": "NoticeBellButton",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "InviteHeaderButton",
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
@@ -761,8 +745,20 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "TeammatesView",
+      "symbol": "GroupPreview",
       "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "OrganizedActorsView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "DirectTalk",
+      "part_of": "screen:xdive/chat-composer"
+    },
+    {
+      "symbol": "Hearing",
+      "part_of": "screen:xdive/chat-composer"
     },
     {
       "symbol": "TransparentStickerView",
@@ -1374,8 +1370,8 @@
       "title": "Chat composer",
       "level": 1,
       "made_from": {
-        "file": "app/Sources/XdiveApp/PopoverView.swift",
-        "symbol": "peerComposerTray"
+        "file": "app/Sources/XdiveApp/UniversalTalkBar.swift",
+        "symbol": "UniversalTalkBar"
       },
       "opens_on": [
         "mac"

@@ -417,6 +417,20 @@ enum WhoHears: Equatable {
         ask()
     }
 
+    // A Wall can outlive the menu. Its projection must never replace the room's
+    // full set of present keys with just those that happen to have no screen.
+    private var projections = Set<UUID>()
+    func watch(_ id: UUID, in place: Place, actors: [ActorSeen]) {
+        projections.insert(id)
+        if !isOpen {
+            go(to: place)
+            know(actors)
+        }
+        ask()
+    }
+
+    func unwatch(_ id: UUID) { projections.remove(id) }
+
     func open() {
         isOpen = true
         ask()
@@ -458,7 +472,7 @@ enum WhoHears: Equatable {
     }
 
     private func ask() {
-        guard isOpen, !isAsking else { return }
+        guard isOpen || !projections.isEmpty, !isAsking else { return }
         isAsking = true
         inLine { [weak self] in
             guard let self else { return }

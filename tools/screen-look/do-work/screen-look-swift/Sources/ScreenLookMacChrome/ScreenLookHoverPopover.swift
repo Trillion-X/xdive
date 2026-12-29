@@ -384,10 +384,36 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
         var onDismiss: () -> Void
         var isPointerProtected: () -> Bool
         var isPointerMovingAway: () -> Bool
+        var containsClick: (CGPoint) -> Bool
         var isPanelVisible: () -> Bool
     }
 
     private var registrations: [String: Registration] = [:]
+    // One sibling group per visible depth. Descendants keep the route to their
+    // trigger alive, including the trip across a gap or a flipped edge.
+    private var next: ScreenLookHoverPopoverGroup?
+    public var submenu: ScreenLookHoverPopoverGroup {
+        if let next { return next }
+        let child = ScreenLookHoverPopoverGroup(coldDwellMs: coldDwellMs, warmWindowMs: warmWindowMs, leaveGraceMs: leaveGraceMs)
+        child.surface = surface
+        child.ordersPanelFront = ordersPanelFront
+        child.ignoresEvent = ignoresEvent
+        next = child
+        return child
+    }
+
+    fileprivate func containsClick(_ point: CGPoint) -> Bool {
+        guard let activeID else { return false }
+        return registrations[activeID]?.containsClick(point) == true || next?.containsClick(point) == true
+    }
+    fileprivate var hasChild: Bool { next?.activeID != nil }
+    public func dismissDeepest() -> Bool {
+        if next?.dismissDeepest() == true { return true }
+        guard activeID != nil else { return false }
+        dismissAll()
+        return true
+    }
+
     private var pendingHoverID: String?
     private var isPointerInsideActivePanel: Bool = false
     private var dwellTask: Task<Void, Never>?
@@ -423,6 +449,7 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
         onDismiss: @escaping () -> Void,
         isPointerProtected: @escaping () -> Bool = { false },
         isPointerMovingAway: @escaping () -> Bool = { false },
+        containsClick: @escaping (CGPoint) -> Bool = { _ in false },
         isPanelVisible: @escaping () -> Bool = { true }
     ) {
         registrations[id] = Registration(
@@ -430,6 +457,7 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
             onDismiss: onDismiss,
             isPointerProtected: isPointerProtected,
             isPointerMovingAway: isPointerMovingAway,
+            containsClick: containsClick,
             isPanelVisible: isPanelVisible
         )
     }
@@ -460,12 +488,15 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
             return
         }
 
-        if isWarm || coldDwellMs <= 0 {
+        // When crossing another row toward the open child, give its safe
+        // corridor priority. A deliberate stop still switches siblings.
+        let crossing = activeID.flatMap { registrations[$0] }?.isPointerProtected() == true
+        if coldDwellMs <= 0 || (isWarm && !crossing) {
             activateImmediately(id: id, pin: false)
             return
         }
 
-        let delay = coldDwellMs
+        let delay = crossing ? max(120, coldDwellMs) : coldDwellMs
         dwellTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(delay))
             guard let self, !Task.isCancelled, self.pendingHoverID == id else { return }
@@ -482,7 +513,7 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
             dwellTask = nil
         }
         guard activeID == id else { return }
-        if pinnedID == id || isInteracting {
+        if pinnedID == id || isInteracting || hasChild {
             return
         }
         if registrations[id]?.isPointerMovingAway() == true {
@@ -545,6 +576,7 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
 
     /// Dismisses the active popover cleanly and cancels all pending timers.
     public func dismissAll(recordWarmTimestamp: Bool = true) {
+        next?.dismissAll(recordWarmTimestamp: recordWarmTimestamp)
         dwellTask?.cancel()
         dwellTask = nil
         dismissTask?.cancel()
@@ -567,6 +599,7 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
     private func activateImmediately(id: String, pin: Bool) {
         let previousID = activeID
         if let previousID, previousID != id {
+            next?.dismissAll()
             activeID = nil
             if pinnedID == previousID {
                 pinnedID = nil
@@ -600,7 +633,7 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
                   self.pinnedID != id,
                   !self.isInteracting,
                   self.pendingHoverID != id,
-                  !self.isPointerInsideActivePanel else {
+                  !self.hasChild, !self.isPointerInsideActivePanel else {
                 return
             }
             if self.registrations[id]?.isPointerProtected() == true {
@@ -676,6 +709,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
 
     public var onDismiss: (() -> Void)?
     public var onPointerHoverChanged: ((Bool) -> Void)?
+    fileprivate var childContains: (CGPoint) -> Bool = { _ in false }
     public var isDismissalPaused: (() -> Bool)?
     public var resolveTriggerScreenRect: (() -> CGRect?)?
 
@@ -1036,7 +1070,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
             }
             let insidePanel = self.frame.contains(clickScreen)
             let insideTrigger = !activeTriggerRect.isEmpty && activeTriggerRect.contains(clickScreen)
-            if !insidePanel && !insideTrigger {
+            if !insidePanel && !insideTrigger && !self.childContains(clickScreen) {
                 self.onDismiss?()
             }
             return event
@@ -1051,7 +1085,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
                 }
                 let insidePanel = self.frame.contains(clickScreen)
                 let insideTrigger = !activeTriggerRect.isEmpty && activeTriggerRect.contains(clickScreen)
-                if !insidePanel && !insideTrigger {
+                if !insidePanel && !insideTrigger && !self.childContains(clickScreen) {
                     self.onDismiss?()
                 }
             }
@@ -1174,7 +1208,7 @@ private struct ScreenLookHoverAnchorRepresentable: NSViewRepresentable {
 
 @MainActor
 private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
-    private var panel: ScreenLookHoverPopoverPanel?
+    fileprivate var panel: ScreenLookHoverPopoverPanel?
     weak var anchorView: ScreenLookHoverAnchorNSView?
     private var lastTriggerRect: CGRect = .zero
     private var lastExternalPinMutationTime: CFAbsoluteTime = 0
@@ -1260,8 +1294,9 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
         }
         targetPanel.isDismissalPaused = { [weak group] in
             guard let group else { return false }
-            return group.isInteracting || group.pinnedID == id
+            return group.isInteracting || group.pinnedID == id || group.hasChild
         }
+        targetPanel.childContains = { [weak group] point in group?.submenu.containsClick(point) == true }
         targetPanel.surface = group.surface
         targetPanel.ordersFront = group.ordersPanelFront
         targetPanel.ignoresEvent = group.ignoresEvent
@@ -1310,6 +1345,9 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
                             controller.attachAnchorView(view)
                         },
                         onMouseEntered: { rect in
+                            // A measuring host can disappear after the real anchor mounts.
+                            // Bind the actual trigger before beginning a nested hover.
+                            registerWithGroup()
                             controller.updateTriggerRect(rect)
                             controller.setLatestContent(popoverContent)
                             group.beginHover(id: id)
@@ -1328,6 +1366,7 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
             .onHover { hovering in
                 guard enabled else { return }
                 if hovering {
+                    registerWithGroup()
                     _ = controller.resolvedTriggerRect()
                     controller.setLatestContent(popoverContent)
                     group.beginHover(id: id)
@@ -1413,6 +1452,7 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
             isPointerMovingAway: {
                 controller.isPointerMovingAway()
             },
+            containsClick: { controller.panel?.frame.contains($0) == true },
             isPanelVisible: {
                 controller.isPanelVisible
             }

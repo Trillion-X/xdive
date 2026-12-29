@@ -382,7 +382,7 @@ final class SurfaceViewerController: ObservableObject {
     /// Where the window is on the screen, in Quartz points. Nil while it can't be seen.
     var windowFrame: () -> CGRect? = { nil }
     private var cancellables: Set<AnyCancellable> = []
-    private weak var appState: AppState?
+    private(set) weak var appState: AppState?
 
     private static let orderKey = "wallOrder", here = "this Mac"
     /// So many computers are asked who works there, also while they are out of sight. The others are asked once they are seen.
@@ -1314,6 +1314,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
             },
             onDismiss: { [weak self] in self?.goes() },
             isPointerProtected: { true },
+            containsClick: { [weak self] in self?.window?.frame.contains($0) == true },
             isPanelVisible: { [weak self] in self?.isPeek == true }
         )
     }
@@ -1416,7 +1417,7 @@ struct WallSign: View {
 
     var body: some View {
         let id = SurfaceViewerWindowController.sign
-        ScreenLookTactileButton(title: title, symbol: "square.grid.2x2", variant: .subtle, isOpen: group.activeID == id, accessibilityLabelText: "Screens", action: open)
+        ScreenLookMenuRow(label: title ?? "Screens", symbol: "square.grid.2x2", trailingSymbol: "chevron.right", action: open)
             .background(OnScreen(place: place) { $0 ? group.beginHover(id: id) : group.endHover(id: id) })
             .onAppear { state.onWallSign?(group) { [place] in place.frame } }
             .onDisappear { group.unregister(id: id) }
@@ -1470,6 +1471,7 @@ private extension EnvironmentValues {
 struct SurfaceViewerView: View {
     let state: AppState
     @ObservedObject var controller: SurfaceViewerController
+    var initialTalk = false
     var initialDrawing: Bool = false
     var initialControlling: Bool = false
     var initialDraftStrokes: [SurfaceDrawingStroke] = []
@@ -1625,6 +1627,7 @@ struct SurfaceViewerView: View {
                 state: state,
                 controller: controller,
                 avatarKeys: avatarKeys,
+                initialTalk: initialTalk,
                 initialDrawing: initialDrawing,
                 initialControlling: initialControlling,
                 initialDraftStrokes: initialDraftStrokes
@@ -1649,14 +1652,10 @@ struct SurfaceViewerView: View {
             cursors: controller.cursors,
             pinnedDrawings: controller.drawings(for: tile),
             authorName: controller.localAuthorName,
+            initialTalk: initialTalk,
             initialDrawing: initialDrawing,
             initialDraftStrokes: initialDraftStrokes,
-            onTalk: { text, imageData in
-                if let imageData, !imageData.isEmpty {
-                    return await state.sendQuickDrop(to: actor, text: text, strokes: [], imageData: imageData)
-                }
-                return await state.steerActor(actor, text: text)
-            },
+            talkState: state,
             onSendDrawing: { strokes in
                 let serialized = strokes.map { $0.serialized(authorID: controller.localAuthorID, authorName: controller.localAuthorName) }
                 controller.pinDrawing(for: tile, strokes: strokes)
@@ -2086,122 +2085,6 @@ struct SurfaceDrawDockBar: View {
     }
 }
 
-/// Shared clean borderless talk composer row (`ScreenLookTextField` + optional photo attach/paste + ONE `Send` button).
-struct SurfaceTalkComposerRow: View {
-    let prompt: String
-    @Binding var text: String
-    @Binding var attachedImageData: Data?
-    @Binding var attachedImagePreview: NSImage?
-    var sending: Bool
-    var allowsPhoto: Bool = true
-    let onSend: () -> Void
-
-    private var canSend: Bool {
-        !sending && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (attachedImageData?.isEmpty == false))
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s6) {
-            HStack(spacing: Theme.Space.s6) {
-                ScreenLookTextField(
-                    placeholder: prompt,
-                    text: $text,
-                    height: ScreenLookControlMetrics.height,
-                    cornerRadius: 8
-                ) {
-                    if canSend { onSend() }
-                }
-                .disabled(sending)
-
-                if allowsPhoto {
-                    ScreenLookTactileButton(
-                        symbol: "photo",
-                        variant: .subtle,
-                        isActive: attachedImageData != nil,
-                        tooltip: "Attach photo",
-                        accessibilityLabelText: "Attach photo"
-                    ) {
-                        pickImage()
-                    }
-
-                    ScreenLookTactileButton(
-                        symbol: "doc.on.clipboard",
-                        variant: .subtle,
-                        tooltip: "Paste image",
-                        accessibilityLabelText: "Paste image"
-                    ) {
-                        pasteImage()
-                    }
-                }
-
-                ScreenLookTactileButton(
-                    title: sending ? "…" : "Send",
-                    variant: .primary,
-                    action: onSend
-                )
-                .disabledWhen(!canSend)
-            }
-
-            if let preview = attachedImagePreview {
-                HStack(spacing: Theme.Space.s6) {
-                    Image(nsImage: preview)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 28, height: 28)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    Text("Image attached")
-                        .font(T.caption)
-                        .foregroundStyle(P.ink2)
-                    Spacer(minLength: 4)
-                    ScreenLookTactileButton(
-                        symbol: "xmark",
-                        variant: .subtle,
-                        accessibilityLabelText: "Remove attached image"
-                    ) {
-                        attachedImageData = nil
-                        attachedImagePreview = nil
-                    }
-                }
-                .padding(.horizontal, Theme.Space.s8)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(P.glassWell))
-            }
-        }
-    }
-
-    private func pickImage() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .tiff]
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK,
-              let url = panel.url,
-              let raw = try? Data(contentsOf: url),
-              let image = NSImage(data: raw) else {
-            return
-        }
-        attachedImageData = raw
-        attachedImagePreview = image
-    }
-
-    private func pasteImage() {
-        let pb = NSPasteboard.general
-        if let png = pb.data(forType: .png), let img = NSImage(data: png) {
-            attachedImageData = png
-            attachedImagePreview = img
-            return
-        }
-        if let tiff = pb.data(forType: .tiff),
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]),
-           let img = NSImage(data: png) {
-            attachedImageData = png
-            attachedImagePreview = img
-        }
-    }
-}
-
 // MARK: - Shared Surface Control Cue, Rim Style & DATA-Driven Action Dock (`surface.capabilities.v1`)
 
 /// Canonical physical rim language: warm ethös Gold for `Draw`, calm Cobalt/Marine for `Control`.
@@ -2623,9 +2506,10 @@ struct ActorSurfaceTileView: View {
     let cursors: LiveCursors?
     var pinnedDrawings: [PinnedSurfaceDrawing] = []
     var authorName: String = "You"
+    var initialTalk = false
     var initialDrawing: Bool = false
     var initialDraftStrokes: [SurfaceDrawingStroke] = []
-    let onTalk: (String, Data?) async -> Bool
+    let talkState: AppState
     let onSendDrawing: ([SurfaceDrawingStroke]) async -> Bool
     var onKnock: (() async -> Bool)? = nil
     var onClearDrawing: ((UUID) -> Void)? = nil
@@ -2646,9 +2530,6 @@ struct ActorSurfaceTileView: View {
     @ObservedObject private var lookStore = PopoverLookStore.shared
     @ViewState private var talking: Bool = false
     @ViewState private var knockedRecently: Bool = false
-    @ViewState private var draftText: String = ""
-    @ViewState private var attachedImageData: Data? = nil
-    @ViewState private var attachedImagePreview: NSImage? = nil
     @ViewState private var sending: Bool = false
     @ViewState private var flashNote: String? = nil
     @ViewState private var flashIsError: Bool = false
@@ -2681,7 +2562,8 @@ struct ActorSurfaceTileView: View {
             targetName: tile.shared != nil ? projection.spokenName : controlTargetName,
             hasPeople: tile.shared == nil,
             canGiveDesktop: canGiveDesktop,
-            hasPinnedDrawings: !pinnedDrawings.isEmpty
+            hasPinnedDrawings: !pinnedDrawings.isEmpty,
+            composerOpen: talking
         )
     }
 
@@ -2794,14 +2676,7 @@ struct ActorSurfaceTileView: View {
                 }
 
                 if talking {
-                    SurfaceTalkComposerRow(
-                        prompt: "Write to \(projection.spokenName)…",
-                        text: $draftText,
-                        attachedImageData: $attachedImageData,
-                        attachedImagePreview: $attachedImagePreview,
-                        sending: sending,
-                        onSend: { submitTalk() }
-                    )
+                    DirectTalk(state: talkState, actor: actor).id(actor.id)
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
@@ -2822,6 +2697,7 @@ struct ActorSurfaceTileView: View {
         .onAppear {
             if !seededInitial {
                 seededInitial = true
+                if initialTalk { talking = true }
                 if initialDrawing { isDrawingOnSurface = true }
                 if !initialDraftStrokes.isEmpty { drawingState.strokes = initialDraftStrokes }
             }
@@ -2984,31 +2860,4 @@ struct ActorSurfaceTileView: View {
         }
     }
 
-    private func submitTalk() {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let imagePayload = attachedImageData
-        let hasImage = (imagePayload?.isEmpty == false)
-        guard !sending, (!trimmed.isEmpty || hasImage) else { return }
-        sending = true
-        flashIsError = false
-
-        Task { @MainActor in
-            let ok = await onTalk(trimmed, imagePayload)
-            sending = false
-            if ok {
-                draftText = ""
-                attachedImageData = nil
-                attachedImagePreview = nil
-                talking = false
-                flashIsError = false
-                flashNote = hasImage ? "Sent photo to \(projection.spokenName)" : "Sent to \(projection.spokenName)"
-            } else {
-                flashIsError = true
-                flashNote = "Could not reach \(projection.spokenName) — try again"
-            }
-            try? await Task.sleep(for: .milliseconds(2000))
-            flashNote = nil
-            flashIsError = false
-        }
-    }
 }
