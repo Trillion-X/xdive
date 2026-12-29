@@ -1135,8 +1135,10 @@ impl IdentityStore {
             stmt.bind_text(1, seat)?;
             stmt.step()?
         };
+        let key = known.as_deref().unwrap_or(&names[0]);
+        // What was heard from its seat was its voice too, so nobody else has that one.
+        self.heard.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|it| it.key == seat).for_each(|it| it.key = key.to_string());
         Self::together(&conn, || {
-            let key = known.as_deref().unwrap_or(&names[0]);
             // Its connection goes along, so it is found again when xdive starts again, and its voices with it.
             set("UPDATE peer_identity_aliases SET canonical_key = ?1 WHERE canonical_key = ?2", key)?;
             // Its face goes along too, but never one it gave itself over one the person chose.

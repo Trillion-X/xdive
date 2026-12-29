@@ -1493,6 +1493,29 @@ mod tests {
     }
 
     #[test]
+    fn who_spoke_before_it_was_known_goes_on_in_the_same_voice() {
+        let store = crate::identities::IdentityStore::open_in_memory().unwrap();
+        let come = |names: &[&str], before: Option<&str>| {
+            store.identity_of_chat(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), before, ResolveIdentityReq::default()).unwrap().canonical_key
+        };
+        let offered: Vec<Value> = ["af_bea", "af_cleo", "am_ed", "am_finn"].iter().map(|id| json!({ "id": id })).collect();
+        let says = |who: &str| {
+            let voice = store.voice_to_speak("one", &offered, None, who).unwrap().unwrap().id;
+            store.was_heard(who, "one", &voice);
+            voice
+        };
+        let seat = "seat:codex:a:1";
+        come(&[seat, "client:mcp_rust_1_1"], None);
+        let voice = says(seat);
+        let chat = come(&["session:one"], Some(seat));
+        assert_eq!(says(&chat), voice, "its own words from before don't take its voice away");
+        // Also when it was here before. Then it has the voice it had then.
+        come(&[seat, "client:mcp_rust_1_2"], None);
+        says(seat);
+        assert_eq!(says(&come(&["session:one"], Some(seat))), voice);
+    }
+
+    #[test]
     fn an_ai_has_its_name_and_voice_connected_seen_or_gone() {
         let state = state("who");
         let client = "mcp_rust_1a_900711";
