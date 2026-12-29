@@ -21,10 +21,13 @@ public protocol EventPoster: AnyObject {
 public enum PostError: Error, CustomStringConvertible, Equatable {
     case createFailed(String)
     case noPostAccess
+    /// No window of the app is at that place, so nothing could take the click.
+    case nothingThere
     public var description: String {
         switch self {
         case .createFailed(let k): return "could not create \(k) event"
         case .noPostAccess: return "no permission to post events (Accessibility)"
+        case .nothingThere: return "nothing was clicked: this app has no window at that place. Take a new picture and look where it is now"
         }
     }
 }
@@ -59,9 +62,12 @@ public final class CGEventPoster: EventPoster {
 
     public static var canPost: Bool { CGPreflightPostEventAccess() }
 
+    /// The app's window at a place. Replaceable in tests.
+    var windowAt: (pid_t, CGPoint?) -> Executor.BackgroundWindow? = { Executor.liveBackgroundWindow(for: $0, at: $1) }
+
     /// The next keys for this process go to its window at this spot. With no window there, they stay with the one they went to.
     func aimKeys(pid: pid_t, at point: CGPoint?) {
-        if let point, let window = Executor.liveBackgroundWindow(for: pid, at: point) {
+        if let point, let window = windowAt(pid, point) {
             keyWindow = window
         } else if keyWindow?.pid != pid {
             keyWindow = nil
@@ -72,7 +78,7 @@ public final class CGEventPoster: EventPoster {
         if case .window(let wid, let pid, let bounds) = target { keyWindow = .init(pid: pid, wid: wid, bounds: bounds); return keyWindow }
         guard case .process(let pid) = target else { return nil }
         if point == nil, let keyWindow, keyWindow.pid == pid { return keyWindow }
-        guard let found = Executor.liveBackgroundWindow(for: pid, at: point) else { return nil }
+        guard let found = windowAt(pid, point) else { return nil }
         keyWindow = found
         return found
     }
@@ -101,6 +107,7 @@ public final class CGEventPoster: EventPoster {
             if e.ms > 0 { usleep(useconds_t(e.ms) * 1000) }
         case .mouseMove, .mouseDown, .mouseUp, .mouseDrag:
             let window = self.window(target, at: point)
+            if e.kind == .mouseDown, case .process = target, window?.bounds.contains(point) != true { throw PostError.nothingThere }
             guard let ev = window.flatMap({ mouse(e, at: point, in: $0) }) ?? mouse(e, at: point) else { throw PostError.createFailed(e.kind.rawValue) }
             deliver(ev, target, to: window, flags: e.flags)
             lastPoint[target] = point
