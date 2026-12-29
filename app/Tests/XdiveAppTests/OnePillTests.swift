@@ -34,9 +34,10 @@ import Testing
         private let store: UserDefaults
         private let suite = "ai.xdive.test.one-pill.\(UUID().uuidString)"
 
-        @MainActor init() {
+        @MainActor init(mode: InputMode = .background) {
             _ = NSApplication.shared
             store = UserDefaults(suiteName: suite)!
+            store.set(mode.rawValue, forKey: "mode")
             state = AppState(store: store, mic: mic)
             state.keyIsSaved = { _ in true }
             state.consent = Disclosure.Consent(accepted: Set(state.recipients))
@@ -139,11 +140,11 @@ import Testing
     }
 
     @Test func modeHeldUsesKnownActorAndConfirmComesBeforeNotice() throws {
-        let stage = Stage()
+        let stage = Stage(mode: .dryRun)
         let state = stage.state, model = state.overlay.model
         let drew = try #require(stage.cursor(for: "drew"))
+        #expect(state.mode == .dryRun)
 
-        state.mode = .dryRun
         state.session?.handle(try Envelope.decode(#"{"type":"mode.held","id":"evt_1","ts":1,"data":{"mode":"dry-run","by":"drew"}}"#))
         stage.step(0.1)
 
@@ -249,7 +250,7 @@ import Testing
         let pillBar = HearingBar(hears: .init(words: "Not answering", reach: .noAnswer), meter: meter, onCursor: false, onStop: {}, onTalk: {})
         let labelPill = LabelPill(state: .working, text: "Working", onStop: {})
 
-        for view in [AnyView(onCursorBar), AnyView(pillBar), AnyView(labelPill)] {
+        for (view, says) in [(AnyView(onCursorBar), "Stop listening"), (AnyView(pillBar), "Not answering"), (AnyView(labelPill), "xdive, Working")] {
             let host = NSHostingView(rootView: view.environment(\.macLook, MacLook.current))
             host.frame = NSRect(x: 0, y: 0, width: 400, height: 60)
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -259,7 +260,7 @@ import Testing
                 try await Task.sleep(for: .milliseconds(100))
                 host.layoutSubtreeIfNeeded()
                 let found = labels(in: host)
-                #expect(found.contains { $0 == "Stop" || $0 == "Stop listening" || $0 == "Stop task" }, "expected Stop button in \(found)")
+                #expect(found.contains(says), "a bar and a label are one thing for a screen reader: expected \(says) in \(found)")
             }
         }
     }
@@ -272,45 +273,45 @@ import Testing
         let drew = try #require(stage.cursor(for: "drew"))
 
         var answered: [(Bool, String?)] = []
-        model.tell(
-            "Drew picked AmphionLive 1.0 to talk with you live.",
-            details: ["Drew picked AmphionLive 1.0 to talk with you live."],
-            id: "voice",
-            mark: "m1",
-            by: "drew",
-            button: "Undo",
-            close: "Keep"
-        ) { pressed in
-            answered.append((pressed, "m1"))
-            return nil
+        func tell(_ mark: String) {
+            model.tell("Drew picked AmphionLive 1.0 to talk with you live.", details: ["Drew picked AmphionLive 1.0 to talk with you live."],
+                       id: "voice", mark: mark, by: "drew", button: "Undo", close: "Keep") { pressed in
+                answered.append((pressed, mark))
+                return nil
+            }
+            stage.step(0.1)
+            // The measured size and buttons of the card.
+            drew.cardSize = CGSize(width: 264, height: 96)
+            drew.noticeFramesInCard = LiveCursor.NoticeFrames(
+                details: CGRect(x: 34, y: 34, width: 210, height: 22),
+                close: CGRect(x: 34, y: 64, width: 52, height: 24),
+                button: CGRect(x: 92, y: 64, width: 56, height: 24)
+            )
         }
-        stage.step(0.1)
+        func desk(_ controls: [CGRect] = []) -> CursorDesk {
+            CursorDesk(screens: [OnePillTests.screen], windows: [.init(id: 1, pid: 10, owner: "Editor", frame: OnePillTests.windowFrame)], controls: controls)
+        }
+        tell("m0")
         #expect(model.noticeCursorID == drew.id && drew.hasNotice && model.cardRect == nil)
 
-        // Simulate measured card size and button frames in "cursorCard" coordinate space.
-        drew.cardSize = CGSize(width: 264, height: 96)
-        drew.noticeFramesInCard = LiveCursor.NoticeFrames(
-            details: CGRect(x: 34, y: 34, width: 210, height: 22),
-            close: CGRect(x: 34, y: 64, width: 52, height: 24),
-            button: CGRect(x: 92, y: 64, width: 56, height: 24)
-        )
-        let card = drew.cardFrame(MacLook.current.rows())
-        let detailsRect = try #require(drew.noticeFrame(.details))
-        let buttonRect = try #require(drew.noticeFrame(.button))
-
         // Rest of the card (outside buttons, over an underlying app control) lets clicks pass through.
+        let card = drew.cardFrame(MacLook.current.rows())
         let nonButton = CGPoint(x: card.minX + 12, y: card.minY + 12)
-        cursors.saw(CursorDesk(
-            screens: [OnePillTests.screen],
-            windows: [.init(id: 1, pid: 10, owner: "Editor", frame: OnePillTests.windowFrame)],
-            controls: [CGRect(x: card.minX, y: card.minY, width: card.width, height: card.height)]
-        ), now: stage.now)
+        cursors.saw(desk([card]), now: stage.now)
         stage.pointer = nonButton
         stage.step(1.0 / 60)
         #expect(cursors.takesClicks == nil, "non-button area over an app control must stay click-through")
         #expect(!OverlayController.shouldCaptureMouseEvents(pointer: nonButton, visible: model.showsPill, pillRect: model.pillRect, cursor: cursors.takesClicks, card: model.cardRect, isDraggingPill: false))
 
+        // The cursor makes room for that control. Then something new is told, and nothing of the app lies under the card.
+        stage.pointer = CGPoint(x: 40, y: 860)
+        cursors.saw(desk(), now: stage.now)
+        stage.step(4)
+        tell("m1")
+
         // Moving onto the details toggle captures clicks immediately and toggles details on press.
+        let detailsRect = try #require(drew.noticeFrame(.details))
+        let buttonRect = try #require(drew.noticeFrame(.button))
         stage.pointer = CGPoint(x: detailsRect.midX, y: detailsRect.midY)
         stage.step(1.0 / 60)
         #expect(cursors.takesClicks?.contains(stage.pointer) == true)

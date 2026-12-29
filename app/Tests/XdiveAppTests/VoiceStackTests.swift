@@ -708,18 +708,16 @@ private final class ActivityLine: @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [NWConnection] = []
 
+    /// The same port again may still be held for a moment by the line that has just ended, or by whoever tries to reach it.
     init(port: UInt16 = 0) async throws {
-        let how = NWParameters.tcp
-        how.requiredInterfaceType = .loopback
-        how.allowLocalEndpointReuse = true
-        how.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
-        let door = try NWListener(using: how, on: NWEndpoint.Port(rawValue: port) ?? .any)
-        self.door = door
-        self.port = await withCheckedContinuation { next in
-            door.stateUpdateHandler = { if case .ready = $0 { door.stateUpdateHandler = nil; next.resume(returning: door.port!.rawValue) } }
-            door.newConnectionHandler = { _ in }
-            door.start(queue: .global())
+        var opened: (NWListener, UInt16)?
+        for left in (0 ..< 100).reversed() where opened == nil {
+            do { opened = try await Self.opened(port) } catch {
+                guard left > 0 else { throw error }
+                try await Task.sleep(for: .milliseconds(50))
+            }
         }
+        (door, self.port) = opened!
         door.newConnectionHandler = { [weak self] line in
             line.start(queue: .global())
             let said = NWConnection.ContentContext(identifier: "state", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
@@ -728,6 +726,26 @@ private final class ActivityLine: @unchecked Sendable {
                 self?.lock.withLock { self?.lines.append(line) }
             })
         }
+    }
+
+    private static func opened(_ port: UInt16) async throws -> (NWListener, UInt16) {
+        let how = NWParameters.tcp
+        how.requiredInterfaceType = .loopback
+        how.allowLocalEndpointReuse = true
+        how.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let door = try NWListener(using: how, on: NWEndpoint.Port(rawValue: port) ?? .any)
+        door.newConnectionHandler = { _ in }
+        let own: UInt16 = try await withCheckedThrowingContinuation { next in
+            door.stateUpdateHandler = { now in
+                switch now {
+                case .ready: door.stateUpdateHandler = nil; next.resume(returning: door.port!.rawValue)
+                case .failed(let why), .waiting(let why): door.stateUpdateHandler = nil; door.cancel(); next.resume(throwing: why)
+                default: break
+                }
+            }
+            door.start(queue: .global())
+        }
+        return (door, own)
     }
 
     var isHeard: Bool { lock.withLock { !lines.isEmpty } }

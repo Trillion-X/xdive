@@ -241,7 +241,7 @@ import Testing
 
         // Unanswered turn while Ada is working -> after timeout (<= 5 s) reports Busy and missed turn.
         stage.userSays("Run the linter")
-        try await Task.sleep(for: .milliseconds(120))
+        await SpeechModelsTests.wait { model.hears?.reach == .busy }
         #expect(model.hears?.reach == .busy && model.hears?.onCursor == "Busy")
         #expect(model.spoken?.missed == "Ada is busy and didn't get it.")
 
@@ -250,7 +250,7 @@ import Testing
         state.actors[0].atWork = false
         state.actors[0].activity = nil
         stage.userSays("Are you there?")
-        try await Task.sleep(for: .milliseconds(120))
+        await SpeechModelsTests.wait { model.hears?.reach == .noAnswer }
         #expect(model.hears?.reach == .noAnswer && model.hears?.onCursor == "Not answering")
         #expect(model.spoken?.missed == "Ada didn't answer.")
 
