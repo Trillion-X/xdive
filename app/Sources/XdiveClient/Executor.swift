@@ -64,7 +64,11 @@ public final class Executor {
     }
     /// A target set by an AI belongs to its chat. A target picked by the person has no owner.
     public var targetApp: String? {
-        didSet { if oldValue != targetApp { forgetWindows() } }
+        didSet {
+            guard oldValue != targetApp else { return }
+            shown = nil
+            forgetWindows()
+        }
     }
     var targetOwner: String?
     private var actingChat: String?
@@ -163,7 +167,7 @@ public final class Executor {
     /// click now, front to back, marked when the target owns it; nil when the
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
-        guard let name = self.targetApp, let pid = self.programOf(name) else { return nil }
+        guard let pid = self.target() else { return nil }
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
@@ -214,8 +218,41 @@ public final class Executor {
         return (Double(p.x), Double(p.y))
     }
 
-    /// The program of the target app, by its name or id. Replaceable in tests.
-    var programOf: (String) -> pid_t? = { Apps.find($0)?.processIdentifier }
+    /// The running copies of the target app, by its name or id. Replaceable in tests.
+    var copiesOf: (String) -> [pid_t] = { Apps.copies(of: $0).map(\.processIdentifier) }
+    /// Whose window is in view at a place, of these programs only, front to back. Replaceable in tests.
+    var whoseIsThere: (CGPoint, [pid_t]) -> pid_t? = { point, programs in
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return rows.lazy.compactMap { row -> pid_t? in
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, programs.contains(pid), (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = row[kCGWindowBounds as String] as? [String: Any], CGRect(dictionaryRepresentation: bounds as CFDictionary)?.contains(point) == true
+            else { return nil }
+            return pid
+        }.first
+    }
+    /// The copy whose windows alone the picture of this command shows.
+    private var shown: ProcessIdentity?
+    static let copyGone = "nothing was pressed: the app in that picture was closed, or isn't the chosen one any more. Take a new picture first"
+
+    /// Which running copy of the target app is meant. With several, a name isn't enough: it is the one in the picture, else the one
+    /// whose window is at that place, else the one this AI works in.
+    func target(at point: CGPoint? = nil) -> pid_t? {
+        if targetApp != nil, let shown { return targetAlive(shown) ? shown.pid : nil }
+        let all = copies()
+        guard all.count > 1 else { return all.first }
+        return point.flatMap { whoseIsThere($0, all) } ?? worksIn.flatMap { all.contains($0.pid) ? $0.pid : nil } ?? all.first
+    }
+
+    private func copies() -> [pid_t] { targetApp.map { name in shown.map { [$0.pid] } ?? copiesOf(name) } ?? [] }
+
+    /// Takes what the picture of a command shows. False: that copy is gone, or another app was chosen since. A place comes from the
+    /// picture the AI saw, keys and names from what is shown now.
+    private func meansWhatWasShown(_ cmd: Command, _ mapping: Mapping?) -> Bool {
+        shown = cmd.point == nil ? boundTarget() : mapping?.app ?? boundTarget()
+        guard let shown, let name = targetApp else { return true }
+        return targetAlive(shown) && (cmd.point == nil || copiesOf(name).contains(shown.pid))
+    }
+
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
     /// Private mode: the process instance capture is bound to (the app the
@@ -227,7 +264,7 @@ public final class Executor {
 
     func keyTarget() -> ProcessIdentity? {
         if let bound = boundTarget() { return bound }
-        return targetApp.flatMap(programOf).flatMap { ProcessIdentity.of($0) }
+        return target().flatMap { ProcessIdentity.of($0) }
     }
 
     struct TargetLeftFront: Error {}
@@ -581,9 +618,7 @@ public final class Executor {
             if let point { return there.first { $0.frame.contains(point) }?.pid }
             return (there.first { $0.pid == lastPID } ?? there.first)?.pid
         }
-        if let name = targetApp {
-            return programOf(name)
-        }
+        if targetApp != nil { return target(at: point) }
         // Used for client.state only. A pid alone can never authorize input.
         return lastPID
     }
@@ -608,8 +643,9 @@ public final class Executor {
         self.judged = judged
         defer { self.judged = nil }
         let spot = (cmd.end ?? cmd.point).flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }.map { CGPoint(x: $0.x, y: $0.y) }
+        _ = meansWhatWasShown(cmd, mapping)
         guard desktop == nil, mode == .drive || mode == .background, ["click", "double", "drag", "type", "press", "focus"].contains(cmd.verb),
-              let pid = node?.pid ?? (mode == .background ? targetApp.flatMap(programOf) : spot.flatMap { Apps.pidAt($0, excluding: [ownPID]) } ?? frontmostPID())
+              let pid = node?.pid ?? (mode == .background ? target(at: spot) : spot.flatMap { Apps.pidAt($0, excluding: [ownPID]) } ?? frontmostPID())
         else { return act() }
         let start = Date(), was = cursorsWindow(pid)
         if let was, worksIn?.pid != pid { works(in: was, of: pid) }  // also when its first words are broken off
@@ -712,6 +748,10 @@ public final class Executor {
         }
         if cmd.isShow {  // points and ink: the overlay draws them, in every mode
             return ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), cursor: cursor)
+        }
+        if !meansWhatWasShown(cmd, mapping), mode.postsInput, cmd.isMutating || cmd.point != nil {
+            releaseAll()
+            return ExecOutcome(ok: false, error: Self.copyGone, via: "none", planned: planned, cursor: cursor)
         }
         switch mode {
         case .guide:
@@ -977,7 +1017,7 @@ public final class Executor {
         var aimed = self.aimed
         if desktop == nil, aimed == nil {
             if let last = recent[actingChat], identity(last.process.pid) == last.process, let window = windowByID(last.process.pid, last.number),
-               targetApp == nil || targetApp.flatMap(programOf) == window.pid {
+               targetApp == nil || (cursor == nil ? copies().contains(window.pid) : target(at: cursor) == window.pid) {
                 aimed = window
             } else {
                 recent[actingChat] = nil  // a window that is gone must not shut this chat out of the app chosen for it
@@ -1592,8 +1632,9 @@ public final class Executor {
         if let there = desktop?() {
             guard let found = there.first(where: { $0.pid == node.pid })?.pid else { return fail("no_target_app") }
             pid = found
-        } else if let name = targetApp {
-            guard let found = programOf(name) else { return fail("no_target_app") }
+        } else if targetApp != nil {
+            guard meansWhatWasShown(cmd, mapping) else { return fail(Self.copyGone) }
+            guard let found = copies().first(where: { $0 == expected.pid }) ?? copies().first else { return fail("no_target_app") }
             pid = found
         } else {
             pid = expected.pid

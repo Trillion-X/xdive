@@ -76,7 +76,8 @@ public final class LiveScreen: @unchecked Sendable {
     /// Puts a picture of `area` on the board, and answers with the number of the look it is now. The number stays the same
     /// when nothing really changed. Nil: nobody can look any more. `changed`: where it may differ from the one before, nil
     /// when nobody knows. `cover` is black before anybody can see it.
-    func show(_ picture: CVPixelBuffer, of area: DisplayGeometry, changed: [LiveArea]?, cover: [LiveArea], shownAt: UInt64, missed: UInt32,
+    /// `app`: the running copy whose windows alone it shows.
+    func show(_ picture: CVPixelBuffer, of area: DisplayGeometry, app: ProcessIdentity? = nil, changed: [LiveArea]?, cover: [LiveArea], shownAt: UInt64, missed: UInt32,
               for whose: AnyObject, now: Double = ProcessInfo.processInfo.systemUptime) -> UInt32? {
         lock.lock()
         defer { lock.unlock() }
@@ -88,7 +89,8 @@ public final class LiveScreen: @unchecked Sendable {
             shower = whose
         }
         guard let board = fresh ?? board, board.width == w, board.height == h else { return nil }
-        let mapping = Self.mapping(width: w, height: h, area: area)
+        var mapping = Self.mapping(width: w, height: h, area: area)
+        mapping.app = app
         let isElsewhere = places.last?.mapping != mapping
         let note = LivePictureNote(shown_at: shownAt, left: area.x, top: area.y, scale: area.scale, source: UInt64(area.id), left_out: 0,
                                    width: UInt32(w), height: UInt32(h), missed: missed, rest: 0)

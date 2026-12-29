@@ -34,7 +34,7 @@ import XdiveCore
 
     @Test func whoChoseXdiveAsItsAppPressesNothingThereEither() {
         let (hands, poster) = hands(.background)
-        (hands.targetApp, hands.programOf) = ("xDive", { [xdive] _ in xdive })
+        (hands.targetApp, hands.copiesOf) = ("xDive", { [xdive] _ in [xdive] })
         for command in all { #expect(hands.execute(command, mapping: screen).error == Executor.ownWindows, "\(command)") }
         #expect(poster.log.isEmpty)
     }
@@ -43,7 +43,7 @@ import XdiveCore
         let me = getpid(), hands = Executor(mode: .background, poster: RecordingPoster())
         let button = ElementSnapshot(role: "AXButton", name: "Allow", frame: [0, 0, 10, 10], enabled: true, pid: me)
         for target in [nil, "xDive"] {
-            (hands.targetApp, hands.programOf) = (target, { _ in me })
+            (hands.targetApp, hands.copiesOf) = (target, { _ in [me] })
             for command in [Command.pressElement(n: 1), .focusElement(n: 1), .typeElement(n: 1, text: "yes")] {
                 #expect(hands.executeElement(command, node: .application(pid: me), expected: button, mapping: nil).error == Executor.ownWindows, "\(command)")
             }

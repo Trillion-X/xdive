@@ -1907,6 +1907,7 @@ public final class ClientSession {
 
     static func refusal(_ error: String?) -> String {
         if error == PostError.noPostAccess.description { return "Input is blocked. Allow xDive in Accessibility." }
+        if error == Executor.copyGone { return "That window is gone. Open it again." }
         if error == Executor.ownWindows { return "Only you press what is in xDive." }
         if error == Executor.personIsThere || error == Executor.anotherIsThere { return "The app is busy. Try again in a moment." }
         switch error?.components(separatedBy: ":").first {

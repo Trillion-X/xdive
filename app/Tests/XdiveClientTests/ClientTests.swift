@@ -125,7 +125,7 @@ import Testing
         #expect(poster.log.isEmpty && e.postedCount == 0)
         // A process that took the bound one's place (same pid, restarted) is not the target either.
         let (r, rec) = privateDrive(front: { 42 }, alive: { _ in false })
-        #expect(r.execute(.type(text: "x"), mapping: nil).error == Executor.keysOffTarget && rec.log.isEmpty)
+        #expect(r.execute(.type(text: "x"), mapping: nil).error == Executor.copyGone && rec.log.isEmpty)
     }
 
     @Test func privateDriveStopsTypingWhenFocusMovesBetweenChunks() {

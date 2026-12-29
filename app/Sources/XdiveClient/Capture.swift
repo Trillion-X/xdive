@@ -28,7 +28,10 @@ public struct CapturedFrame: Sendable {
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
 
-    public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
+    /// The running copy of the app it shows, nil for a whole screen.
+    public var app: ProcessIdentity?
+
+    public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display, app: app) }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
@@ -1197,7 +1200,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              cropped: area != fullDisplay, windows: windows, captured: captured, app: bound))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {
