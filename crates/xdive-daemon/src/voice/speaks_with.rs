@@ -11,6 +11,7 @@ use crate::endpoint_cfg::{ask_all, is_there, nobody_there, own_server_address, r
 use crate::voice::own_voice_echo::TtsEchoTracker;
 use crate::voice::traits;
 use serde_json::{json, Map, Value};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -64,8 +65,8 @@ impl Trouble {
 /// One line, the way everybody gets it.
 struct Line<'a> {
     text: &'a str,
-    /// Whose voice, when it isn't the picked one: every AI can have its own.
-    voice: Option<&'a str>,
+    /// Whose voice, when it isn't the picked one: every AI can have its own. After a server didn't take it, the one it took.
+    voice: RefCell<Option<String>>,
     volume: f64,
     speed: Option<f64>,
     /// Whether macOS turns other programs down right now, because the microphone is open through its echo filter. Our voices come from one.
@@ -281,7 +282,7 @@ impl Engine {
 
     /// Asks its server for the line. When it doesn't know the voice, once more with one that it has.
     fn ask(&self, server: &str, path: &str, line: &Line, most: Duration) -> Result<Vec<u8>, NoLine> {
-        let mut voice = line.voice.map(String::from).or(self.voice.clone());
+        let mut voice = line.voice.borrow().clone().or(self.voice.clone());
         for is_first in [true, false] {
             let mut what = json!({ "input": line.text });
             for (key, value) in [("model", &self.model), ("voice", &voice), ("tone", &self.tone)] {
@@ -306,8 +307,10 @@ impl Engine {
                 Ok((status, said)) => {
                     let is_about_voice = matches!(status, 400 | 422) || (status == 404 && path == "/audio/speech");
                     if let (true, true, Some(refused)) = (is_first, is_about_voice, &voice) {
-                        let offered = self.voices();
+                        let mut offered = self.voices();
+                        offered.retain(|other| other["id"] != refused.as_str());
                         voice = best(&[Some(refused), self.voice.as_deref()], &offered).or(self.voice.clone()).filter(|other| other != refused);
+                        line.voice.replace(voice.clone());
                         continue;
                     }
                     let said = String::from_utf8_lossy(&said).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -427,7 +430,7 @@ impl Speaker {
 
     pub(super) fn says_into_memory(&self, text: &str, voice: Option<&str>) -> Option<Vec<u8>> {
         let engine = self.on_this_mac()?;
-        let line = Line { text, voice, volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
+        let line = Line { text, voice: RefCell::new(voice.map(String::from)), volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
         engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok()
     }
 
@@ -437,8 +440,8 @@ impl Speaker {
     }
 
     /// Says it, and comes back when it is over. `whose`: the voice for an engine, by its id and its usual voice, because each has
-    /// voices of its own. `heard` is told which engine said it out loud with which voice, before the next one speaks. `silently`: only
-    /// makes the sound.
+    /// voices of its own. `heard` is told which engine said it out loud with which voice, before the next one speaks. No words: with one
+    /// that nobody knows the name of. `silently`: only makes the sound.
     pub fn say_as(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>, heard: &dyn Fn(&str, &str), volume: f64, silently: bool) -> Spoken {
         let (began, words) = (Instant::now(), words.trim());
         let stops = self.now.stops.load(Ordering::Acquire);
@@ -459,10 +462,11 @@ impl Speaker {
             let voice = whose(&engine.id, engine.voice.as_deref());
             let first = why.as_ref().map(|why| format!("{why}, so you hear another voice.")).filter(|news| !silently && self.is_news(news));
             let text = first.map_or_else(|| words.to_string(), |news| format!("{news} {words}"));
-            let line = Line { text: &text, voice: voice.as_deref(), volume, speed: self.speed, while_listening: self.echo.macos_turns_us_down(), silently, stops };
+            let line = Line { text: &text, voice: RefCell::new(voice), volume, speed: self.speed, while_listening: self.echo.macos_turns_us_down(), silently, stops };
             let said = self.ask_until_back(engine, &line);
-            if let (false, Some(voice), Ok(_) | Err(Trouble::Stopped | Trouble::MaybeHeard)) = (silently, &voice, &said) {
-                heard(&engine.id, voice);
+            let voice = line.voice.take();
+            if let (false, Ok(_) | Err(Trouble::Stopped | Trouble::MaybeHeard)) = (silently, &said) {
+                heard(&engine.id, voice.as_deref().unwrap_or_default());
             }
             match said {
                 Ok(bytes) => {
@@ -607,8 +611,8 @@ impl Speaker {
 
     /// Until the end of this xdive knows that the voice it hears is its own.
     fn speaking(&self, engine: &Engine, line: &Line) -> Speaking<'_> {
-        let voice = line.voice.or(engine.voice.as_deref()).unwrap_or_default();
-        self.echo.mark_tts_started_in_voice(voice, line.text, line.takes().as_millis() as u64);
+        let voice = line.voice.borrow().clone().or(engine.voice.clone()).unwrap_or_default();
+        self.echo.mark_tts_started_in_voice(&voice, line.text, line.takes().as_millis() as u64);
         Speaking(&self.echo)
     }
 
@@ -827,7 +831,7 @@ pub fn own_server(row: &Map<String, Value>, all: &Value) -> Result<Map<String, V
         kept.insert("default_voice".to_string(), Value::String(voice.clone()));
         engine.voice = Some(voice);
     }
-    let line = Line { text: "Hello.", voice: None, volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
+    let line = Line { text: "Hello.", voice: RefCell::default(), volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
     let answer = engine.ask(&address, "/audio/speech", &line, Duration::from_secs(20)).map_err(|it| it.trouble);
     match answer.and_then(|sound| kind_of(&sound).ok_or(Trouble::NoSound)) {
         Ok(_) => Ok(kept),
@@ -1121,6 +1125,9 @@ mod tests {
             _ => (400, b"{\"error\":\"no such voice\"}".to_vec()),
         });
         let engines = all(&[("one", &one)]);
+        let (whose, heard) = (|_: &str, _: Option<&str>| Some("gone".to_string()), RefCell::new(Vec::new()));
+        let said = speaker(&engines, json!({}), &Arc::default()).say_as("Hello.", &whose, &|_, voice| heard.borrow_mut().push(voice.to_string()), 1.0, false);
+        assert_eq!((said.voice.as_deref(), heard.into_inner()), (Some("record:voice:clive"), vec!["record:voice:clive".to_string()]), "the one that was heard");
         for (asked, got) in [("af_heart", "record:voice:kokoro-af_heart"), ("KOKORO-af_heart", "record:voice:kokoro-af_heart"), ("heart", "record:voice:clive"), ("somebody", "record:voice:clive")] {
             assert!(speaker(&engines, json!({ "tts_voice": asked }), &Arc::default()).say("Hello.", None, 1.0, false).ok, "{asked}");
             assert_eq!(at("/audio/say", &to_one).pop().unwrap()["voice"], got, "{asked}");
