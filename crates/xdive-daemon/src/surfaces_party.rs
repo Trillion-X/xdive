@@ -977,7 +977,13 @@ impl SurfacesPartyStore {
         for frame in crate::room_bridge::cursor_frames(room_id, &shown) {
             self.send_to_app("room.cursor.show", frame);
         }
-        Ok(json!({ "ok": true, "room_id": room_id, "shown": shown.len() }))
+        // Host-approved control inputs go strictly through ONE Door (`room.control.input`), tagged with stop_generation (H4/H6).
+        let stop_gen = bridge.stop_generation();
+        let control_frames = crate::room_bridge::control_input_frames(room_id, from_actor, stop_gen, &shown);
+        for frame in &control_frames {
+            self.send_to_app("room.control.input", frame.clone());
+        }
+        Ok(json!({ "ok": true, "room_id": room_id, "shown": shown.len(), "control_forwarded": control_frames.len() }))
     }
 
     /// `room.item.local` from the owner's app: a point, drawing, sticker or erase that the owner's
@@ -1138,7 +1144,7 @@ impl SurfacesPartyStore {
             "share_grant" | "share_revoke" if restricted && room_grant() => Err(DaemonError::Forbidden(
                 "Only the person changes who may join their room.".into(),
             )),
-            "surface_stop" | "surface_revoke" | "surface_join" | "surface_acl"
+            "surface_stop" | "surface_revoke" | "surface_join" | "surface_acl" | "surface_control_stop"
                 if restricted => Err(DaemonError::Forbidden("Only the person controls their room and its invitations in xDive.".into())),
             "surface_list" if restricted || req.get("status_only") == Some(&Value::Bool(true)) => self.shared_surfaces(req),
             "surface_routes" if restricted => Err(DaemonError::Forbidden("Only the person chooses a server in xDive.".into())),
@@ -1149,6 +1155,7 @@ impl SurfacesPartyStore {
             "surface_publish" => self.op_surface_publish(state, req, client),
             "surface_join" => self.op_surface_join(req),
             "surface_acl" => self.op_surface_acl(req),
+            "surface_control_stop" => self.op_surface_control_stop(req),
             "surface_draw" => self.op_surface_draw(state, req, client),
             "surface_cursor_handoff" => {
                 let (dedup, event) = self.record_cursor_handoff(req)?;
@@ -2378,22 +2385,54 @@ impl SurfacesPartyStore {
     }
 
     /// Changes what an invited person may do. Their link stays the same.
+    /// Granting live control (`approve_control: true`) fails closed unless `biometric_verified: true` (H12).
     fn op_surface_acl(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let text = |key: &str| req.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
         let (Some(actor_id), Some(acl_mode)) = (text("actor_id"), text("acl_mode")) else {
             return Err(DaemonError::BadRequest("surface_acl requires actor_id and acl_mode".to_string()));
         };
+        let approve_control = req.get("approve_control").and_then(Value::as_bool);
+        let biometric_verified = req.get("biometric_verified").and_then(Value::as_bool).unwrap_or(false);
+        let approval_ttl_seconds = req.get("approval_ttl_seconds").and_then(Value::as_u64).unwrap_or(900);
+        let surface_id = text("surface_id").map(str::to_string);
+        if approve_control == Some(true) && !biometric_verified {
+            return Err(DaemonError::Forbidden(
+                "Granting screen control requires the person's Touch ID or system password confirmation.".to_string(),
+            ));
+        }
         let lock = || self.inner.lock().map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()));
-        let room_id = {
+        let (room_id, host_actor) = {
             let g = lock()?;
-            resolve_room_id_locked(&g, req)
-                .filter(|id| g.rooms.get(id).is_some_and(|r| r.invites.contains_key(actor_id)))
-                .ok_or_else(|| DaemonError::NotFound(format!("{actor_id} is not invited to this room")))?
+            let id = resolve_room_id_locked(&g, req)
+                .filter(|id| {
+                    g.rooms
+                        .get(id)
+                        .is_some_and(|r| r.invites.contains_key(actor_id) || approve_control.is_some())
+                })
+                .ok_or_else(|| DaemonError::NotFound(format!("{actor_id} is not invited to this room")))?;
+            let host = g.rooms.get(&id).map(|r| r.host_actor.clone()).unwrap_or_else(|| "host".to_string());
+            (id, host)
         };
-        self.tell_relay(&room_id, json!({ "actor_id": actor_id, "acl_mode": acl_mode }))?;
+        let mut relay_body = json!({ "actor_id": actor_id, "acl_mode": acl_mode });
+        if let Some(approve) = approve_control {
+            relay_body["approve_control"] = json!(approve);
+            if approve {
+                relay_body["approval_ttl_seconds"] = json!(approval_ttl_seconds);
+            }
+        }
+        self.tell_relay(&room_id, relay_body)?;
         let mut g = lock()?;
+        let mut approval_out: Option<Value> = None;
         if let Some(bridge) = g.rooms.get(&room_id).and_then(|r| r.bridge.clone()) {
-            bridge.set_peer_acl(actor_id, acl_mode);
+            if approve_control == Some(true) && acl_mode == "control" {
+                let approved = bridge.approve_control(actor_id, &host_actor, surface_id.as_deref(), approval_ttl_seconds);
+                approval_out = serde_json::to_value(approved).ok();
+            } else {
+                bridge.set_peer_acl(actor_id, acl_mode);
+                if approve_control == Some(false) {
+                    bridge.revoke_control(actor_id);
+                }
+            }
         }
         let caps = resolve_preset_caps(&g.surface_policies, acl_mode);
         upsert_grant_locked(
@@ -2404,7 +2443,45 @@ impl SurfacesPartyStore {
             i.acl_mode = acl_mode.to_string();
             i.join_url.clone()
         });
-        Ok(json!({ "ok": true, "room_id": room_id, "actor_id": actor_id, "acl_mode": acl_mode, "join_url": join_url }))
+        Ok(json!({
+            "ok": true,
+            "room_id": room_id,
+            "actor_id": actor_id,
+            "acl_mode": acl_mode,
+            "control_approval": approval_out,
+            "join_url": join_url,
+        }))
+    }
+
+    /// Emergency stop (`Esc×2` / Stop button): immediately revokes all guest control approvals in memory (H6).
+    fn op_surface_control_stop(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let lock = || self.inner.lock().map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()));
+        let bridges: Vec<(String, RoomBridge)> = {
+            let g = lock()?;
+            if let Some(room_id) = resolve_room_id_locked(&g, req) {
+                g.rooms
+                    .get(&room_id)
+                    .and_then(|r| r.bridge.clone().map(|b| (room_id, b)))
+                    .into_iter()
+                    .collect()
+            } else {
+                g.rooms
+                    .iter()
+                    .filter_map(|(id, r)| r.bridge.clone().map(|b| (id.clone(), b)))
+                    .collect()
+            }
+        };
+        let mut revoked_actors: Vec<String> = Vec::new();
+        let mut latest_gen: u64 = 0;
+        for (room_id, bridge) in bridges {
+            let (actors, gen) = bridge.revoke_all_control();
+            latest_gen = latest_gen.max(gen);
+            for actor_id in actors {
+                let _ = self.tell_relay(&room_id, json!({ "actor_id": actor_id, "approve_control": false }));
+                revoked_actors.push(actor_id);
+            }
+        }
+        Ok(json!({ "ok": true, "revoked_actors": revoked_actors, "stop_generation": latest_gen }))
     }
 
     fn op_surface_join(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {

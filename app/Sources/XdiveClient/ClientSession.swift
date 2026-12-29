@@ -885,9 +885,12 @@ public final class ClientSession {
 
     /// Receives each room.message.out on the main actor, in the order the daemon sent them.
     public static var roomMessageOut: (@MainActor (RoomMessageOutData) -> Void)?
-    /// A friend's cursor (room.cursor.show), and a friend's cursors leaving (room.cursor.forget: room, whose).
+    /// A friend's cursor (room.cursor.show), leaving (room.cursor.forget), and approved control input (room.control.input).
     public static var roomCursorShow: (@MainActor (RoomCursorFrame) -> Void)?
     public static var roomCursorForget: (@MainActor (_ roomID: String, _ whose: String) -> Void)?
+    public static var roomControlInput: (@MainActor (RoomControlInputFrame) -> Void)?
+    /// Fired synchronously on global `Esc×2` (`KillSwitch.killAll`) so any active friend control halts instantly (H6).
+    public static var onGlobalControlStop: (@MainActor () -> Void)?
 
     /// The room.cursor.show body as a RoomCursorFrame; nil when a field is missing or wrong.
     static func roomCursorFrame(_ value: JSONValue) -> RoomCursorFrame? {
@@ -1451,6 +1454,10 @@ public final class ClientSession {
         case EventType.roomCursorForget:
             if let room = env.data["room_id"]?.string, let whose = env.data["whose"]?.string {
                 MainActor.assumeIsolated { ClientSession.roomCursorForget?(room, whose) }
+            }
+        case EventType.roomControlInput:
+            if let frame = try? env.payload(RoomControlInputFrame.self) {
+                MainActor.assumeIsolated { ClientSession.roomControlInput?(frame) }
             }
         case "computer.escalated":
             if case .object(let map) = env.data {
@@ -2178,6 +2185,7 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            DispatchQueue.main.async { MainActor.assumeIsolated { ClientSession.onGlobalControlStop?() } }
         }
     }
 

@@ -88,10 +88,11 @@ public enum EventType {
     /// An AI looks at its own desktop, or has not for a while (brain -> client).
     public static let desktopLook = "desktop.look"
     public static let desktopRest = "desktop.rest"
-    /// For a room this Mac shares: a sealed message for the friends, and a friend's cursor to show here or take away.
+    /// For a room this Mac shares: a sealed message for the friends, a friend's cursor, or host-approved friend control input.
     public static let roomMessageOut = "room.message.out"
     public static let roomCursorShow = "room.cursor.show"
     public static let roomCursorForget = "room.cursor.forget"
+    public static let roomControlInput = "room.control.input"
     /// An AI was held back: the person has Preview or Guide picked.
     public static let modeHeld = "mode.held"
     public static let voiceSubstitution = "voice.substitution"
@@ -133,6 +134,74 @@ public struct Envelope: Codable, Equatable, Sendable {
 }
 
 // MARK: - Typed payloads (client -> brain)
+
+/// Host-approved guest control event forwarded by the daemon through ONE Door (`room.control.input`, H4/H6).
+public struct RoomControlInputFrame: Codable, Equatable, Sendable {
+    public var room_id: String
+    public var surface_id: String
+    public var from_actor: String
+    public var stop_generation: UInt64
+    public var kind: String
+    public var u: Double?
+    public var v: Double?
+    public var u2: Double?
+    public var v2: Double?
+    public var screen_x: Double?
+    public var screen_y: Double?
+    public var screen_x2: Double?
+    public var screen_y2: Double?
+    public var button: String?
+    public var clicks: Int?
+    public var dx: Int?
+    public var dy: Int?
+    public var key: String?
+    public var text: String?
+    public var modifiers: [String]?
+
+    public init(
+        room_id: String,
+        surface_id: String,
+        from_actor: String,
+        stop_generation: UInt64,
+        kind: String,
+        u: Double? = nil,
+        v: Double? = nil,
+        u2: Double? = nil,
+        v2: Double? = nil,
+        screen_x: Double? = nil,
+        screen_y: Double? = nil,
+        screen_x2: Double? = nil,
+        screen_y2: Double? = nil,
+        button: String? = nil,
+        clicks: Int? = nil,
+        dx: Int? = nil,
+        dy: Int? = nil,
+        key: String? = nil,
+        text: String? = nil,
+        modifiers: [String]? = nil
+    ) {
+        self.room_id = room_id
+        self.surface_id = surface_id
+        self.from_actor = from_actor
+        self.stop_generation = stop_generation
+        self.kind = kind
+        self.u = u
+        self.v = v
+        self.u2 = u2
+        self.v2 = v2
+        self.screen_x = screen_x
+        self.screen_y = screen_y
+        self.screen_x2 = screen_x2
+        self.screen_y2 = screen_y2
+        self.button = button
+        self.clicks = clicks
+        self.dx = dx
+        self.dy = dy
+        self.key = key
+        self.text = text
+        self.modifiers = modifiers
+    }
+}
 
 public struct DisplayInfo: Codable, Equatable, Sendable {
     public var id: UInt32

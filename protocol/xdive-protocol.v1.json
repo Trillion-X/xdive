@@ -198,6 +198,7 @@
             "desktop.look",
             "desktop.rest",
             "room.cursor.forget",
+            "room.control.input",
             "mark.show",
             "mark.clear"
           ]
@@ -1241,6 +1242,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/RoomCursorForget"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.control.input"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomControlInput"
               }
             }
           }
@@ -4834,6 +4852,66 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        }
+      }
+    },
+    "RoomControlInput": {
+      "description": "Host-approved guest control input forwarded by the service through ONE Door to the owner's Mac app.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "room.control.input"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "surface_id",
+        "from_actor",
+        "stop_generation",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "surface_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "from_actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "stop_generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "u": { "type": ["number", "null"] },
+        "v": { "type": ["number", "null"] },
+        "u2": { "type": ["number", "null"] },
+        "v2": { "type": ["number", "null"] },
+        "screen_x": { "type": ["number", "null"] },
+        "screen_y": { "type": ["number", "null"] },
+        "screen_x2": { "type": ["number", "null"] },
+        "screen_y2": { "type": ["number", "null"] },
+        "button": { "type": ["string", "null"] },
+        "clicks": { "type": ["integer", "null"] },
+        "dx": { "type": ["integer", "null"] },
+        "dy": { "type": ["integer", "null"] },
+        "key": { "type": ["string", "null"] },
+        "text": { "type": ["string", "null"] },
+        "modifiers": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
         }
       }
     },

@@ -85,6 +85,26 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "SurfacePendingControlButton",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "HostControlRequestCard",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "HostActiveControlBanner",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "HostControlRequestOverlay",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "HostControlActiveOverlay",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
       "symbol": "GesturePoolStudioView",
       "part_of": "screen:xdive/custom-gestures-sheet"
     },

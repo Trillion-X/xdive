@@ -14,11 +14,41 @@ public struct SharedScreen: Identifiable {
     /// What their computer is called, when they said so.
     public let computer: String?
     public let size: CGSize
+    /// `"requestable"`, `"requested"`, or `"granted"` (Wave 2 host-approved friend control).
+    public let controlState: String
+    /// Guest asks the host for control of this shared screen.
+    public let onRequestControl: (@MainActor () -> Void)?
+    /// Guest cancels a pending control request (Brand lock: clicking `Requested…` cancels cleanly).
+    public let onCancelControlRequest: (@MainActor () -> Void)?
+    /// Guest voluntarily hands back active control to the host.
+    public let onHandBackControl: (@MainActor () -> Void)?
+    /// Sends a validated normalized input event to the host over the checked E2EE control lane.
+    public let sendControlInput: (@Sendable (SurfaceInputEvent) async throws -> Void)?
     /// A new view of it each time. It costs nothing once it's in no window.
     public let view: @MainActor () -> NSView
 
-    public init(id: String, name: String, computer: String? = nil, size: CGSize = CGSize(width: 1600, height: 1000), view: @escaping @MainActor () -> NSView) {
-        (self.id, self.name, self.computer, self.size, self.view) = (id, name, computer, size, view)
+    public init(
+        id: String,
+        name: String,
+        computer: String? = nil,
+        size: CGSize = CGSize(width: 1600, height: 1000),
+        controlState: String = "requestable",
+        onRequestControl: (@MainActor () -> Void)? = nil,
+        onCancelControlRequest: (@MainActor () -> Void)? = nil,
+        onHandBackControl: (@MainActor () -> Void)? = nil,
+        sendControlInput: (@Sendable (SurfaceInputEvent) async throws -> Void)? = nil,
+        view: @escaping @MainActor () -> NSView
+    ) {
+        self.id = id
+        self.name = name
+        self.computer = computer
+        self.size = size
+        self.controlState = controlState
+        self.onRequestControl = onRequestControl
+        self.onCancelControlRequest = onCancelControlRequest
+        self.onHandBackControl = onHandBackControl
+        self.sendControlInput = sendControlInput
+        self.view = view
     }
 }
 
@@ -157,6 +187,7 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             && lhs.frameSeq == rhs.frameSeq
             && lhs.desktop == rhs.desktop
             && lhs.shared?.id == rhs.shared?.id
+            && lhs.shared?.controlState == rhs.shared?.controlState
             && lhs.computer == rhs.computer
             && lhs.frameImage === rhs.frameImage
             && lhs.live === rhs.live
@@ -273,7 +304,7 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             surfaceID: screen.id,
             feedState: ActorSurfaceFeedState(actorID: "shared:\(screen.id)", providerID: "webrtc_peer", tierID: "live", status: .waitingForFirstFrame, isIsolatedDesktop: true),
             bounds: SurfaceCoordBounds(widthPt: screen.size.width, heightPt: screen.size.height),
-            supportsInputRouting: false,
+            supportsInputRouting: screen.controlState == "granted",
             shared: screen
         )
     }
@@ -355,15 +386,49 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
             return "none"
         }()
         let controlState: String = {
+            if let shared = tile.shared {
+                if shared.controlState == "granted" || tile.supportsInputRouting { return "granted" }
+                if shared.controlState == "requested" { return "requested" }
+                return "requestable"
+            }
             if tile.supportsInputRouting { return "granted" }
-            if isFriendShared { return "requestable" }
             return "unavailable"
         }()
 
         var actions: [SurfaceCapabilityAction] = []
 
         if isFriendShared {
-            // Friend's shared screen: Draw + Knock inline (never a dead 0-button footer).
+            // Friend's shared screen: Request control / Requested… (click to cancel) / Control · Draw · Knock inline.
+            switch controlState {
+            case "granted":
+                actions.append(SurfaceCapabilityAction(
+                    id: "control",
+                    label: "Control",
+                    activeLabel: "Hand back",
+                    symbol: "cursorarrow",
+                    activeSymbol: "arrow.uturn.backward",
+                    tier: "primary",
+                    tooltip: "Click and type on \(targetName)'s screen"
+                ))
+            case "requested":
+                actions.append(SurfaceCapabilityAction(
+                    id: "cancel_control_request",
+                    label: "Requested…",
+                    symbol: "cursorarrow",
+                    tier: "primary",
+                    requiresApproval: true,
+                    tooltip: "Waiting for \(targetName) · Click to cancel"
+                ))
+            default:
+                actions.append(SurfaceCapabilityAction(
+                    id: "request_control",
+                    label: "Request control",
+                    symbol: "cursorarrow",
+                    tier: "primary",
+                    requiresApproval: true,
+                    tooltip: "Ask \(targetName) to let you click and type"
+                ))
+            }
             actions.append(SurfaceCapabilityAction(
                 id: "draw",
                 label: "Draw",
@@ -828,6 +893,17 @@ public final class SurfaceInputRouter: @unchecked Sendable {
 
     @discardableResult
     public func send(_ event: SurfaceInputEvent, to tile: SurfaceTile) async throws -> SurfaceRoutedInput {
+        if let shared = tile.shared {
+            guard tile.supportsInputRouting else {
+                throw SurfaceInputAccessError.unsupportedInputTarget(providerID: tile.providerID)
+            }
+            guard let sendControl = shared.sendControlInput else {
+                throw SurfaceInputAccessError.remoteControlFailed("Control isn't connected for \(shared.name)")
+            }
+            let mapped = try validateRemote(event, bounds: tile.bounds)
+            try await sendControl(event)
+            return SurfaceRoutedInput(window: 0, pid: 0, mappedPoint: mapped, osEvents: [])
+        }
         if let computer = tile.computer, !computer.entry.isThisMac {
             guard tile.supportsInputRouting else {
                 throw SurfaceInputAccessError.unsupportedInputTarget(providerID: tile.providerID)
@@ -870,4 +946,249 @@ public final class SurfaceInputRouter: @unchecked Sendable {
             return nil
         }
     }
+}
+
+// MARK: - ONE Host Execution Door for Approved Friend Control (H4 / H6 / H10)
+
+/// Result of executing one `RoomControlInputFrame` through the host's ONE Door.
+public enum HostControlExecutionResult: Equatable, Sendable {
+    case executed(events: Int)
+    case ignoredStaleStopGeneration
+    case ignoredNotApproved
+    case refusedProtectedTarget(String)
+    case invalidEvent(String)
+}
+
+/// ONE canonical host-side execution door for approved guest control frames (`room.control.input`, H4).
+/// - Checks owner's active controller + `HostControlStopGate` BEFORE every OS event and every `<= 16`-unit typing chunk (H6).
+/// - Refuses xDive's own windows (so a guest can never click "Allow" or change settings) and password managers (`H10`).
+/// - Tracks held mouse button & keys and releases all synchronously when `stopAll()` fires (`Esc×2` / `Stop`).
+public final class HostControlDoor: @unchecked Sendable {
+    public static let shared = HostControlDoor()
+
+    public let stopGate: HostControlStopGate
+    private let poster: any EventPoster
+    private let refusalAtPoint: @Sendable (CGPoint) -> String?
+    private let refusalForKeys: @Sendable () -> String?
+    private let lock = NSLock()
+    private var activeController: ActiveGuestController?
+    private var heldKeys: [String] = []
+    private var heldButton: MouseButton?
+    private var lastPoint: CGPoint?
+
+    public init(
+        stopGate: HostControlStopGate = HostControlStopGate(),
+        poster: any EventPoster = CGEventPoster(),
+        refusalAtPoint: @escaping @Sendable (CGPoint) -> String? = HostControlDoor.defaultRefusalAtPoint,
+        refusalForKeys: @escaping @Sendable () -> String? = HostControlDoor.defaultRefusalForKeys
+    ) {
+        self.stopGate = stopGate
+        self.poster = poster
+        self.refusalAtPoint = refusalAtPoint
+        self.refusalForKeys = refusalForKeys
+    }
+
+    public func activate(_ controller: ActiveGuestController) {
+        lock.withLock { activeController = controller }
+    }
+
+    /// Emergency stop (`Esc×2` / Stop button): bumps stop generation synchronously and releases any held keys/mouse button (H6).
+    @discardableResult
+    public func stopAll() -> UInt64 {
+        let gen = stopGate.stopAll()
+        let (keys, button, pt) = lock.withLock { () -> ([String], MouseButton?, CGPoint?) in
+            activeController = nil
+            let k = heldKeys
+            let b = heldButton
+            let p = lastPoint
+            heldKeys.removeAll()
+            heldButton = nil
+            return (k, b, p)
+        }
+        if let button {
+            let x = pt.map { Double($0.x) }
+            let y = pt.map { Double($0.y) }
+            try? poster.post(OSEvent(.mouseUp, x: x, y: y, button: button), to: .system)
+        }
+        for key in keys.reversed() {
+            try? poster.post(OSEvent(.keyUp, key: key), to: .system)
+        }
+        return gen
+    }
+
+    @discardableResult
+    public func execute(_ frame: RoomControlInputFrame, now: Date = Date()) -> HostControlExecutionResult {
+        guard !stopGate.isStale(frame.stop_generation) else {
+            return .ignoredStaleStopGeneration
+        }
+        let active = lock.withLock { activeController }
+        guard let active,
+              active.roomID == frame.room_id,
+              active.actorID == frame.from_actor,
+              !active.isExpired(at: now) else {
+            return .ignoredNotApproved
+        }
+
+        let events: [OSEvent]
+        switch buildEvents(for: frame) {
+        case .success(let built):
+            events = built
+        case .failure(let err):
+            return .invalidEvent(err.reason)
+        }
+
+        var posted = 0
+        for event in events {
+            if stopGate.isStale(frame.stop_generation) {
+                _ = stopAll()
+                return .ignoredStaleStopGeneration
+            }
+            if let x = event.x, let y = event.y {
+                if let why = refusalAtPoint(CGPoint(x: x, y: y)) {
+                    return .refusedProtectedTarget(why)
+                }
+            }
+            if event.kind == .keyDown || event.kind == .unicode {
+                if let why = refusalForKeys() {
+                    return .refusedProtectedTarget(why)
+                }
+            }
+            do {
+                try poster.post(event, to: .system)
+                posted += 1
+                trackHeld(event)
+            } catch {
+                return .invalidEvent(error.localizedDescription)
+            }
+        }
+        return .executed(events: posted)
+    }
+
+    private struct BuildError: Error { let reason: String }
+
+    private func buildEvents(for frame: RoomControlInputFrame) -> Result<[OSEvent], BuildError> {
+        let flags = Keys.flags(for: frame.modifiers ?? [])
+        let button = MouseButton(rawValue: frame.button ?? "left") ?? .left
+        let kind = frame.kind.lowercased()
+
+        switch kind {
+        case "click", "double_click", "right_click":
+            guard let x = frame.screen_x, let y = frame.screen_y else {
+                return .failure(BuildError(reason: "Missing coordinates for \(kind)"))
+            }
+            let effectiveBtn: MouseButton = kind == "right_click" ? .right : button
+            let clicks = kind == "double_click" ? 2 : max(1, min(3, frame.clicks ?? 1))
+            var out: [OSEvent] = [OSEvent(.mouseMove, x: x, y: y, flags: flags)]
+            for n in 1...clicks {
+                out.append(OSEvent(.mouseDown, x: x, y: y, button: effectiveBtn, clickState: n, flags: flags))
+                out.append(OSEvent(.mouseUp, x: x, y: y, button: effectiveBtn, clickState: n, flags: flags))
+            }
+            return .success(out)
+        case "mouse_down", "mouse_up", "mouse_move", "mouse_drag":
+            guard let x = frame.screen_x, let y = frame.screen_y else {
+                return .failure(BuildError(reason: "Missing coordinates for \(kind)"))
+            }
+            let osKind: OSEvent.Kind = switch kind {
+            case "mouse_down": .mouseDown
+            case "mouse_up": .mouseUp
+            case "mouse_drag": .mouseDrag
+            default: .mouseMove
+            }
+            return .success([OSEvent(osKind, x: x, y: y, button: button, clickState: max(1, frame.clicks ?? 1), flags: flags)])
+        case "drag":
+            guard let x1 = frame.screen_x, let y1 = frame.screen_y, let x2 = frame.screen_x2, let y2 = frame.screen_y2 else {
+                return .failure(BuildError(reason: "Missing drag coordinates"))
+            }
+            return .success([
+                OSEvent(.mouseMove, x: x1, y: y1, flags: flags),
+                OSEvent(.mouseDown, x: x1, y: y1, button: button, clickState: 1, flags: flags),
+                OSEvent(.mouseDrag, x: x2, y: y2, button: button, clickState: 1, flags: flags),
+                OSEvent(.mouseUp, x: x2, y: y2, button: button, clickState: 1, flags: flags),
+            ])
+        case "scroll":
+            guard let x = frame.screen_x, let y = frame.screen_y else {
+                return .failure(BuildError(reason: "Missing scroll coordinates"))
+            }
+            return .success([OSEvent(.scroll, x: x, y: y, flags: flags, dx: frame.dx ?? 0, dy: frame.dy ?? 0)])
+        case "key_down", "key_up", "key_tap", "key":
+            guard let key = frame.key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+                return .failure(BuildError(reason: "Missing key"))
+            }
+            var out: [OSEvent] = []
+            if kind == "key_down" || kind == "key_tap" || kind == "key" {
+                out.append(OSEvent(.keyDown, key: key, flags: flags))
+            }
+            if kind == "key_up" || kind == "key_tap" || kind == "key" {
+                out.append(OSEvent(.keyUp, key: key, flags: flags))
+            }
+            return .success(out)
+        case "text":
+            guard let text = frame.text, !text.isEmpty else {
+                return .failure(BuildError(reason: "Missing text"))
+            }
+            // Chunk at <= 16 UTF-16 units so `Esc×2` halts mid-word (H6).
+            let chunks = HostControlSafety.chunkText(text, maxUnits: HostControlSafety.maxRemoteTextChunk)
+            return .success(chunks.map { OSEvent(.unicode, flags: flags, text: $0) })
+        default:
+            return .failure(BuildError(reason: "Unsupported control kind: \(kind)"))
+        }
+    }
+
+    private func trackHeld(_ event: OSEvent) {
+        lock.withLock {
+            if let x = event.x, let y = event.y { lastPoint = CGPoint(x: x, y: y) }
+            switch event.kind {
+            case .keyDown:
+                if let key = event.key, !heldKeys.contains(key) { heldKeys.append(key) }
+            case .keyUp:
+                heldKeys.removeAll { $0 == event.key }
+            case .mouseDown:
+                heldButton = event.button
+            case .mouseUp:
+                heldButton = nil
+            default:
+                break
+            }
+        }
+    }
+
+    /// Default target guard: a remote guest can NEVER click xDive's own windows or password managers.
+    public static func defaultRefusalAtPoint(_ point: CGPoint) -> String? {
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        for w in rows {
+            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { continue }
+            let frame = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard frame.contains(point) else { continue }
+            if pid == ownPID || Apps.isXdive(pid) { return "xdive_own_window" }
+            if let app = NSRunningApplication(processIdentifier: pid),
+               let bid = app.bundleIdentifier?.lowercased(),
+               Self.passwordManagerBundleMarkers.contains(where: { bid.contains($0) }) {
+                return "password_manager"
+            }
+            return nil
+        }
+        return nil
+    }
+
+    /// Default keyboard guard: refuses typing while xDive itself or a password manager owns keyboard focus.
+    public static func defaultRefusalForKeys() -> String? {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        if front.processIdentifier == ProcessInfo.processInfo.processIdentifier || Apps.isXdive(front.processIdentifier) {
+            return "xdive_own_window"
+        }
+        if let bid = front.bundleIdentifier?.lowercased(),
+           Self.passwordManagerBundleMarkers.contains(where: { bid.contains($0) }) {
+            return "password_manager"
+        }
+        return nil
+    }
+
+    private static let passwordManagerBundleMarkers = [
+        "1password", "bitwarden", "keepass", "keychain", "lastpass", "dashlane", "proton.pass", "com.apple.passwords"
+    ]
 }

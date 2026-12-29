@@ -1179,6 +1179,12 @@ public final class RoomVideoSender {
                 others.people[id]?.mayPoint = Self.mayPoint(data)
                 if let link = links[id] { applySoundPermission(link) }
             }
+        case "control.request":
+            guard !isGuest, let id = data["actor_id"] as? String, id != selfID, !refused.contains(id) else { break }
+            let name = names[id] ?? (data["display_name"] as? String) ?? "Your friend"
+            let surface = data["surface_id"] as? String ?? target?.surfaceID ?? ""
+            let peerKey = others.people[id]?.key
+            onControlRequest?(target?.roomID ?? "", id, name, peerKey, surface)
         default:
             break
         }
@@ -1187,6 +1193,11 @@ public final class RoomVideoSender {
     /// Applies what this Mac may do now, whether learned live from `acl.updated` or from `room.snapshot` after a break.
     private func applySelfAcl(_ data: [String: Any]) {
         mayPoint = Self.mayPoint(data)
+        let approved = Self.hasActiveControlApproval(data)
+        if approved != mayControl {
+            mayControl = approved
+            onControlApprovalChanged?(approved)
+        }
         if !mayPoint, isGuest { setTalking(false); stopComputerAudio() }
     }
 
@@ -1760,6 +1771,16 @@ public final class RoomVideoSender {
 
     /// The host let this person point and draw. False for somebody who may only watch, and until the room answers.
     public private(set) var mayPoint = false
+    /// The host explicitly approved live screen control for this guest session (`BiometricGate` + unexpired approval).
+    public private(set) var mayControl = false
+    /// Fires whenever this guest's live control approval changes (approved, expired, or stopped by host).
+    public var onControlApprovalChanged: (@MainActor (Bool) -> Void)?
+    /// Host callback: a verified friend requested control of a shared surface.
+    public var onControlRequest: (@MainActor (_ roomID: String, _ actorID: String, _ displayName: String, _ peerKey: String?, _ surfaceID: String) -> Void)?
+    /// Host callback: a friend cancelled their pending control request.
+    public var onControlCancel: (@MainActor (_ roomID: String, _ actorID: String) -> Void)?
+    /// Host callback: a friend voluntarily handed back control.
+    public var onControlHandback: (@MainActor (_ roomID: String, _ actorID: String) -> Void)?
     /// This guest's own lines that are still there, sealed: whoever comes later gets them too.
     private var drawn: [(id: String, text: String)] = []
     /// Counts up for as long as this sender lives, so no sealed message reuses a number.
@@ -1767,6 +1788,91 @@ public final class RoomVideoSender {
 
     private static func mayPoint(_ peer: [String: Any]?) -> Bool {
         ["draw", "control"].contains(peer?["acl_mode"] as? String)
+    }
+
+    private static func hasActiveControlApproval(_ data: [String: Any]?) -> Bool {
+        guard (data?["acl_mode"] as? String) == "control",
+              let approval = data?["control_approval"] as? [String: Any],
+              (approval["revoked"] as? Bool) != true else {
+            return false
+        }
+        if let expires = approval["expires_at"] as? Double {
+            return expires > Date().timeIntervalSince1970 * 1000
+        }
+        return true
+    }
+
+    /// Guest asks the host for control of `surfaceID` (sealed over checked E2EE control lane + signal relay).
+    public func requestControl(on surfaceID: String) {
+        guard isRunning, isGuest, let target else { return }
+        if let text = seal(["type": "control.request", "surface_id": surfaceID], on: surfaceID) {
+            deliverRoomMessage(toActor: nil, fromActor: selfID, lane: "control", payload: text)
+        }
+        let room = self.room, token = activeToken
+        Task {
+            _ = try? await room.call(
+                origin: target.signalOrigin,
+                method: "POST",
+                path: Self.path(target, "control-request"),
+                token: token,
+                body: ["surface_id": surfaceID]
+            )
+        }
+    }
+
+    /// Guest cancels a pending control request so a misclick never leaves anyone waiting.
+    public func cancelControlRequest(on surfaceID: String) {
+        guard isRunning, isGuest else { return }
+        if let text = seal(["type": "control.cancel", "surface_id": surfaceID], on: surfaceID) {
+            deliverRoomMessage(toActor: nil, fromActor: selfID, lane: "control", payload: text)
+        }
+    }
+
+    /// Guest hands back active control to the host.
+    public func handBackControl(on surfaceID: String) {
+        guard isRunning, isGuest else { return }
+        if let text = seal(["type": "control.handback", "surface_id": surfaceID], on: surfaceID) {
+            deliverRoomMessage(toActor: nil, fromActor: selfID, lane: "control", payload: text)
+        }
+    }
+
+    /// Host notifies a checked guest immediately over E2EE when control is approved or stopped.
+    public func notifyControlState(to actorID: String, approved: Bool, surfaceID: String, expiresAtMs: Double? = nil) {
+        guard isRunning, !isGuest else { return }
+        var body: [String: Any] = [
+            "type": "control.state",
+            "approved": approved,
+            "surface_id": surfaceID,
+        ]
+        if let expiresAtMs { body["expires_at"] = expiresAtMs }
+        tell(body, to: actorID, lane: "control")
+    }
+
+    /// Guest sends one normalized `(u, v)` or key/text control event over the checked E2EE control lane.
+    /// Fails closed unless `mayControl == true`.
+    @discardableResult
+    public func sendControlInput(_ event: SurfaceInputEvent, on surfaceID: String) -> Bool {
+        guard isRunning, isGuest, mayControl else { return false }
+        var payload: [String: Any] = [
+            "kind": "control_\(event.kind.rawValue)",
+            "actor_id": selfID,
+            "surface_id": surfaceID,
+        ]
+        if let u = event.u { payload["u"] = Double(u) }
+        if let v = event.v { payload["v"] = Double(v) }
+        if let u2 = event.u2 { payload["u2"] = Double(u2) }
+        if let v2 = event.v2 { payload["v2"] = Double(v2) }
+        payload["button"] = event.button.rawValue
+        if event.clicks > 1 { payload["clicks"] = event.clicks }
+        if event.dx != 0 { payload["dx"] = event.dx }
+        if event.dy != 0 { payload["dy"] = event.dy }
+        if let key = event.key { payload["key"] = key }
+        if let text = event.text { payload["text"] = text }
+        if !event.modifiers.isEmpty { payload["modifiers"] = event.modifiers }
+        guard let wire = seal(["type": "overlay.event", "event": payload], on: surfaceID) else { return false }
+        let lane = event.kind == .mouseMove ? "cursor" : "control"
+        deliverRoomMessage(toActor: nil, fromActor: selfID, lane: lane, type: "control_input", payload: wire)
+        return true
     }
 
     /// Shows everybody in the room what this person did on this screen, in the page's own shapes, sealed with the room's key.
@@ -1879,6 +1985,21 @@ public final class RoomVideoSender {
             openComputerAudio(link)
         } else if let said, said["type"] as? String == "moment" {
             if others.people[link.remoteID]?.mayPoint == true { onMoment?(target.roomID, link.remoteID, said) }
+        } else if let said, said["type"] as? String == "control.request", !isGuest {
+            let name = names[link.remoteID] ?? "Your friend"
+            let surface = said["surface_id"] as? String ?? target.surfaceID
+            let peerKey = others.people[link.remoteID]?.key
+            onControlRequest?(target.roomID, link.remoteID, name, peerKey, surface)
+        } else if let said, said["type"] as? String == "control.cancel", !isGuest {
+            onControlCancel?(target.roomID, link.remoteID)
+        } else if let said, said["type"] as? String == "control.handback", !isGuest {
+            onControlHandback?(target.roomID, link.remoteID)
+        } else if let said, said["type"] as? String == "control.state", isGuest {
+            let approved = said["approved"] as? Bool == true
+            if approved != mayControl {
+                mayControl = approved
+                onControlApprovalChanged?(approved)
+            }
         } else if let said, said["type"] as? String == "not_watching" {
             let before = link.shows
             link.shows = said

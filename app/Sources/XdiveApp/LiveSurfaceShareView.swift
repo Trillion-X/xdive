@@ -150,6 +150,16 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published private(set) var startingInRoom: UUID?
     /// The room of this Mac, and the friend's room it is in.
     var engines: [RoomVideoSender] { [videoSender, guestRoom] }
+    /// Incoming friend control request awaiting host decision (H12 BiometricGate + H13 30s stranger cooldown).
+    @Published var pendingControlRequest: HostControlRequest?
+    /// Active friend currently approved to control this host's screen through ONE Door (H4/H6).
+    @Published var activeGuestController: ActiveGuestController?
+    /// Guest-side pending/granted control state per friend `surfaceID`.
+    @Published private(set) var guestControlStates: [String: String] = [:]
+    private var latestGuestScreens: [RoomScreen] = []
+    private let biometricGate: BiometricGate
+    private let controlDoor: HostControlDoor
+    private static let knownControlPeerKeysKey = "xdive.knownControlPeerKeys.v1"
     private let mayHearMe: @MainActor () async -> Bool
     private let openWindows: @MainActor () async -> [ActorSurfaceWindowCandidate]
     private let openApps: @MainActor () async -> ScreenKeepOutSnapshot
@@ -190,6 +200,8 @@ final class LiveSurfaceShareController: ObservableObject {
         policyRegistry: SharingPolicyRegistry = .shared,
         videoSender: RoomVideoSender? = nil,
         guestRoom: RoomVideoSender? = nil,
+        biometricGate: BiometricGate? = nil,
+        controlDoor: HostControlDoor = .shared,
         mayHearMe: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
         openWindows: @escaping @MainActor () async -> [ActorSurfaceWindowCandidate] = { await ScreenCaptureKitSurfaceBackend.shared.listWindowCandidates() },
         openApps: @escaping @MainActor () async -> ScreenKeepOutSnapshot = { await ScreenCaptureKitSurfaceBackend.shared.keepOutCatalog() },
@@ -199,6 +211,8 @@ final class LiveSurfaceShareController: ObservableObject {
     ) {
         self.appState = appState
         self.defaults = defaults
+        self.biometricGate = biometricGate ?? appState?.biometricGate ?? BiometricGate()
+        self.controlDoor = controlDoor
         self.ethosAuth = ethosAuth ?? appState?.ethosAuth ?? EthosAuthController(defaults: defaults)
         self.ownServer = defaults.string(forKey: Self.ownServerKey) ?? ""
         self.policyRegistry = policyRegistry
@@ -238,6 +252,27 @@ final class LiveSurfaceShareController: ObservableObject {
         ClientSession.roomCursorForget = { [weak self] room, whose in
             guard let self, room == self.roomID else { return }
             self.cursorPort?.forgetFriend(whose)
+        }
+        // Host-approved friend control input arrives strictly through ONE Door (`room.control.input`, H4/H6).
+        ClientSession.roomControlInput = { [weak self] frame in
+            guard let self, frame.room_id == self.roomID else { return }
+            _ = self.controlDoor.execute(frame)
+        }
+        // Global `Esc×2` (`KillSwitch.killAll`) revokes active guest control instantaneously (H6).
+        ClientSession.onGlobalControlStop = { [weak self] in
+            guard let self, self.activeGuestController != nil || self.pendingControlRequest != nil else { return }
+            Task { @MainActor in await self.stopGuestControl() }
+        }
+        self.videoSender.onControlRequest = { [weak self] roomID, actorID, displayName, peerKey, surfaceID in
+            self?.receiveControlRequest(roomID: roomID, actorID: actorID, displayName: displayName, peerKey: peerKey, surfaceID: surfaceID)
+        }
+        self.videoSender.onControlCancel = { [weak self] roomID, actorID in
+            guard let self, self.pendingControlRequest?.roomID == roomID, self.pendingControlRequest?.actorID == actorID else { return }
+            self.pendingControlRequest = nil
+        }
+        self.videoSender.onControlHandback = { [weak self] roomID, actorID in
+            guard let self, self.activeGuestController?.roomID == roomID, self.activeGuestController?.actorID == actorID else { return }
+            Task { @MainActor in await self.stopGuestControl() }
         }
         self.ethosAuth.onSignedIn = { [weak self] actor, pass in
             guard let self, !self.isBusy, !self.isSharing, self.roomID == nil, self.canStart else { return }
@@ -1007,19 +1042,171 @@ final class LiveSurfaceShareController: ObservableObject {
         return opened
     }
 
+    // MARK: - Wave 2 Host Control Approval (`BiometricGate` + 30s Stranger Cooldown + `Esc×2` Stop)
+
+    private func knownControlPeerKeys() -> Set<String> {
+        Set(defaults.stringArray(forKey: Self.knownControlPeerKeysKey) ?? [])
+    }
+
+    private func rememberControlPeerKey(_ key: String?) {
+        guard let key, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        var known = knownControlPeerKeys()
+        known.insert(key)
+        defaults.set(Array(known).sorted(), forKey: Self.knownControlPeerKeysKey)
+    }
+
+    /// Receives a friend's request to control this host's screen. Never grants control automatically;
+    /// unseen peer keys trigger the mandatory 30-second stranger cooldown (H13).
+    func receiveControlRequest(
+        roomID: String,
+        actorID: String,
+        displayName: String,
+        peerKey: String?,
+        surfaceID: String,
+        now: Date = Date()
+    ) {
+        let isKnown = peerKey.map { !$0.isEmpty && knownControlPeerKeys().contains($0) } ?? false
+        pendingControlRequest = HostControlRequest(
+            roomID: roomID,
+            actorID: actorID,
+            displayName: displayName,
+            peerKey: peerKey,
+            surfaceID: surfaceID,
+            requestedAt: now,
+            isStranger: !isKnown
+        )
+    }
+
+    /// Approves the pending friend control request ONLY after H13 stranger cooldown elapses AND H12 BiometricGate succeeds.
+    @discardableResult
+    func approvePendingControlRequest(now: Date = Date()) async -> Bool {
+        guard let request = pendingControlRequest, request.canApprove(at: now) else { return false }
+        let reason = HostControlSafety.biometricReason(for: request.displayName)
+        let verified = await biometricGate.verify(reason: reason)
+        guard verified else { return false }
+
+        let ttlSeconds: UInt64 = 900
+        let reply = try? await send([
+            "op": "surface_acl",
+            "room_id": request.roomID,
+            "actor_id": request.actorID,
+            "acl_mode": "control",
+            "approve_control": true,
+            "biometric_verified": true,
+            "approval_ttl_seconds": Int(ttlSeconds),
+            "surface_id": request.surfaceID,
+        ])
+        guard reply?["ok"] as? Bool == true else {
+            accessNote = "Couldn't allow control right now. Try again."
+            return false
+        }
+
+        rememberControlPeerKey(request.peerKey)
+        let expiresAt = now.addingTimeInterval(TimeInterval(ttlSeconds))
+        let controller = ActiveGuestController(
+            roomID: request.roomID,
+            actorID: request.actorID,
+            displayName: request.displayName,
+            surfaceID: request.surfaceID,
+            expiresAt: expiresAt,
+            stopGeneration: controlDoor.stopGate.currentGeneration
+        )
+        controlDoor.activate(controller)
+        activeGuestController = controller
+        pendingControlRequest = nil
+        accessNote = nil
+        videoSender.notifyControlState(
+            to: request.actorID,
+            approved: true,
+            surfaceID: request.surfaceID,
+            expiresAtMs: expiresAt.timeIntervalSince1970 * 1000
+        )
+        return true
+    }
+
+    /// Declines a pending control request immediately (always clickable, including during H13 stranger cooldown).
+    func declinePendingControlRequest() {
+        guard let request = pendingControlRequest else { return }
+        pendingControlRequest = nil
+        videoSender.notifyControlState(to: request.actorID, approved: false, surfaceID: request.surfaceID, expiresAtMs: nil)
+    }
+
+    /// Instant stop (`Esc×2` / Stop button): synchronously bumps `HostControlDoor` stop generation, releases held keys/buttons,
+    /// and revokes the room approval in daemon + relay (H6).
+    func stopGuestControl() async {
+        _ = controlDoor.stopAll()
+        let active = activeGuestController
+        activeGuestController = nil
+        pendingControlRequest = nil
+        if let active {
+            videoSender.notifyControlState(to: active.actorID, approved: false, surfaceID: active.surfaceID, expiresAtMs: nil)
+            _ = try? await send(["op": "surface_control_stop", "room_id": active.roomID])
+        }
+    }
+
+    private func publishGuestScreens(_ screens: [RoomScreen]) {
+        latestGuestScreens = screens
+        guard let appState else { return }
+        appState.actorSurfaceHub.shared = screens.map { screen in
+            let name = screen.name ?? "Your friend"
+            let surfaceID = screen.surfaceID
+            let resolvedControlState: String = {
+                if guestRoom.mayControl { return "granted" }
+                return guestControlStates[surfaceID] ?? "requestable"
+            }()
+            let view = { [guestRoom = self.guestRoom] in
+                RoomPointerView(RoomScreenView(screen), others: guestRoom.others, surfaceID: surfaceID,
+                                mayPoint: { guestRoom.mayPoint }, show: { guestRoom.show($0, on: screen) })
+            }
+            let onRequest: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                self.guestControlStates[surfaceID] = "requested"
+                self.guestRoom.requestControl(on: surfaceID)
+                self.publishGuestScreens(self.latestGuestScreens)
+            }
+            let onCancel: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                self.guestControlStates[surfaceID] = "requestable"
+                self.guestRoom.cancelControlRequest(on: surfaceID)
+                self.publishGuestScreens(self.latestGuestScreens)
+            }
+            let onHandBack: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                self.guestRoom.handBackControl(on: surfaceID)
+            }
+            let sendControl: @Sendable (SurfaceInputEvent) async throws -> Void = { [guestRoom = self.guestRoom] event in
+                let sent = await MainActor.run { guestRoom.sendControlInput(event, on: surfaceID) }
+                if !sent {
+                    throw SurfaceInputAccessError.remoteControlFailed("Waiting for \(name) to allow control")
+                }
+            }
+            return SharedScreen(
+                id: screen.id,
+                name: name,
+                size: screen.size ?? CGSize(width: 1600, height: 1000),
+                controlState: resolvedControlState,
+                onRequestControl: onRequest,
+                onCancelControlRequest: onCancel,
+                onHandBackControl: onHandBack,
+                sendControlInput: sendControl,
+                view: view
+            )
+        }
+    }
+
     private func joinRoom(_ link: RoomFragmentLink) {
         var hasShown = false
+        guestControlStates = [:]
+        guestRoom.onControlApprovalChanged = { [weak self] approved in
+            guard let self else { return }
+            if !approved {
+                self.guestControlStates = self.guestControlStates.mapValues { _ in "requestable" }
+            }
+            self.publishGuestScreens(self.latestGuestScreens)
+        }
         guestRoom.onScreens = { [weak self] screens in
             guard let self, let appState else { return }
-            appState.actorSurfaceHub.shared = screens.map { screen in
-                let name = screen.name ?? "Your friend"
-                let view = { [guestRoom = self.guestRoom] in
-                    RoomPointerView(RoomScreenView(screen), others: guestRoom.others, surfaceID: screen.surfaceID,
-                                    mayPoint: { guestRoom.mayPoint }, show: { guestRoom.show($0, on: screen) })
-                }
-                guard let size = screen.size else { return SharedScreen(id: screen.id, name: name, view: view) }
-                return SharedScreen(id: screen.id, name: name, size: size, view: view)
-            }
+            self.publishGuestScreens(screens)
             guard !hasShown, !screens.isEmpty else { return }
             hasShown = true
             joinNote = "You're in the room."
@@ -1623,20 +1810,17 @@ struct LiveSurfaceShareView: View {
     }
 
     /// Each one includes the ones above it, so one choice says it all.
-    /// Until host-side friend control execution ships (Wave 2), omit unimplemented `"can_control_host_input"`
-    /// from new choices unless already active on this row so the UI never promises a dead control mode.
+    /// Host-side friend control execution (`BiometricGate` + 30s stranger cooldown + ONE Door + `Esc×2` stop)
+    /// is now live, so `"Can control (Asks you first)"` is offered honestly.
     private func whatTheyMayDo(_ principal: String, name: String) -> some View {
         let registry = controller.policyRegistry
         let current = controller.capabilities(of: principal) ?? []
-        let offered = registry.capabilities.filter { cap in
-            cap.id != "can_control_host_input" || current.contains(cap.id)
-        }
         return ScreenLookDropdown(
             selection: Binding(
                 get: { registry.most(of: current) },
                 set: { most in Task { await controller.allow(most, for: principal) } }
             ),
-            options: offered.map {
+            options: registry.capabilities.map {
                 ScreenLookDropdownOption(value: $0.id, label: "Can \($0.shortLabel.lowercased())", subtitle: $0.requiresApproval ? "Asks you first" : nil)
             },
             minWidth: 112, maxWidth: 136, accessibilityLabel: "What \(name) may do"

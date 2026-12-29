@@ -496,6 +496,17 @@ impl OverlayEventTranslator {
         payload: &str,
         now_ms: Option<f64>,
     ) -> Result<Vec<TranslatedOverlayEvent>, SurfaceBridgeError> {
+        self.accept_room_message_with_control(from_actor, payload, None, now_ms)
+    }
+
+    /// Same as `accept_room_message`, supplying the host's in-memory `ControlApproval` (never taken from the guest payload).
+    pub fn accept_room_message_with_control(
+        &self,
+        from_actor: &str,
+        payload: &str,
+        control_approval: Option<&ControlApproval>,
+        now_ms: Option<f64>,
+    ) -> Result<Vec<TranslatedOverlayEvent>, SurfaceBridgeError> {
         let from = from_actor.trim();
         if from.is_empty() {
             return Err(refused(SurfaceBridgeErrorCode::MissingField, "MISSING_ACTOR_ID", "room message needs its sender"));
@@ -538,7 +549,7 @@ impl OverlayEventTranslator {
             }
             wire
         };
-        self.apply_room_plain(from, &peer_acl, &plain, now_ms)
+        self.apply_room_plain(from, &peer_acl, &plain, control_approval, now_ms)
     }
 
     fn apply_room_plain(
@@ -546,6 +557,7 @@ impl OverlayEventTranslator {
         from: &str,
         peer_acl: &str,
         plain: &Value,
+        control_approval: Option<&ControlApproval>,
         now_ms: Option<f64>,
     ) -> Result<Vec<TranslatedOverlayEvent>, SurfaceBridgeError> {
         let malformed = || refused(SurfaceBridgeErrorCode::RoomItemRefused, "ROOM_ITEM_MALFORMED", "room item is not a known kind");
@@ -580,7 +592,7 @@ impl OverlayEventTranslator {
         }
         events
             .iter()
-            .map(|event| self.translate(event, peer_acl, false, None, now_ms))
+            .map(|event| self.translate(event, peer_acl, false, control_approval, now_ms))
             .collect()
     }
 
@@ -642,7 +654,20 @@ impl OverlayEventTranslator {
 
         let op = match kind.as_str() {
             "cursor" | "pointer" => "cursor",
-            "control_click" | "control_key" | "control_scroll" => "control",
+            "control_click"
+            | "control_double_click"
+            | "control_right_click"
+            | "control_mouse_down"
+            | "control_mouse_up"
+            | "control_mouse_move"
+            | "control_mouse_drag"
+            | "control_drag"
+            | "control_scroll"
+            | "control_key_down"
+            | "control_key_up"
+            | "control_key_tap"
+            | "control_key"
+            | "control_text" => "control",
             "erase" | "clear" => "erase",
             _ => "draw",
         };
@@ -689,20 +714,80 @@ impl OverlayEventTranslator {
         let title = if shown_name.is_empty() { actor_id.clone() } else { shown_name };
 
         if op == "control" {
-            let mapped = if let (Some(u), Some(v)) = (
+            let mapped_pt = if let (Some(u), Some(v)) = (
                 obj.get("u").and_then(|v| v.as_f64()),
                 obj.get("v").and_then(|v| v.as_f64()),
             ) {
-                Some(serde_json::to_value(normalized_to_host(u, v, bounds, true)?).map_err(|e| {
+                Some(normalized_to_host(u, v, bounds, true)?)
+            } else {
+                None
+            };
+            let mapped_pt2 = if let (Some(u2), Some(v2)) = (
+                obj.get("u2").and_then(|v| v.as_f64()),
+                obj.get("v2").and_then(|v| v.as_f64()),
+            ) {
+                Some(normalized_to_host(u2, v2, bounds, true)?)
+            } else {
+                None
+            };
+            let mapped = match &mapped_pt {
+                Some(pt) => Some(serde_json::to_value(pt).map_err(|e| {
                     SurfaceBridgeError::new(
                         SurfaceBridgeErrorCode::SerializationError,
                         "SERIALIZE_ERROR",
                         e.to_string(),
                     )
-                })?)
-            } else {
-                None
+                })?),
+                None => None,
             };
+            let normalized_kind = kind.strip_prefix("control_").unwrap_or(&kind);
+            let mut control_payload = json!({
+                "op": "control_input",
+                "surface_id": surface_id,
+                "actor_id": actor_id,
+                "kind": normalized_kind,
+            });
+            if let Some(pt) = &mapped_pt {
+                control_payload["u"] = json!(pt.u);
+                control_payload["v"] = json!(pt.v);
+                control_payload["screen_x"] = json!(round_n(pt.screen_x, 2));
+                control_payload["screen_y"] = json!(round_n(pt.screen_y, 2));
+            }
+            if let Some(pt2) = &mapped_pt2 {
+                control_payload["u2"] = json!(pt2.u);
+                control_payload["v2"] = json!(pt2.v);
+                control_payload["screen_x2"] = json!(round_n(pt2.screen_x, 2));
+                control_payload["screen_y2"] = json!(round_n(pt2.screen_y, 2));
+            }
+            if let Some(btn) = obj.get("button").and_then(|v| v.as_str()) {
+                control_payload["button"] = json!(btn);
+            }
+            if let Some(clicks) = obj.get("clicks").and_then(|v| v.as_i64()) {
+                control_payload["clicks"] = json!(clicks.clamp(1, 3));
+            }
+            if let Some(dx) = obj.get("dx").and_then(|v| v.as_i64()) {
+                control_payload["dx"] = json!(dx.clamp(-1000, 1000));
+            }
+            if let Some(dy) = obj.get("dy").and_then(|v| v.as_i64()) {
+                control_payload["dy"] = json!(dy.clamp(-1000, 1000));
+            }
+            if let Some(key) = obj.get("key").and_then(|v| v.as_str()) {
+                control_payload["key"] = json!(key);
+            }
+            if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
+                // Keep per-event text bounded; HostControlDoor chunks further at <= 16 UTF-16 units (H6).
+                let bounded: String = text.chars().take(256).collect();
+                control_payload["text"] = json!(bounded);
+            }
+            if let Some(mods) = obj.get("modifiers").and_then(|v| v.as_array()) {
+                let clean_mods: Vec<String> = mods
+                    .iter()
+                    .filter_map(|m| m.as_str())
+                    .filter(|m| matches!(*m, "cmd" | "shift" | "option" | "control"))
+                    .map(String::from)
+                    .collect();
+                control_payload["modifiers"] = json!(clean_mods);
+            }
             return Ok(TranslatedOverlayEvent {
                 surface_id,
                 made_by: actor_id.clone(),
@@ -715,7 +800,7 @@ impl OverlayEventTranslator {
                 kind,
                 mapped,
                 draw_lines: Vec::new(),
-                socket_payloads: Vec::new(),
+                socket_payloads: vec![control_payload],
             });
         }
 

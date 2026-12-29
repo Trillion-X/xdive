@@ -1460,6 +1460,10 @@ struct SurfaceViewerView: View {
     var initialDrawing: Bool = false
     var initialControlling: Bool = false
     var initialDraftStrokes: [SurfaceDrawingStroke] = []
+    /// Optional deterministic fixture overrides for visual proofs (`EveryScreenPictures`).
+    var previewControlRequest: HostControlRequest? = nil
+    var previewActiveController: ActiveGuestController? = nil
+    var previewNow: Date = Date()
 
     @Environment(\.popoverShotStatic) private var shotStatic
 
@@ -1483,6 +1487,29 @@ struct SurfaceViewerView: View {
         }
         .background { WallStudioSurface() }
         .blur(radius: controller.makingNew ? 12 : 0)
+        .overlay(alignment: .top) {
+            if let active = previewActiveController {
+                HostActiveControlBanner(controller: active, onStop: {})
+                    .padding(.top, 8)
+            } else if !shotStatic {
+                HostControlActiveOverlay(share: state.surfaceShare)
+                    .padding(.top, 8)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let request = previewControlRequest {
+                HostControlRequestCard(
+                    request: request,
+                    staticNow: previewNow,
+                    onDecline: {},
+                    onAllow: {}
+                )
+                .padding(.top, SurfaceViewerChrome.headerHeight + 8)
+            } else if !shotStatic {
+                HostControlRequestOverlay(share: state.surfaceShare)
+                    .padding(.top, SurfaceViewerChrome.headerHeight + 8)
+            }
+        }
         .overlay {
             if controller.makingNew {
                 ZStack {
@@ -1559,7 +1586,10 @@ struct SurfaceViewerView: View {
             onClearAllDrawings: { controller.clearAllDrawings(for: tile) },
             onInput: { controller.input($0, at: $1, $2, on: tile) },
             onStepIn: { controller.steppedIn ? controller.handBack() : controller.stepIn() },
-            onHandBack: { controller.handBack() },
+            onHandBack: {
+                controller.handBack()
+                tile.shared?.onHandBackControl?()
+            },
             onGiveDesktop: {
                 let id = controller.newDesktop(name: ActiveActors.shortName(for: actor.name), owner: actor)
                 controller.focusDesktop(id)
@@ -2144,6 +2174,204 @@ struct SurfaceControlCuePill: View {
     }
 }
 
+/// Guest pending control button (`Requested…` with subtle cobalt dot; clicking cancels per Brand lock #1).
+struct SurfacePendingControlButton: View {
+    let title: String
+    let tooltip: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.popoverLookOverride) private var lookOverride
+    @ObservedObject private var lookStore = PopoverLookStore.shared
+    @ViewState private var hovered = false
+
+    var body: some View {
+        let dark = scheme == .dark
+        let isHouse = (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID
+        let dot = SurfaceCanvasRim.controlDot(dark: dark, isHouse: isHouse)
+        let fill = hovered
+            ? (dark ? Color.white.opacity(0.11) : Color.black.opacity(0.07))
+            : (dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+        let rim = dark ? Color.white.opacity(0.12) : Color.black.opacity(0.09)
+
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(dot)
+                    .frame(width: 5.5, height: 5.5)
+                Text(title)
+                    .font(T.callout.weight(.medium))
+                    .foregroundStyle(P.ink)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: ScreenLookControlMetrics.height)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fill))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(rim, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .xdiveTooltip(tooltip)
+        .accessibilityLabel(tooltip)
+    }
+}
+
+/// Non-hijacking host approval card for incoming friend control requests (H10 / H12 BiometricGate / H13 30s stranger cooldown).
+struct HostControlRequestCard: View {
+    let request: HostControlRequest
+    /// Optional fixed clock for deterministic fixture renders (`EveryScreenPictures`).
+    var staticNow: Date? = nil
+    let onDecline: () -> Void
+    let onAllow: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @ViewState private var now = Date()
+
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        let dark = scheme == .dark
+        let clock = staticNow ?? now
+        let remaining = request.remainingCooldownSeconds(at: clock)
+        let canAllow = remaining == 0
+        let fill = dark
+            ? Color(.sRGB, red: 0.11, green: 0.11, blue: 0.122, opacity: 0.96) // #1C1C1F
+            : Color(.sRGB, red: 1.0, green: 0.992, blue: 0.957, opacity: 0.98) // #FFFDF4
+        let rim = dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        let amber = dark
+            ? Color(.sRGB, red: 0.97, green: 0.72, blue: 0.18)
+            : Color(.sRGB, red: 0.68, green: 0.42, blue: 0.04)
+
+        VStack(alignment: .leading, spacing: Theme.Space.s8) {
+            Text("\(request.displayName) wants to control your screen")
+                .font(T.headline)
+                .foregroundStyle(P.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if request.isStranger {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(HostControlSafety.strangerWarning)
+                        .font(T.caption.weight(.medium))
+                }
+                .foregroundStyle(amber)
+            }
+
+            Text(HostControlSafety.h10Disclosure)
+                .font(.system(size: 11.5))
+                .foregroundStyle(P.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: Theme.Space.s8) {
+                Spacer(minLength: 0)
+                ScreenLookTactileButton(
+                    title: "Not now",
+                    variant: .secondary,
+                    accessibilityLabelText: "Decline \(request.displayName)'s control request",
+                    action: onDecline
+                )
+                ScreenLookTactileButton(
+                    title: canAllow ? "Allow" : "Allow (\(remaining)s)",
+                    symbol: canAllow ? "touchid" : nil,
+                    variant: .primary,
+                    accessibilityLabelText: canAllow
+                        ? "Allow \(request.displayName) to control your screen"
+                        : "Allow available in \(remaining) seconds",
+                    action: onAllow
+                )
+                .disabledWhen(!canAllow)
+            }
+            .padding(.top, 2)
+        }
+        .padding(Theme.Space.s12)
+        .frame(width: 328, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(fill))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(rim, lineWidth: 1))
+        .shadow(color: .black.opacity(dark ? 0.45 : 0.14), radius: 18, y: 6)
+        .onReceive(timer) { tick in
+            guard staticNow == nil else { return }
+            now = tick
+        }
+    }
+}
+
+/// Whisper-quiet host top pill shown while a friend has live control (Brand lock #3: `Esc×2` + inline `Stop`).
+struct HostActiveControlBanner: View {
+    let controller: ActiveGuestController
+    let onStop: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.popoverLookOverride) private var lookOverride
+    @ObservedObject private var lookStore = PopoverLookStore.shared
+
+    var body: some View {
+        let dark = scheme == .dark
+        let isHouse = (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID
+        let backing = dark
+            ? Color(.sRGB, red: 0.11, green: 0.11, blue: 0.122, opacity: 0.92)
+            : Color(.sRGB, red: 1.0, green: 0.992, blue: 0.957, opacity: 0.95)
+        let rim = dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        let ink = dark
+            ? Color(.sRGB, red: 0.97, green: 0.96, blue: 0.94, opacity: 0.96)
+            : Color(.sRGB, red: 0.098, green: 0.098, blue: 0.098, opacity: 0.92)
+
+        HStack(spacing: 8) {
+            Circle()
+                .fill(SurfaceCanvasRim.controlDot(dark: dark, isHouse: isHouse))
+                .frame(width: 5.5, height: 5.5)
+            Text("\(controller.displayName) is controlling your screen · Press Esc twice")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+            Button(action: onStop) {
+                Text("Stop")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(dark ? Color.white.opacity(0.13) : Color.black.opacity(0.08)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop \(controller.displayName) from controlling your screen")
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 6)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(backing))
+        .overlay(Capsule().strokeBorder(rim, lineWidth: 1))
+        .shadow(color: .black.opacity(dark ? 0.38 : 0.12), radius: 12, y: 4)
+    }
+}
+
+private struct HostControlRequestOverlay: View {
+    @ObservedObject var share: LiveSurfaceShareController
+
+    var body: some View {
+        if let request = share.pendingControlRequest {
+            HostControlRequestCard(
+                request: request,
+                onDecline: { share.declinePendingControlRequest() },
+                onAllow: { Task { @MainActor in _ = await share.approvePendingControlRequest() } }
+            )
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
+    }
+}
+
+private struct HostControlActiveOverlay: View {
+    @ObservedObject var share: LiveSurfaceShareController
+
+    var body: some View {
+        if let active = share.activeGuestController {
+            HostActiveControlBanner(controller: active) {
+                Task { @MainActor in await share.stopGuestControl() }
+            }
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+}
+
 /// ONE DATA-driven surface footer dock shared by `ComputerCard` (`Mac 2`), `ActorSurfaceTileView`
 /// (`Crokon on Mac 2`, local desktops, and friend shared screens). Renders 3–4 calm plain-word primary
 /// controls from `SurfaceCapabilityContract` + ONE contextual `...` menu for overflow items.
@@ -2204,6 +2432,23 @@ struct SurfaceActionDock<ExtraMenuContent: View>: View {
                 variant: isControlling ? .primary : .subtle,
                 tooltip: isControlling ? "Stop controlling \(contract.targetDisplayName) (Esc twice)" : action.tooltip,
                 accessibilityLabelText: isControlling ? "Hand back \(contract.targetDisplayName)" : "Control \(contract.targetDisplayName)"
+            ) {
+                onAction(action.id)
+            }
+        case "request_control":
+            ScreenLookTactileButton(
+                title: action.label,
+                symbol: action.symbol,
+                variant: .subtle,
+                tooltip: action.tooltip,
+                accessibilityLabelText: "Request control of \(contract.targetDisplayName)"
+            ) {
+                onAction(action.id)
+            }
+        case "cancel_control_request":
+            SurfacePendingControlButton(
+                title: action.label,
+                tooltip: action.tooltip ?? "Waiting for \(contract.targetDisplayName) · Click to cancel"
             ) {
                 onAction(action.id)
             }
@@ -2546,7 +2791,15 @@ struct ActorSurfaceTileView: View {
         case "control":
             if isDrawingOnSurface { cancelDrawingMode() }
             if talking { talking = false }
-            onStepIn()
+            if steppedIn {
+                (onHandBack ?? onStepIn)()
+            } else {
+                onStepIn()
+            }
+        case "request_control":
+            tile.shared?.onRequestControl?()
+        case "cancel_control_request":
+            tile.shared?.onCancelControlRequest?()
         case "draw":
             if isDrawingOnSurface {
                 cancelDrawingMode()

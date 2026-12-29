@@ -497,6 +497,52 @@ test('end-to-end live signaling server: Host publishes 2 surfaces + WebRTC offer
     const refusedJson = await refused.json();
     assert.equal(refusedJson.code, 'ACL_DRAW_REFUSED');
 
+    // 6b. Wave 2: Guest requests control -> host receives SSE control.request; input fails closed until host approves; revoke stops immediately.
+    const reqRes = await fetch(`${url}/rooms/${room_id}/control-request`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${guestToken}` },
+      body: JSON.stringify({ surface_id: 'surf-video' }),
+    });
+    assert.equal(reqRes.status, 200);
+    const gotControlReq = await hostSse.waitFor((e) => e.event === 'control.request' && e.data.actor_id === 'guest-peer');
+    assert.equal(gotControlReq.data.surface_id, 'surf-video');
+
+    const unapprovedInput = await fetch(`${url}/rooms/${room_id}/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${guestToken}` },
+      body: JSON.stringify({ surface_id: 'surf-video', kind: 'click', u: 0.5, v: 0.5 }),
+    });
+    assert.equal(unapprovedInput.status, 403);
+
+    const approveRes = await fetch(`${url}/rooms/${room_id}/acl`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${host_token}` },
+      body: JSON.stringify({ actor_id: 'guest-peer', acl_mode: 'control', approve_control: true, approval_ttl_seconds: 300 }),
+    });
+    assert.equal(approveRes.status, 200);
+    const gotApprovedAcl = await guestSse.waitFor((e) => e.event === 'acl.updated' && e.data.actor_id === 'guest-peer' && e.data.control_approval);
+    assert.equal(gotApprovedAcl.data.acl_mode, 'control');
+
+    const approvedInput = await fetch(`${url}/rooms/${room_id}/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${guestToken}` },
+      body: JSON.stringify({ surface_id: 'surf-video', kind: 'click', u: 0.5, v: 0.5 }),
+    });
+    assert.equal(approvedInput.status, 200);
+
+    const revokeControlRes = await fetch(`${url}/rooms/${room_id}/acl`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${host_token}` },
+      body: JSON.stringify({ actor_id: 'guest-peer', acl_mode: 'draw', approve_control: false }),
+    });
+    assert.equal(revokeControlRes.status, 200);
+    const afterRevokeInput = await fetch(`${url}/rooms/${room_id}/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${guestToken}` },
+      body: JSON.stringify({ surface_id: 'surf-video', kind: 'click', u: 0.5, v: 0.5 }),
+    });
+    assert.equal(afterRevokeInput.status, 403);
+
     // 7. Zero-install viewer UI is served on /r/:roomId with strict CSP and external module script
     const htmlRes = await fetch(`${url}/r/${room_id}`);
     assert.equal(htmlRes.status, 200);

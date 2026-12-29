@@ -321,3 +321,188 @@ public struct BiometricGate: Sendable {
         }
     }
 }
+
+// MARK: - Host Remote-Control Safety (H4 / H6 / H10 / H12 / H13)
+
+/// Pure safety policy for friend remote-control requests on the host computer.
+/// Mirrors `crates/xdive-hands/real-hand/src/lib.rs` (H12 sanitized OS prompt) and enforces
+/// H6 (`<= 16` UTF-16 unit typing chunks + stop generation), H10 disclosure, and H13 30s stranger cooldown.
+public enum HostControlSafety {
+    /// Brand-locked plain-English H10 disclosure shown on every host control approval card.
+    public static let h10Disclosure =
+        "Password boxes stay blank. Everything else open on your screen can be clicked and read."
+
+    /// Brand-locked warm-amber notice shown when a requester's lasting peer key has never been approved before (H13).
+    public static let strangerWarning = "You haven\u{2019}t met here before"
+
+    /// Mandatory cooldown before `Allow` activates for an unseen peer key (H13).
+    public static let strangerCooldownSeconds: TimeInterval = 30
+
+    /// Maximum UTF-16 units posted per remote typing step so `Esc×2` halts mid-word (H6).
+    public static let maxRemoteTextChunk = 16
+
+    /// Maximum UTF-8 byte length for the system biometric prompt (`crates/xdive-hands/real-hand::MOST`).
+    public static let maxBiometricPromptBytes = 70
+
+    private static let invisibleScalars: Set<Unicode.Scalar> = ["\u{115F}", "\u{1160}", "\u{3164}", "\u{FFA0}"]
+    private static let allowedPunctuation: Set<Character> = Set("-.,'\u{2019}\u{2026}")
+
+    /// Strips invisible, control, and shell/HTML breakout characters identically to `real-hand::clean`.
+    public static func cleanDisplayName(_ raw: String) -> String {
+        let kept = raw.map { ch -> Character in
+            let isSafeLetterOrDigit = ch.unicodeScalars.allSatisfy { scalar in
+                CharacterSet.alphanumerics.contains(scalar) && !invisibleScalars.contains(scalar)
+            }
+            if isSafeLetterOrDigit || allowedPunctuation.contains(ch) { return ch }
+            return " "
+        }
+        return String(kept)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+    }
+
+    /// Builds a guaranteed-safe `<= 70`-byte biometric confirmation string for Touch ID / system password (H12).
+    public static func biometricReason(for rawName: String) -> String {
+        let suffix = " and their AIs can do what you can do on this computer"
+        let cleaned = cleanDisplayName(rawName)
+        let who = cleaned.isEmpty ? "Somebody" : cleaned
+        let full = who + suffix
+        if full.utf8.count <= maxBiometricPromptBytes {
+            return full
+        }
+        let budget = max(1, maxBiometricPromptBytes - suffix.utf8.count - "…".utf8.count)
+        var shortened = ""
+        for ch in who {
+            let candidate = shortened + String(ch)
+            if candidate.utf8.count > budget { break }
+            shortened = candidate
+        }
+        let trimmed = shortened.trimmingCharacters(in: .whitespaces)
+        return (trimmed.isEmpty ? "Somebody" : "\(trimmed)…") + suffix
+    }
+
+    /// Splits typed text into chunks of at most `maxUnits` UTF-16 units so `Esc×2` stops between chunks (H6).
+    public static func chunkText(_ text: String, maxUnits: Int = maxRemoteTextChunk) -> [String] {
+        guard !text.isEmpty else { return [] }
+        let limit = max(1, maxUnits)
+        var chunks: [String] = []
+        var current = ""
+        var units = 0
+        for ch in text {
+            let u = ch.utf16.count
+            if units + u > limit, !current.isEmpty {
+                chunks.append(current)
+                current = ""
+                units = 0
+            }
+            current.append(ch)
+            units += u
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+}
+
+/// One incoming friend request to control the host's screen, carrying H13 stranger-cooldown state.
+public struct HostControlRequest: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let roomID: String
+    public let actorID: String
+    public let displayName: String
+    /// Lasting cryptographic peer key proved on the connection (never matched by display name alone).
+    public let peerKey: String?
+    public let surfaceID: String
+    public let requestedAt: Date
+    public let isStranger: Bool
+    public let cooldownSeconds: TimeInterval
+
+    public init(
+        id: String = UUID().uuidString,
+        roomID: String,
+        actorID: String,
+        displayName: String,
+        peerKey: String? = nil,
+        surfaceID: String,
+        requestedAt: Date = Date(),
+        isStranger: Bool,
+        cooldownSeconds: TimeInterval? = nil
+    ) {
+        self.id = id
+        self.roomID = roomID
+        self.actorID = actorID
+        let clean = HostControlSafety.cleanDisplayName(displayName)
+        self.displayName = clean.isEmpty ? "Your friend" : clean
+        self.peerKey = peerKey
+        self.surfaceID = surfaceID
+        self.requestedAt = requestedAt
+        self.isStranger = isStranger
+        self.cooldownSeconds = cooldownSeconds ?? (isStranger ? HostControlSafety.strangerCooldownSeconds : 0)
+    }
+
+    public func remainingCooldownSeconds(at now: Date = Date()) -> Int {
+        guard cooldownSeconds > 0 else { return 0 }
+        let left = cooldownSeconds - now.timeIntervalSince(requestedAt)
+        return left > 0 ? Int(ceil(left)) : 0
+    }
+
+    public func canApprove(at now: Date = Date()) -> Bool {
+        remainingCooldownSeconds(at: now) == 0
+    }
+}
+
+/// Host's live record of an approved friend currently allowed to send input through ONE Door.
+public struct ActiveGuestController: Equatable, Sendable {
+    public let roomID: String
+    public let actorID: String
+    public let displayName: String
+    public let surfaceID: String
+    public let expiresAt: Date
+    public let stopGeneration: UInt64
+
+    public init(
+        roomID: String,
+        actorID: String,
+        displayName: String,
+        surfaceID: String,
+        expiresAt: Date,
+        stopGeneration: UInt64
+    ) {
+        self.roomID = roomID
+        self.actorID = actorID
+        self.displayName = displayName
+        self.surfaceID = surfaceID
+        self.expiresAt = expiresAt
+        self.stopGeneration = stopGeneration
+    }
+
+    public func isExpired(at now: Date = Date()) -> Bool {
+        now >= expiresAt
+    }
+}
+
+/// Thread-safe monotonic stop generation gate for instant `Esc×2` / `Stop` revocation (H6).
+public final class HostControlStopGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt64
+
+    public init(initialGeneration: UInt64 = 1) {
+        self.generation = initialGeneration
+    }
+
+    public var currentGeneration: UInt64 {
+        lock.withLock { generation }
+    }
+
+    /// Increments the generation synchronously; any in-flight event or chunk with an older generation halts immediately.
+    @discardableResult
+    public func stopAll() -> UInt64 {
+        lock.withLock {
+            generation &+= 1
+            return generation
+        }
+    }
+
+    public func isStale(_ frameGeneration: UInt64) -> Bool {
+        lock.withLock { frameGeneration < generation }
+    }
+}

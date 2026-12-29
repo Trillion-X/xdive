@@ -8,8 +8,10 @@ use crate::state::DaemonState;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use surface_bridge_engine::capture_bridge::{OverlayEventTranslator, TranslatedOverlayEvent};
+use std::time::{SystemTime, UNIX_EPOCH};
+use surface_bridge_engine::capture_bridge::{ControlApproval, OverlayEventTranslator, TranslatedOverlayEvent};
 use surface_bridge_engine::config::SurfaceBridgeConfig;
 use surface_bridge_engine::errors::SurfaceBridgeError;
 use surface_bridge_engine::room_crypto::{EnvelopeSealer, RoomDataKey};
@@ -49,6 +51,7 @@ pub struct LocalItem {
 }
 
 struct Shared {
+    room_id: String,
     translator: Mutex<OverlayEventTranslator>,
     sealer: Mutex<EnvelopeSealer>,
     /// Item ids on the owner's screen, by the person who made them. Removal clears them.
@@ -56,6 +59,10 @@ struct Shared {
     screen: Mutex<ScreenMemory>,
     /// Friends whose cursor the app is showing now (`room.cursor.show`), so leaving or stopping can forget them.
     friend_cursors: Mutex<BTreeSet<String>>,
+    /// Host-only in-memory control approvals (H4: ONE Door, never populated from guest messages).
+    control_approvals: Mutex<BTreeMap<String, ControlApproval>>,
+    /// Monotonic stop generation incremented whenever control is revoked or stopped (H6).
+    stop_generation: AtomicU64,
     owner: Weak<DaemonState>,
 }
 
@@ -85,11 +92,14 @@ impl RoomBridge {
         translator.room_key = Some(key.clone());
         Ok(RoomBridge {
             shared: Arc::new(Shared {
+                room_id: link.room_id,
                 translator: Mutex::new(translator),
                 sealer: Mutex::new(EnvelopeSealer::new(key)),
                 owner_items: Mutex::new(BTreeMap::new()),
                 screen: Mutex::new(ScreenMemory::default()),
                 friend_cursors: Mutex::new(BTreeSet::new()),
+                control_approvals: Mutex::new(BTreeMap::new()),
+                stop_generation: AtomicU64::new(1),
                 owner,
             }),
         })
@@ -109,6 +119,69 @@ impl RoomBridge {
         let mut t = lock(&self.shared.translator);
         t.revoked_actors.remove(actor);
         t.roster.insert(actor.to_string(), acl_mode.to_string());
+        drop(t);
+        if acl_mode != "control" {
+            self.revoke_control(actor);
+        }
+    }
+
+    /// Host-approved, biometric-gated control grant stored only in memory (H4/H12).
+    pub fn approve_control(&self, actor: &str, approved_by: &str, surface_id: Option<&str>, ttl_seconds: u64) -> ControlApproval {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as f64)
+            .unwrap_or(0.0);
+        let ttl = ttl_seconds.clamp(30, 3600);
+        let approval = ControlApproval {
+            actor_id: actor.to_string(),
+            approved_by: approved_by.to_string(),
+            surface_id: surface_id.map(str::to_string),
+            expires_at: now_ms + (ttl as f64) * 1000.0,
+            revoked: false,
+        };
+        {
+            let mut t = lock(&self.shared.translator);
+            t.revoked_actors.remove(actor);
+            t.roster.insert(actor.to_string(), "control".to_string());
+            let host = t.host_actor.clone();
+            for (sid, surf) in t.surfaces.iter_mut() {
+                if surf.owner_actor == host && surface_id.map_or(true, |wanted| wanted == sid) {
+                    surf.acl_mode = "control".to_string();
+                }
+            }
+        }
+        lock(&self.shared.control_approvals).insert(actor.to_string(), approval.clone());
+        approval
+    }
+
+    /// Revokes one guest's active control approval and bumps the stop generation immediately (H6).
+    pub fn revoke_control(&self, actor: &str) -> u64 {
+        let removed = lock(&self.shared.control_approvals).remove(actor).is_some();
+        if removed {
+            self.shared.stop_generation.fetch_add(1, Ordering::SeqCst) + 1
+        } else {
+            self.stop_generation()
+        }
+    }
+
+    /// Emergency stop (`Esc×2` / Stop button): revokes ALL guest control approvals and returns affected actor IDs (H6).
+    pub fn revoke_all_control(&self) -> (Vec<String>, u64) {
+        let actors: Vec<String> = {
+            let mut map = lock(&self.shared.control_approvals);
+            let ids: Vec<String> = map.keys().cloned().collect();
+            map.clear();
+            ids
+        };
+        let gen = self.shared.stop_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        (actors, gen)
+    }
+
+    pub fn stop_generation(&self) -> u64 {
+        self.shared.stop_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn room_id(&self) -> &str {
+        &self.shared.room_id
     }
 
     /// Private layers: an AI or window the owner keeps private is never sent to the room.
@@ -213,17 +286,29 @@ impl RoomBridge {
     }
 
     /// A friend's message as the owner's app hands it over (`room.message.in`). `from_actor` is the
-    /// person whose connection carried it. Returns the items that were shown.
+    /// person whose connection carried it. Returns the items that were shown (or approved control inputs).
     pub fn receive(
         &self,
         state: &DaemonState,
         from_actor: &str,
         payload: &str,
     ) -> Result<Vec<TranslatedOverlayEvent>, SurfaceBridgeError> {
-        let shown = lock(&self.shared.translator).accept_room_message(from_actor, payload, None)?;
+        // Owner-side in-memory control approval only (H4): never read from guest payload.
+        let active_approval = lock(&self.shared.control_approvals).get(from_actor).cloned();
+        let shown = lock(&self.shared.translator).accept_room_message_with_control(
+            from_actor,
+            payload,
+            active_approval.as_ref(),
+            None,
+        )?;
         for item in &shown {
-            // A friend's cursor is not drawn on the owner's screen: the app shows it from `room.cursor.show`.
-            let rest: Vec<Value> = item.socket_payloads.iter().filter(|p| !is_cursor_put(p)).cloned().collect();
+            // A friend's cursor goes via `room.cursor.show`, and approved control input goes via `room.control.input` (ONE Door).
+            let rest: Vec<Value> = item
+                .socket_payloads
+                .iter()
+                .filter(|p| !is_cursor_put(p) && !is_control_input(p))
+                .cloned()
+                .collect();
             show_on_owner_screen(state, &self.shared.owner_items, &rest);
             for p in item.socket_payloads.iter().filter(|p| is_cursor_put(p)) {
                 let mut friends = lock(&self.shared.friend_cursors);
@@ -260,8 +345,9 @@ impl RoomBridge {
         }
     }
 
-    /// A person left: their cursor and drawings go from the owner's screen. Their invite stays, so they can rejoin.
+    /// A person left: their cursor, control approval, and drawings go from the owner's screen. Their invite stays, so they can rejoin.
     pub fn forget_actor(&self, actor: &str) {
+        self.revoke_control(actor);
         lock(&self.shared.friend_cursors).remove(actor);
         {
             let mut m = lock(&self.shared.screen);
@@ -283,9 +369,9 @@ impl RoomBridge {
         }
     }
 
-    /// Sharing stopped: everyone's items leave the owner's screen.
-    /// Sharing ends. Returns the friends whose cursors the app was showing, so each can be forgotten.
+    /// Sharing ends. Revokes all control approvals and returns the friends whose cursors the app was showing.
     pub fn stop(&self) -> Vec<String> {
+        let _ = self.revoke_all_control();
         let friends: Vec<String> = std::mem::take(&mut *lock(&self.shared.friend_cursors)).into_iter().collect();
         *lock(&self.shared.screen) = ScreenMemory::default();
         let people: Vec<String> = lock(&self.shared.owner_items).keys().cloned().collect();
@@ -299,6 +385,32 @@ impl RoomBridge {
 /// The put that carries a friend's cursor (kind cursor). It becomes a `room.cursor.show` frame, not a placed item.
 fn is_cursor_put(p: &Value) -> bool {
     p.get("op").and_then(Value::as_str) == Some("put") && p.get("kind").and_then(Value::as_str) == Some("cursor")
+}
+
+/// An approved guest control input payload (`op == "control_input"`). Routed strictly through ONE Door (`room.control.input`).
+fn is_control_input(p: &Value) -> bool {
+    p.get("op").and_then(Value::as_str) == Some("control_input")
+}
+
+/// The `room.control.input` frames for every host-approved control event in `shown`.
+pub fn control_input_frames(room_id: &str, from_actor: &str, stop_generation: u64, shown: &[TranslatedOverlayEvent]) -> Vec<Value> {
+    shown
+        .iter()
+        .flat_map(|item| {
+            item.socket_payloads
+                .iter()
+                .filter(|p| is_control_input(p))
+                .map(move |p| {
+                    let mut frame = p.clone();
+                    if let Some(obj) = frame.as_object_mut() {
+                        obj.insert("room_id".into(), json!(room_id));
+                        obj.insert("from_actor".into(), json!(from_actor));
+                        obj.insert("stop_generation".into(), json!(stop_generation));
+                    }
+                    frame
+                })
+        })
+        .collect()
 }
 
 /// The data of `room.cursor.show` for one friend's cursor. `whose` is the checked sender, never a value from the message.
@@ -621,6 +733,71 @@ mod tests {
 
     /// Build: release only numbers count. Run: cargo test --release --manifest-path <crate>/Cargo.toml
     /// room_bridge::tests::cost_matrix -- --ignored --nocapture
+    #[test]
+    fn guest_control_requires_host_approval_and_halts_on_revoke_all() {
+        let state = Arc::new(DaemonState::new(DaemonConfig::default()));
+        let key_b64 = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY";
+        let link = RoomLink {
+            room_id: "room-ctl-1".into(),
+            host_actor: "actor:host".into(),
+            e2ee_key: key_b64.into(),
+        };
+        let mut roster = BTreeMap::new();
+        roster.insert("actor:friend".into(), "draw".into());
+        let bridge = RoomBridge::open(link, roster, Arc::downgrade(&state)).unwrap();
+        bridge.register_surface(&json!({
+            "surface_id": "surf-main",
+            "owner_actor": "actor:host",
+            "acl_mode": "draw",
+            "bounds": { "origin_x": 0, "origin_y": 0, "width_pt": 1000, "height_pt": 500, "backing_scale": 2, "stream_w": 2000, "stream_h": 1000 }
+        }));
+
+        let key = RoomDataKey::derive(key_b64, "room-ctl-1").unwrap();
+        let mut friend_sealer = EnvelopeSealer::new(key);
+        let seal_click = |sealer: &mut EnvelopeSealer| {
+            sealer
+                .seal_text(
+                    "surf-main",
+                    "actor:friend",
+                    &json!({
+                        "type": "overlay.event",
+                        "event": {
+                            "kind": "control_click",
+                            "actor_id": "actor:friend",
+                            "surface_id": "surf-main",
+                            "u": 0.5,
+                            "v": 0.25,
+                            "button": "left"
+                        }
+                    }),
+                )
+                .unwrap()
+        };
+
+        // 1. Fail-closed before host approval.
+        let unapproved = seal_click(&mut friend_sealer);
+        assert!(bridge.receive(&state, "actor:friend", &unapproved).is_err());
+
+        // 2. Host approves control in memory -> control_input_frames emits pixel-locked room.control.input.
+        let _ = bridge.approve_control("actor:friend", "actor:host", Some("surf-main"), 300);
+        let approved_wire = seal_click(&mut friend_sealer);
+        let shown = bridge.receive(&state, "actor:friend", &approved_wire).unwrap();
+        let frames = control_input_frames("room-ctl-1", "actor:friend", bridge.stop_generation(), &shown);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["op"], "control_input");
+        assert_eq!(frames[0]["kind"], "click");
+        assert_eq!(frames[0]["screen_x"], 500.0);
+        assert_eq!(frames[0]["screen_y"], 125.0);
+        assert_eq!(frames[0]["stop_generation"], 1);
+
+        // 3. Emergency stop revokes all approvals & bumps stop_generation -> next click is refused fail-closed.
+        let (revoked, gen) = bridge.revoke_all_control();
+        assert_eq!(revoked, vec!["actor:friend".to_string()]);
+        assert_eq!(gen, 2);
+        let after_stop = seal_click(&mut friend_sealer);
+        assert!(bridge.receive(&state, "actor:friend", &after_stop).is_err());
+    }
+
     #[test]
     #[ignore]
     fn cost_matrix() {

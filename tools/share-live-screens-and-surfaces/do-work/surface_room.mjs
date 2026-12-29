@@ -1245,7 +1245,7 @@ export class SurfaceRoom {
     return surfacesRemoved;
   }
 
-  updatePeerAcl(hostToken, { actor_id, acl_mode, approve_control = false, revoke = false, approval_ttl_seconds = null }, { now_ms = Date.now() } = {}) {
+  updatePeerAcl(hostToken, { actor_id, acl_mode, approve_control = false, revoke = false, approval_ttl_seconds = null, surface_id = null }, { now_ms = Date.now() } = {}) {
     this.ensureSharedState();
     const claims = this.verifyToken(hostToken, { now_ms });
     if (!claims.is_host && claims.actor_id !== this.host_actor) {
@@ -1315,10 +1315,17 @@ export class SurfaceRoom {
     }
     if (approve_control === true) {
       const ttl = approval_ttl_seconds ?? this.policy.acl_modes.control.approval_ttl_seconds ?? 900;
+      const scopedSurfaceId = typeof surface_id === 'string' && surface_id.trim() ? surface_id.trim() : null;
+      for (const surf of this.surfaces.values()) {
+        if (surf.owner_actor === claims.actor_id && (!scopedSurfaceId || surf.surface_id === scopedSurfaceId)) {
+          surf.acl_mode = 'control';
+        }
+      }
       this.control_approvals.set(target, {
         room_id: this.room_id,
         actor_id: target,
         approved_by: claims.actor_id,
+        surface_id: scopedSurfaceId,
         approved_at: now_ms,
         expires_at: now_ms + ttl * 1000,
         revoked: false,
@@ -1350,10 +1357,24 @@ export class SurfaceRoom {
     }
 
     const kind = requireNonEmptyString(event.kind, 'kind').toLowerCase();
+    const isControlKind = kind === 'control_click'
+      || kind === 'control_double_click'
+      || kind === 'control_right_click'
+      || kind === 'control_mouse_down'
+      || kind === 'control_mouse_up'
+      || kind === 'control_mouse_move'
+      || kind === 'control_mouse_drag'
+      || kind === 'control_drag'
+      || kind === 'control_scroll'
+      || kind === 'control_key_down'
+      || kind === 'control_key_up'
+      || kind === 'control_key_tap'
+      || kind === 'control_key'
+      || kind === 'control_text';
     const op =
       kind === 'cursor' || kind === 'pointer'
         ? 'cursor'
-        : kind === 'control_click' || kind === 'control_key' || kind === 'control_scroll'
+        : isControlKind
           ? 'control'
           : kind === 'erase' || kind === 'clear'
             ? 'erase'
@@ -1539,6 +1560,31 @@ export class SurfaceRoom {
       encrypted: frame.encrypted,
       content_type: frame.content_type,
       updated_at: now_ms,
+    };
+  }
+
+  /**
+   * Record a guest's request to control a host's shared screen. Fails closed for revoked actors
+   * and refuses self-requests by the host (who already owns the screen). Never grants control.
+   */
+  requestControl(token, { surface_id = null, note = null, now_ms = Date.now() } = {}) {
+    const resolvedSurfaceId = surface_id || this.active_surface_id;
+    const claims = this.resolveToken(token, { surface_id: resolvedSurfaceId, now_ms });
+    if (claims.is_host) {
+      throw new SurfaceValidationError('host already controls their own screen', 'HOST_ALREADY_CONTROLS');
+    }
+    if (resolvedSurfaceId && !this.surfaces.has(resolvedSurfaceId)) {
+      throw new SurfaceValidationError(`unknown surface_id: ${resolvedSurfaceId}`, 'SURFACE_NOT_FOUND');
+    }
+    const peer = this.peers.get(claims.actor_id);
+    const displayName = peer?.display_name || claims.display_name || claims.actor_id;
+    return {
+      room_id: this.room_id,
+      actor_id: claims.actor_id,
+      display_name: displayName,
+      surface_id: resolvedSurfaceId,
+      note: typeof note === 'string' && note.trim() ? note.trim().slice(0, 140) : null,
+      requested_at: now_ms,
     };
   }
 

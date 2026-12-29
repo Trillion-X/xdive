@@ -1319,6 +1319,19 @@ export function createSignalServer({
         return;
       }
 
+      // Guest request to control host screen: POST /rooms/:id/control-request (never grants control)
+      if (req.method === 'POST' && subPath === 'control-request') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const request = room.requestControl(token, body ?? {});
+        const delivered = emitRoomEvent(roomId, 'control.request', request, {
+          targetActorId: room.host_actor,
+        });
+        sendJson(res, 200, { ok: true, request, delivered });
+        logFinish(200);
+        return;
+      }
+
       // Remote interactive input: POST /rooms/:id/input (merged from share-anything)
       if (req.method === 'POST' && subPath === 'input') {
         const body = await readJson(req);

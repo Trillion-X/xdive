@@ -768,9 +768,9 @@ struct EveryScreenPictures {
                     .environment(\.popoverLookOverride, PopoverLookStore.houseID)
             }
 
-            // (a3) Friend's shared screen dock: Draw + Knock inline (never a dead 0-button footer) (Standard + House).
+            // (a3) Friend's shared screen dock: Request control · Draw · Knock inline (Standard + House).
             studioViewer.surfaceHub.shared = [
-                SharedScreen(id: "sam/screen", name: "Sam", computer: "Sam's Mac") {
+                SharedScreen(id: "sam/screen", name: "Sam", computer: "Sam's Mac", controlState: "requestable") {
                     let view = NSImageView(image: NSImage(cgImage: PretendMac.picture("Notes"), size: .zero))
                     view.imageScaling = .scaleProportionallyUpOrDown
                     return view
@@ -788,9 +788,75 @@ struct EveryScreenPictures {
                         .environment(\.popoverLookOverride, PopoverLookStore.houseID)
                 }
             }
+
+            // (a4) Guest pending `Requested…` dock state (cobalt dot, click to cancel) (Standard + House).
+            studioViewer.surfaceHub.shared = [
+                SharedScreen(id: "sam/screen", name: "Sam", computer: "Sam's Mac", controlState: "requested") {
+                    let view = NSImageView(image: NSImage(cgImage: PretendMac.picture("Notes"), size: .zero))
+                    view.imageScaling = .scaleProportionallyUpOrDown
+                    return view
+                }
+            ]
+            for _ in 0..<50 where studioViewer.shared.first?.controlState != "requested" { try await Task.sleep(for: .milliseconds(5)) }
+            if let reqSpot = studioViewer.wall().screens.first(where: { $0.tile.shared != nil }) {
+                studioViewer.open(reqSpot)
+                try await draw("surface-viewer--friend-requested", size: CGSize(width: 980, height: 620), turns: 14) {
+                    SurfaceViewerView(state: studioState, controller: studioViewer)
+                }
+                try await draw("surface-viewer--friend-requested--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                    SurfaceViewerView(state: studioState, controller: studioViewer)
+                        .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+                }
+            }
             studioViewer.surfaceHub.shared = []
             studioViewer.order = .computers
             studioViewer.open(studioSpot)
+
+            // (a5) Host incoming ControlRequestCard (known friend + 30s stranger cooldown) & active guest-control top pill.
+            let fixedClock = Date(timeIntervalSince1970: 1_767_000_000)
+            let knownRequest = HostControlRequest(
+                roomID: "room-demo",
+                actorID: "actor:sam",
+                displayName: "Sam",
+                peerKey: "key-sam",
+                surfaceID: "surf-main",
+                requestedAt: fixedClock,
+                isStranger: false
+            )
+            let strangerRequest = HostControlRequest(
+                roomID: "room-demo",
+                actorID: "actor:devon",
+                displayName: "Devon",
+                peerKey: "key-devon",
+                surfaceID: "surf-main",
+                requestedAt: fixedClock.addingTimeInterval(-6),
+                isStranger: true
+            )
+            let activeSam = ActiveGuestController(
+                roomID: "room-demo",
+                actorID: "actor:sam",
+                displayName: "Sam",
+                surfaceID: "surf-main",
+                expiresAt: fixedClock.addingTimeInterval(900),
+                stopGeneration: 1
+            )
+            try await draw("surface-viewer--host-request-known", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewControlRequest: knownRequest, previewNow: fixedClock)
+            }
+            try await draw("surface-viewer--host-request-stranger", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewControlRequest: strangerRequest, previewNow: fixedClock)
+            }
+            try await draw("surface-viewer--host-request-stranger--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewControlRequest: strangerRequest, previewNow: fixedClock)
+                    .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+            }
+            try await draw("surface-viewer--host-active-control", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewActiveController: activeSam, previewNow: fixedClock)
+            }
+            try await draw("surface-viewer--host-active-control--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewActiveController: activeSam, previewNow: fixedClock)
+                    .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+            }
 
             // (b) Active Draw capsule dock with strokes + whisper-quiet clamped author pill ("Sam").
             let pinnedHiStrokes: [SurfaceDrawingStroke] = [

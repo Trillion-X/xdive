@@ -1355,11 +1355,24 @@ extension PlacedWindow {
         #expect(thisMacContract.controlState == "unavailable")
         #expect(thisMacContract.primaryActions.map(\.id) == ["draw"])
 
-        // Friend's shared screen exposes Draw + Knock inline instead of a dead 0-button footer.
+        // Friend's shared screen exposes Request control / Requested… / Control + Draw + Knock inline.
         let friendTile = SurfaceTile.fromShared(friend("Sam's Mac", "Sam"))
         let friendContract = SurfaceCapabilityContract.resolve(for: friendTile, targetName: "Sam", hasPeople: false)
         #expect(friendContract.ownership == "guest")
-        #expect(friendContract.primaryActions.map(\.id) == ["draw", "knock"])
+        #expect(friendContract.controlState == "requestable")
+        #expect(friendContract.primaryActions.map(\.id) == ["request_control", "draw", "knock"])
+
+        let requestedScreen = SharedScreen(id: "sam/req", name: "Sam", computer: "Sam's Mac", controlState: "requested") { NSView() }
+        let requestedContract = SurfaceCapabilityContract.resolve(for: SurfaceTile.fromShared(requestedScreen), targetName: "Sam", hasPeople: false)
+        #expect(requestedContract.controlState == "requested")
+        #expect(requestedContract.primaryActions.map(\.id) == ["cancel_control_request", "draw", "knock"])
+
+        let grantedScreen = SharedScreen(id: "sam/ok", name: "Sam", computer: "Sam's Mac", controlState: "granted") { NSView() }
+        let grantedTile = SurfaceTile.fromShared(grantedScreen)
+        #expect(grantedTile.supportsInputRouting)
+        let grantedContract = SurfaceCapabilityContract.resolve(for: grantedTile, targetName: "Sam", hasPeople: false)
+        #expect(grantedContract.controlState == "granted")
+        #expect(grantedContract.primaryActions.map(\.id) == ["control", "draw", "knock"])
     }
 
     @Test func surfaceInputRouterForwardsOwnRemoteComputerEventsThroughRemoteTransport() async throws {
@@ -1416,5 +1429,138 @@ extension PlacedWindow {
         } catch let err as SurfaceInputAccessError {
             #expect(err == .remoteControlFailed("Allow Accessibility on Mac 2 to control it"))
         }
+    }
+
+    // MARK: - Wave 2: Friend Request Control -> BiometricGate + Stranger Cooldown + ONE Door + Esc×2 Stop
+
+    @Test func hostControlSafetySanitizesBiometricReasonChunksTypingAndEnforcesStrangerCooldown() {
+        // H12 biometric prompt sanitization & <= 70-byte limit matching crates/xdive-hands/real-hand.
+        #expect(HostControlSafety.biometricReason(for: "Sam") == "Sam and their AIs can do what you can do on this computer")
+        #expect(HostControlSafety.biometricReason(for: " \u{3164}\u{115F}\u{1160}\u{FFA0} ") == "Somebody and their AIs can do what you can do on this computer")
+        for tricky in ["Christopher Bella", "$(rm -rf)\n<b>x</b>", String(repeating: "x", count: 200), "🦊"] {
+            let reason = HostControlSafety.biometricReason(for: tricky)
+            #expect(!reason.isEmpty && reason.utf8.count <= HostControlSafety.maxBiometricPromptBytes)
+            #expect(!reason.contains("\n") && !reason.contains("$("))
+        }
+
+        // H6 typing chunked <= 16 UTF-16 units.
+        let chunks = HostControlSafety.chunkText("Hello from a friend controlling this screen!")
+        #expect(chunks.count == 3)
+        #expect(chunks.allSatisfy { $0.utf16.count <= HostControlSafety.maxRemoteTextChunk })
+        #expect(chunks.joined() == "Hello from a friend controlling this screen!")
+
+        // H10 & H13 Brand-locked copy + 30s stranger cooldown vs instant known peer.
+        #expect(HostControlSafety.h10Disclosure == "Password boxes stay blank. Everything else open on your screen can be clicked and read.")
+        #expect(HostControlSafety.strangerWarning == "You haven\u{2019}t met here before")
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let stranger = HostControlRequest(roomID: "r1", actorID: "a1", displayName: "Devon", peerKey: "k-new", surfaceID: "s1", requestedAt: t0, isStranger: true)
+        #expect(stranger.remainingCooldownSeconds(at: t0) == 30)
+        #expect(!stranger.canApprove(at: t0.addingTimeInterval(29.1)))
+        #expect(stranger.canApprove(at: t0.addingTimeInterval(30.0)))
+
+        let known = HostControlRequest(roomID: "r1", actorID: "a2", displayName: "Sam", peerKey: "k-known", surfaceID: "s1", requestedAt: t0, isStranger: false)
+        #expect(known.remainingCooldownSeconds(at: t0) == 0)
+        #expect(known.canApprove(at: t0))
+    }
+
+    @Test func hostControlDoorEnforcesStopGenerationProtectedTargetsAndReleaseAll() {
+        final class RecordingPoster: EventPoster, @unchecked Sendable {
+            var posted: [OSEvent] = []
+            func post(_ event: OSEvent, to target: PostTarget) throws { posted.append(event) }
+        }
+
+        let poster = RecordingPoster()
+        let gate = HostControlStopGate(initialGeneration: 1)
+        let door = HostControlDoor(
+            stopGate: gate,
+            poster: poster,
+            refusalAtPoint: { pt in pt.x < 100 ? "xdive_own_window" : nil },
+            refusalForKeys: { nil }
+        )
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let click = RoomControlInputFrame(room_id: "r1", surface_id: "s1", from_actor: "actor:sam", stop_generation: 1, kind: "click", screen_x: 320, screen_y: 240)
+
+        // Fail-closed before host activates approval.
+        #expect(door.execute(click, now: t0) == .ignoredNotApproved)
+        #expect(poster.posted.isEmpty)
+
+        // Activate approval.
+        door.activate(ActiveGuestController(roomID: "r1", actorID: "actor:sam", displayName: "Sam", surfaceID: "s1", expiresAt: t0.addingTimeInterval(600), stopGeneration: 1))
+        #expect(door.execute(click, now: t0) == .executed(events: 3))
+
+        // Protected xDive window refused fail-closed.
+        let ownClick = RoomControlInputFrame(room_id: "r1", surface_id: "s1", from_actor: "actor:sam", stop_generation: 1, kind: "click", screen_x: 40, screen_y: 40)
+        #expect(door.execute(ownClick, now: t0) == .refusedProtectedTarget("xdive_own_window"))
+
+        // Chunked typing <= 16 UTF-16 units (36 chars -> 3 chunks).
+        let beforeType = poster.posted.count
+        let textFrame = RoomControlInputFrame(room_id: "r1", surface_id: "s1", from_actor: "actor:sam", stop_generation: 1, kind: "text", text: "0123456789abcdef0123456789abcdef1234")
+        #expect(door.execute(textFrame, now: t0) == .executed(events: 3))
+        #expect(poster.posted.count == beforeType + 3)
+
+        // Held mouse button & key are released synchronously on stopAll() (Esc×2, H6) and stale generation is ignored.
+        _ = door.execute(RoomControlInputFrame(room_id: "r1", surface_id: "s1", from_actor: "actor:sam", stop_generation: 1, kind: "mouse_down", screen_x: 200, screen_y: 200), now: t0)
+        _ = door.execute(RoomControlInputFrame(room_id: "r1", surface_id: "s1", from_actor: "actor:sam", stop_generation: 1, kind: "key_down", key: "shift"), now: t0)
+        let newGen = door.stopAll()
+        #expect(newGen == 2)
+        let tail = poster.posted.suffix(2)
+        #expect(tail.contains { $0.kind == .mouseUp } && tail.contains { $0.kind == .keyUp && $0.key == "shift" })
+        #expect(door.execute(click, now: t0) == .ignoredStaleStopGeneration)
+    }
+
+    @Test func liveSurfaceShareControllerEnforcesBiometricGateStrangerCooldownAndStop() async {
+        struct StubBiometric: BiometricVerifier {
+            let allow: Bool
+            func verify(reason: String) async -> Bool { allow }
+        }
+
+        let suite = "xdive-wave2-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var sentOps: [[String: Any]] = []
+        let door = HostControlDoor(stopGate: HostControlStopGate(initialGeneration: 1), poster: CGEventPoster(), refusalAtPoint: { _ in nil }, refusalForKeys: { nil })
+
+        // 1. Denied BiometricGate must fail closed even after cooldown.
+        let deniedCtrl = LiveSurfaceShareController(
+            biometricGate: BiometricGate(verifier: StubBiometric(allow: false)),
+            controlDoor: door,
+            transport: { payload in sentOps.append(payload); return ["ok": true] },
+            defaults: defaults
+        )
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        deniedCtrl.receiveControlRequest(roomID: "r1", actorID: "actor:devon", displayName: "Devon", peerKey: "key-devon", surfaceID: "surf-1", now: t0)
+        #expect(deniedCtrl.pendingControlRequest?.isStranger == true)
+        #expect(await deniedCtrl.approvePendingControlRequest(now: t0.addingTimeInterval(5)) == false, "Must refuse during 30s stranger cooldown")
+        #expect(await deniedCtrl.approvePendingControlRequest(now: t0.addingTimeInterval(31)) == false, "Must refuse when BiometricGate fails")
+        #expect(deniedCtrl.activeGuestController == nil && sentOps.isEmpty)
+
+        // 2. Approved BiometricGate after 30s stranger cooldown activates ONE Door & remembers peer key.
+        let okCtrl = LiveSurfaceShareController(
+            biometricGate: BiometricGate(verifier: StubBiometric(allow: true)),
+            controlDoor: door,
+            transport: { payload in sentOps.append(payload); return ["ok": true] },
+            defaults: defaults
+        )
+        okCtrl.receiveControlRequest(roomID: "r1", actorID: "actor:devon", displayName: "Devon", peerKey: "key-devon", surfaceID: "surf-1", now: t0)
+        #expect(await okCtrl.approvePendingControlRequest(now: t0.addingTimeInterval(31)) == true)
+        #expect(okCtrl.activeGuestController?.actorID == "actor:devon")
+        #expect(sentOps.last?["op"] as? String == "surface_acl")
+        #expect(sentOps.last?["approve_control"] as? Bool == true)
+        #expect(sentOps.last?["biometric_verified"] as? Bool == true)
+
+        // 3. Emergency stop revokes immediately & bumps stop generation.
+        let genBefore = door.stopGate.currentGeneration
+        await okCtrl.stopGuestControl()
+        #expect(okCtrl.activeGuestController == nil)
+        #expect(door.stopGate.currentGeneration == genBefore + 1)
+        #expect(sentOps.last?["op"] as? String == "surface_control_stop")
+
+        // 4. Returning peer with remembered key is no longer a stranger.
+        okCtrl.receiveControlRequest(roomID: "r1", actorID: "actor:devon", displayName: "Devon", peerKey: "key-devon", surfaceID: "surf-1", now: t0.addingTimeInterval(100))
+        #expect(okCtrl.pendingControlRequest?.isStranger == false)
+        #expect(okCtrl.pendingControlRequest?.canApprove(at: t0.addingTimeInterval(100)) == true)
     }
 }
