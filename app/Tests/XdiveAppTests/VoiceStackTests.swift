@@ -584,7 +584,9 @@ import Testing
         #expect(deleted.isEmpty)
 
         // 3. AI removes Box again and person clicks Keep: only BYO_API_KEY_OWN_BOX is deleted (never company keys).
-        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 3, changedByOther: removeJSON)))
+        // Every change has a mark of its own, as from the service: the first answer may still be on its way.
+        let removedAgain = removeJSON.replacingOccurrences(of: "m-rem", with: "m-rem-again")
+        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 3, changedByOther: removedAgain)))
         now += 1
         state.overlay.model.answerNotice(false)
         await SpeechModelsTests.wait { state.overlay.model.notice == nil }
