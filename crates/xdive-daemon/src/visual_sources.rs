@@ -235,7 +235,9 @@ impl VisualSourceRegistry {
                     "lease_endpoint": format!("{base_url}/v1/sources/lease"),
                     "obs_settings": {
                         "is_local_file": false,
-                        "input_format": "mjpeg",
+                        "input_format": "mpjpeg",
+                        "close_when_inactive": false,
+                        "restart_on_activate": false,
                         "reconnect_delay_sec": 2,
                         "buffering_mb": 0
                     },
@@ -282,7 +284,9 @@ impl VisualSourceRegistry {
                         "lease_endpoint": format!("{base_url}/v1/sources/lease"),
                         "obs_settings": {
                             "is_local_file": false,
-                            "input_format": "mjpeg",
+                            "input_format": "mpjpeg",
+                            "close_when_inactive": false,
+                            "restart_on_activate": false,
                             "reconnect_delay_sec": 2,
                             "buffering_mb": 0
                         },
