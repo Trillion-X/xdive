@@ -407,7 +407,7 @@ impl Speaker {
             engines: picked.into_iter().chain(other).collect(),
             gone,
             speed: Some(speed(settings)).filter(|speed| *speed > 0.25 && *speed <= 2.5 && *speed != 1.0),
-            language: text(settings, "tts_language"),
+            language: text(settings, "tts_language").or(traits::language_of_the_person().map(String::from)),
             is_muted: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
             echo,
             now,
@@ -645,7 +645,7 @@ impl Speaker {
         self.engines.iter().find(|one| one.id == engine).map(Engine::voices).unwrap_or_default()
     }
 
-    /// The language the person speaks, when it's picked.
+    /// The language the person speaks: the picked one, else the first one of their computer.
     pub(crate) fn language(&self) -> Option<&str> {
         self.language.as_deref()
     }
@@ -980,6 +980,13 @@ mod tests {
             say(&all(&[("one", &broken), ("two", &two)]), json!({}), "G.");
             assert_eq!(lines(&to_two).pop(), Some(format!("{why}, so you hear another voice. G.")));
         }
+    }
+
+    #[test]
+    fn the_person_is_spoken_to_in_the_language_of_their_computer_unless_they_picked_one() {
+        let language = |settings: Value| speaker(&json!({}), settings, &Arc::default()).language().map(String::from);
+        assert_eq!(language(json!({ "tts_language": "ja" })).as_deref(), Some("ja"));
+        assert_eq!(language(json!({})).as_deref(), traits::language_of_the_person());
     }
 
     #[test]

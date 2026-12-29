@@ -56,6 +56,42 @@ pub(crate) fn language(voice: &Value) -> Option<String> {
     said.or_else(|| names.into_iter().flatten().filter_map(Value::as_str).find_map(language_in).map(String::from))
 }
 
+/// The first language of whoever uses this computer, as it was when xdive started: "de-CH", or "en_US".
+pub(crate) fn language_of_the_person() -> Option<&'static str> {
+    static LANGUAGE: OnceLock<Option<String>> = OnceLock::new();
+    LANGUAGE.get_or_init(|| first_language(|name| std::env::var(name).ok())).as_deref()
+}
+
+#[cfg(target_os = "macos")]
+fn first_language(_: impl Fn(&str) -> Option<String>) -> Option<String> {
+    use std::ffi::{c_char, c_void, CStr};
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFLocaleCopyPreferredLanguages() -> *const c_void;
+        fn CFArrayGetCount(array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const c_void, at: isize) -> *const c_void;
+        fn CFStringGetCString(string: *const c_void, into: *mut c_char, size: isize, encoding: u32) -> u8;
+        fn CFRelease(it: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    let mut words = [0 as c_char; 64];
+    unsafe {
+        let all = CFLocaleCopyPreferredLanguages();
+        if all.is_null() {
+            return None;
+        }
+        let is_said = CFArrayGetCount(all) > 0 && CFStringGetCString(CFArrayGetValueAtIndex(all, 0), words.as_mut_ptr(), words.len() as isize, UTF8) != 0;
+        CFRelease(all);
+        is_said.then(|| CStr::from_ptr(words.as_ptr()).to_string_lossy().into_owned()).filter(|said| !said.is_empty())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn first_language(said: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let name = |said: String| said.split(['.', '@']).next().map(str::trim).filter(|name| !matches!(*name, "" | "C" | "POSIX")).map(String::from);
+    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(|from| name(said(from)?))
+}
+
 /// How far a voice is from the language that is wanted: 0 has it, 1 may have it, 2 has another. Among those the one with more in
 /// common is closer: to `en-GB` that is `en_gb` before `en-US`.
 pub(crate) fn from_language(wanted: Option<&str>, is: Option<&str>) -> (u8, Reverse<usize>) {
@@ -69,6 +105,22 @@ pub(crate) fn from_language(wanted: Option<&str>, is: Option<&str>) -> (u8, Reve
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_person_speaks_the_first_language_of_their_computer() {
+        let is = language_of_the_person();
+        assert!(is.is_none_or(|said| said.len() > 1 && !said.contains('.')) && is == language_of_the_person(), "{is:?}");
+        #[cfg(not(target_os = "macos"))]
+        for (said, is) in [
+            ([None, None, Some("de_CH.UTF-8")], Some("de_CH")),
+            ([Some("C.UTF-8"), Some("POSIX"), Some("fr_FR@euro")], Some("fr_FR")),
+            ([Some("ja_JP.eucJP"), Some("en_US.UTF-8"), None], Some("ja_JP")),
+            ([Some(""), Some("C"), None], None),
+        ] {
+            let of = |name: &str| said[["LC_ALL", "LC_MESSAGES", "LANG"].iter().position(|one| *one == name).unwrap()].map(String::from);
+            assert_eq!(first_language(of).as_deref(), is, "{said:?}");
+        }
+    }
 
     #[test]
     fn the_sex_of_a_voice_is_what_its_list_says_else_what_its_id_or_name_says() {
