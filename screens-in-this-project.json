@@ -9,6 +9,10 @@
     {
       "files": "app/Sources/XdiveClient/**/*.swift",
       "finds": "struct\\s+(\\w+)\\s*(?:<[^>{]*>)?\\s*:\\s*[^{\\n]*\\bView\\b"
+    },
+    {
+      "files": "app/Sources/XdiveRoomKit/XdiveBrandMark.swift",
+      "finds": "struct\\s+(\\w+)\\s*(?:<[^>{]*>)?\\s*:\\s*[^{\\n]*\\bView\\b"
     }
   ],
   "parts": [
@@ -78,10 +82,6 @@
     },
     {
       "symbol": "NoticeButtons",
-      "part_of": "screen:xdive/screen-overlay"
-    },
-    {
-      "symbol": "XdiveSign",
       "part_of": "screen:xdive/screen-overlay"
     },
     {
@@ -225,7 +225,7 @@
       "part_of": "screen:xdive/step-back"
     },
     {
-      "symbol": "XdiveMark",
+      "symbol": "XdiveBrandMark",
       "part_of": "screen:xdive/pane-about"
     },
     {

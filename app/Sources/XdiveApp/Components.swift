@@ -6,12 +6,6 @@ import SwiftUI
 typealias P = Theme.Palette
 typealias T = Theme.Typography
 
-/// xDive's sign at the top of a page.
-struct XdiveMark: View {
-    var size: CGFloat = 22
-    var body: some View { XdiveSign(size: size) }
-}
-
 /// How the AI may act. Taking over your mouse is off until you allowed it.
 struct ModeSegments: View {
     @Binding var mode: InputMode

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import XdiveCore
+import XdiveRoomKit
 
 /// Open, DATA-driven provider & harness brand identifier wrapping a normalized string ID.
 ///
@@ -371,7 +372,7 @@ public enum ProviderLogoAssets {
         }
         lock.unlock()
 
-        var ids = Set<String>()
+        var ids: Set<String> = ["xdive"]
         let pictures = ["ProviderLogos", nil].lazy
             .compactMap { Bundle.xdiveClient.urls(forResourcesWithExtension: "png", subdirectory: $0) }
             .first { !$0.isEmpty }
@@ -410,7 +411,7 @@ public enum ProviderLogoAssets {
 
     /// Resolves the URL of a bundled logo PNG by stem name.
     public static func url(forAsset named: String) -> URL? {
-        Bundle.xdiveClient.file("\(named).png", in: "ProviderLogos")
+        named == "xdive" ? XdiveBrandMark.assetURL : Bundle.xdiveClient.file("\(named).png", in: "ProviderLogos")
     }
 
     /// Loads and caches the real `NSImage` for a `ProviderBrand`.
@@ -437,6 +438,7 @@ public enum ProviderLogoAssets {
 
     /// Loads and caches a bundled logo `NSImage` by resource stem name.
     public static func image(named: String) -> NSImage? {
+        if named == "xdive" { return XdiveBrandMark.image() }
         lock.lock()
         if let hit = cache[named] {
             lock.unlock()

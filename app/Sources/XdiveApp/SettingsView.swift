@@ -2,6 +2,7 @@ import AVFoundation
 import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
+import XdiveRoomKit
 import SwiftUI
 import TrillionScreens
 import UniformTypeIdentifiers
@@ -1342,7 +1343,7 @@ struct SettingsAboutPane: View {
         SettingsPaneScroll(pane: .about, onCompactTitleChange: onCompactTitleChange) {
             SettingsGroupCard {
                 HStack(spacing: 12) {
-                    XdiveMark(size: 36)
+                    XdiveBrandMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive")
                             .font(.system(size: 15, weight: .semibold))
@@ -1390,7 +1391,7 @@ struct SettingsPaneHeroHeader: View {
 
     var body: some View {
         if pane == .about {
-            PageTop(pane.rawValue) { XdiveMark(size: 40) }
+            PageTop(pane.rawValue) { XdiveBrandMark(size: 40) }
         } else {
             PageTop(pane.rawValue, symbol: pane.iconSymbol)
         }

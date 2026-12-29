@@ -6,6 +6,7 @@ import SwiftUI
 import Testing
 import XdiveClient
 import XdiveCore
+import XdiveRoomKit
 @testable import XdiveApp
 
 @Suite(.serialized) struct SettingsHelpAndStylesTests {
@@ -690,7 +691,7 @@ private struct SettingsRaycastWindowProof: View {
         case .about:
             SettingsGroupCard {
                 HStack(spacing: 12) {
-                    XdiveMark(size: 36)
+                    XdiveBrandMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive").font(.system(size: 15, weight: .semibold)).foregroundStyle(P.ink)
                         Text("Version \(Xdive.version) · Open source · Works with every AI").font(T.callout).foregroundStyle(P.ink2)

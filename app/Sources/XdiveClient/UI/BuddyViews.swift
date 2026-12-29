@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import XdiveCore
+import XdiveRoomKit
 
 /// Legacy geometric teardrop shape retained only for backward symbol compatibility.
 public struct DropShape: Shape {
@@ -241,7 +242,7 @@ private struct PillFace: View {
         if let id {
             LivingActorAvatar(actorId: id, size: 20)
         } else {
-            XdiveSign(size: 20)
+            XdiveBrandMark(size: 20)
         }
     }
 }
@@ -519,7 +520,7 @@ struct NoticePill: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s8) {
-            XdiveSign(size: 20)
+            XdiveBrandMark(size: 20)
             CappedWidthLayout(maxWidth: maxWidth) {
                 NoticeText(text: notice.text, details: notice.details, problem: notice.problem, isOpen: $isOpen)
             }
@@ -589,7 +590,7 @@ public struct QuietNoticeRow: View {
 
     public var body: some View {
         HStack(alignment: .top, spacing: Theme.Space.s8) {
-            XdiveSign(size: 20)
+            XdiveBrandMark(size: 20)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
                 NoticeText(text: notice.text, details: notice.details, problem: notice.problem, isOpen: $isOpen)
@@ -686,18 +687,6 @@ private struct NoticeButtons: View {
                     if !$0.isEmpty { onButtonFrame?($0) }
                 }
         }
-    }
-}
-
-/// xDive's sign: three cursors, each in its own color (`mac-look-app/xdive-sign.png`).
-public struct XdiveSign: View {
-    private static let picture = Bundle.xdiveClient.file("xdive-sign.png", in: "mac-look-app").flatMap(NSImage.init(contentsOf:))
-    let size: CGFloat
-    public init(size: CGFloat) { self.size = size }
-
-    public var body: some View {
-        Image(nsImage: Self.picture ?? NSImage()).resizable().interpolation(.high).scaledToFit().frame(width: size, height: size)
-            .accessibilityHidden(true)
     }
 }
 

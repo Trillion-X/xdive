@@ -23,6 +23,24 @@ settings:
     GENERATE_INFOPLIST_FILE: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 
+aggregateTargets:
+  XdiveBrandIcons:
+    targets: []
+    settings:
+      base:
+        # Runs the macOS Swift renderer and writes the generated catalog image.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SDKROOT: macosx
+    buildScripts:
+      - name: Generate xDive app icon
+        script: python3 "$SRCROOT/../app/scripts/make_icon.py" --mobile
+        inputFiles:
+          - $(SRCROOT)/../app/Sources/XdiveRoomKit/Resources/xdive-mark.png
+          - $(SRCROOT)/../app/scripts/make_icon.py
+          - $(SRCROOT)/../app/scripts/draw-the-icon.swift
+        outputFiles:
+          - $(SRCROOT)/Shared/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
 targets:
   Xdive:
     type: application
@@ -39,6 +57,7 @@ targets:
         com.apple.developer.networking.networkextension:
           - packet-tunnel-provider
     dependencies:
+      - target: XdiveBrandIcons
       - package: XdiveRoomKit
         product: XdiveRoomKit
       - package: DeviceHubFFIPkg
@@ -132,6 +151,7 @@ targets:
       - path: Watch
       - path: Shared/Assets.xcassets
     dependencies:
+      - target: XdiveBrandIcons
       - package: XdiveRoomKit
         product: XdiveRoomKit
     settings:

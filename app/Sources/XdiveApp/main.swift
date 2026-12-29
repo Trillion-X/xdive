@@ -4,6 +4,7 @@ import Combine
 import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
+import XdiveRoomKit
 import SwiftUI
 import TrillionScreens
 
@@ -1370,9 +1371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
     }
 
-    /// Icon-only menu-bar indicator: clean visual state (template Drop when idle,
-    /// color status dot when listening/acting/waiting/unreachable) with zero text
-    /// clutter. Full sending details stay in the tooltip and accessibility label.
+    /// The cursors use the menu bar tint at rest and show their colors while the microphone is open.
+    /// Activity details are in the tooltip and accessibility label.
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         b.appearance = nil
@@ -1715,11 +1715,7 @@ enum StatusIcon {
     /// The three cursors: in one color that follows the menu bar, and in their own colors for as long as somebody hears the person.
     /// It never has a dot.
     static func image(isHeard: Bool = false) -> NSImage {
-        let name = isHeard ? "xdive-sign.png" : "xdive-sign-one-color.png"
-        let sign = Bundle.xdiveClient.file(name, in: "mac-look-app").flatMap(NSImage.init(contentsOf:)) ?? NSImage()
-        sign.size = NSSize(width: 20, height: 20)
-        sign.isTemplate = !isHeard
-        return sign
+        XdiveBrandMark.image(size: 20, template: !isHeard)
     }
 }
 

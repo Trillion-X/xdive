@@ -2,6 +2,7 @@ import AppKit
 import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
+import XdiveRoomKit
 
 /// "Check for Updates..." and the opt-in daily check. It asks, tells, and offers the download.
 /// Nothing runs until the user clicks or turns the daily check on, and nothing installs by itself.
@@ -16,7 +17,7 @@ final class UpdateController: NSObject {
     /// Keeps the menu item current (set by the app delegate).
     var changed: () -> Void = {}
     /// Shows a question and returns the answer; a test answers for the user.
-    var ask: @MainActor (BigQuestionWords) async -> BigQuestionAnswer = { await BigQuestionWindow.ask($0) { BigQuestionThing.icon(NSApp.applicationIconImage) }.answer }
+    var ask: @MainActor (BigQuestionWords) async -> BigQuestionAnswer = { await BigQuestionWindow.ask($0) { BigQuestionThing.icon(XdiveBrandMark.image()) }.answer }
     var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
     private var timer: Timer?
 

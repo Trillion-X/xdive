@@ -179,6 +179,29 @@ struct EveryScreenPictures {
     static let steps = [step("say \"search for Jev\"", "Heard \"search for Jev\"", .done), step("click search field", "Clicked the search field", .done),
                         step("type \"Jev\"", "Typed \"Jev\"", .done), step("press Search", "Press Search", .waiting), step("done \"Check\"", "Check the results", .todo)]
 
+    @Test func menuBarBrandMark() async throws {
+        for listening in [false, true] {
+            try await draw("menu-bar-mark--\(listening ? "listening" : "idle")", .none,
+                           size: CGSize(width: 80, height: 24)) {
+                MenuBarMarkPicture(listening: listening)
+            }
+        }
+    }
+
+    private struct MenuBarMarkPicture: View {
+        @Environment(\.colorScheme) private var scheme
+        let listening: Bool
+
+        var body: some View {
+            Image(nsImage: StatusIcon.image(isHeard: listening))
+                .renderingMode(listening ? .original : .template)
+                .resizable().interpolation(.high).frame(width: 20, height: 20)
+                .foregroundStyle(scheme == .dark ? .white : .black)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(scheme == .dark ? Color(white: 0.15) : Color(white: 0.95))
+        }
+    }
+
     // MARK: The panel in the menu bar
 
     @Test func thePanel() async throws {
@@ -698,13 +721,10 @@ struct EveryScreenPictures {
                 try write(NSBitmapImageRep(cgImage: picture), "first-minute--\(id)--\(dark ? "dark" : "light")")
             }
         }
-        // The test runner has no app bundle. Use the icon installed by bundle.sh.
-        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let icon = try #require(NSImage(contentsOf: app.appendingPathComponent("Resources/AppIcon.icns")))
         func ask(_ name: String, _ words: BigQuestionWords, field: String? = nil, text: String = "") async throws {
             try await draw(name, .none) {
                 BigQuestion(words, field: field.map { BigQuestionField($0, text: .constant(text)) }, isStill: true) { _ in }
-                    thing: { if field == nil { BigQuestionThing.icon(icon) } else { BigQuestionThing.face("Ada") } } choice: { EmptyView() }
+                    thing: { if field == nil { BigQuestionThing.icon(XdiveBrandMark.image()) } else { BigQuestionThing.face("Ada") } } choice: { EmptyView() }
             }
         }
         try await ask("question--name", BigQuestionWords("What do you want to call Ada?", press: "Save", later: "Cancel"), field: "A name", text: "Ada")

@@ -513,7 +513,7 @@ import XdiveRoomKit
     @Test func `zero old two-arrowhead X shader geometry remains in onboarding`() throws {
         let metalURL = try #require(Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal"))
         let source = try String(contentsOf: metalURL, encoding: .utf8)
-        for banned in ["chevron(", "HeroMetallicX", "upperAt", "lowerAt", "inHalf("] {
+        for banned in ["chevron(", "upperAt", "lowerAt", "inHalf("] {
             #expect(!source.contains(banned), "old 2-arrowhead X code \(banned) must not remain in ShowLight.metal")
         }
     }

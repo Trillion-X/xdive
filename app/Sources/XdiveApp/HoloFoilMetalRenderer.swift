@@ -271,7 +271,7 @@ final class HoloFoilMetalRenderer: @unchecked Sendable {
         return cgImage
     }
 
-    // The four rounded corners and layer order match draw-the-icon.swift.
+    // Draw each corner in order around the outside of the card.
     private static func drawCursors(in ctx: CGContext) {
         let cursor = CGMutablePath()
         cursor.move(to: CGPoint(x: 0.1433, y: 0.1461))

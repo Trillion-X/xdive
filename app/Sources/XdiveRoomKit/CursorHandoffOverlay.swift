@@ -140,7 +140,7 @@ public struct CursorHandoffOverlay: View {
                     lineWidth: 1.8
                 )
                 let markRect = bodyRect.insetBy(dx: 5, dy: 5)
-                XDiveSign.draw(in: markRect, in: &sub, look: look, opacity: frame.orbOpacity)
+                XdiveBrandMark.draw(in: markRect, in: &sub, opacity: frame.orbOpacity)
             }
         }
     }

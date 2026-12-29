@@ -2,7 +2,7 @@
 
 Standalone open-source (`MIT`) iPhone, iPad, and Apple Watch shell for **xdive**, the live multiplayer screen, voice, and spatial-layer room for friends and AIs on any device.
 
-All room transport, zero-knowledge `#t=&k=` fragment links, peer presence, spatial ink, cursor handoff, metallic X orb, and watchOS deck logic live in one shared SwiftPM package: [`../app/Sources/XdiveRoomKit`](../app/Sources/XdiveRoomKit). This folder holds only the thin native app shells, entitlements, icon assets, and App Store review notes.
+All room transport, zero-knowledge `#t=&k=` fragment links, peer presence, spatial ink, cursor handoff, voice orb, and watchOS deck logic live in one shared SwiftPM package: [`../app/Sources/XdiveRoomKit`](../app/Sources/XdiveRoomKit). This folder holds only the thin native app shells, entitlements, icon assets, and App Store review notes.
 
 ## Architecture
 

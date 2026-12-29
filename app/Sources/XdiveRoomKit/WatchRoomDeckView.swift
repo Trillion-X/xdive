@@ -153,7 +153,7 @@ public struct WatchRoomDeckView: View {
                         .foregroundStyle(look.dangerColor)
                 }
             } else {
-                XDiveSignView()
+                XdiveBrandMark()
                     .opacity(0.55)
                     .frame(width: 28, height: 28)
                 Text("No pending approvals")

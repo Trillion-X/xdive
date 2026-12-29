@@ -61,6 +61,8 @@ do
   mkdir -p "$DEST/$(dirname "$item")"
   cp -R "$item" "$DEST/$item"
 done
+# Dereference the room viewer's link to the app's source before packaging it.
+cp -L share-live-screens-and-surfaces/show/xdive-mark.png "$DEST/share-live-screens-and-surfaces/show/xdive-mark.png"
 
 # Compiled libraries ship in Contents/Frameworks, so build outputs are left out here.
 named() {

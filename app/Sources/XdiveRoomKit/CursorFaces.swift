@@ -31,14 +31,7 @@ public final class CursorFaces: @unchecked Sendable {
         public init(who: Who, tip: CGPoint, tall: CGFloat) { (self.who, self.tip, self.tall) = (who, tip, tall) }
     }
 
-    public static let shared = CursorFaces(shipped())
-
-    /// Where the sheet is: in Contents/Resources of the finished app, in the app itself on a phone or a watch, and beside the program for
-    /// `swift build` and `swift test`. Never through SwiftPM's own lookup, which stops the app on every Mac but the one that built it.
-    private static func shipped() -> URL? {
-        let folders = [Bundle.main.resourceURL, Bundle.main.bundleURL, Bundle(for: CursorFaces.self).bundleURL.deletingLastPathComponent()]
-        return folders.lazy.compactMap { $0.flatMap { Bundle(url: $0.appendingPathComponent("xdive_XdiveRoomKit.bundle"))?.url(forResource: "faces", withExtension: nil) } }.first
-    }
+    public static let shared = CursorFaces(XdiveRoomKitResources.url("faces"))
 
     private struct File: Decodable {
         struct Cell: Decodable { let `in`: [Double]; let at: [Double]?; let size: [Double]? }

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // tools/share-live-screens-and-surfaces/test/surface.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -502,6 +503,14 @@ test('end-to-end live signaling server: Host publishes 2 surfaces + WebRTC offer
     const html = await htmlRes.text();
     assert.match(html, /xdive Live Share/);
     assert.match(html, /\/assets\/viewer\.js/);
+    assert.match(html, /rel="icon"[^>]+href="\/assets\/xdive-mark\.png"/);
+    assert.match(html, /<img class="brand-mark" src="\/assets\/xdive-mark\.png"/);
+    assert.match(html, /<img class="empty-mark" src="\/assets\/xdive-mark\.png"/);
+    const mark = await fetch(`${url}/assets/xdive-mark.png`);
+    assert.equal(mark.status, 200);
+    assert.equal(mark.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await mark.arrayBuffer()),
+      readFileSync(new URL('../show/xdive-mark.png', import.meta.url)));
     const jsRes = await fetch(`${url}/assets/viewer.js`);
     assert.equal(jsRes.status, 200);
     const js = await jsRes.text();

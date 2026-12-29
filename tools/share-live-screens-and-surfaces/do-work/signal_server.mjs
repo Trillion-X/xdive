@@ -36,6 +36,7 @@ import { makeLastWayIn, resolveRoomIceCredentials } from './turn_credentials.mjs
 import { checkRoomPass, mayOpenRoom, readRoomPassRules } from './room_pass.mjs';
 import { fingerprintOf, personSigned } from './person_key.mjs';
 
+const BRAND_MARK_PATH = new URL('../show/xdive-mark.png', import.meta.url);
 const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
 const VIEWER_JS_PATH = new URL('../show/viewer.js', import.meta.url);
 const SCREEN_LAYER_JS_BUILT_PATH = new URL('../../screens/show/built/screen-layer-host.js', import.meta.url);
@@ -698,6 +699,17 @@ export function createSignalServer({
       }
 
       // Static assets served with strict `script-src 'self'` CSP
+      if (req.method === 'GET' && path === '/assets/xdive-mark.png') {
+        const mark = readFileSync(BRAND_MARK_PATH);
+        res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
+          'content-type': 'image/png',
+          'cache-control': 'no-cache',
+        });
+        res.end(mark);
+        logFinish(200);
+        return;
+      }
       if (req.method === 'GET' && path === '/assets/viewer.js') {
         sendJs(res, viewerJsProvider());
         logFinish(200);

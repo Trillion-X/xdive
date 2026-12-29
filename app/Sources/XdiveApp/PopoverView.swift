@@ -1,6 +1,7 @@
 import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
+import XdiveRoomKit
 import SwiftUI
 import TrillionScreens
 
@@ -2811,7 +2812,7 @@ struct PopoverView: View {
 
     var brainProblem: some View {
         HStack(spacing: Theme.Space.s12) {
-            XdiveMark(size: 24)
+            XdiveBrandMark(size: 24)
             Text(verbatim: connectionWords).font(T.headline).foregroundStyle(P.ink)
                 .fixedSize(horizontal: false, vertical: true)
             if let title = connectionButton {

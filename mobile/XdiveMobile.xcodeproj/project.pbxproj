@@ -6,6 +6,22 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXAggregateTarget section */
+		4CE5071061F2ECC0B842D33D /* XdiveBrandIcons */ = {
+			isa = PBXAggregateTarget;
+			buildConfigurationList = F5CAD30F60358543964F9DB7 /* Build configuration list for PBXAggregateTarget "XdiveBrandIcons" */;
+			buildPhases = (
+				816EDCDA0B61592511385596 /* Generate xDive app icon */,
+			);
+			dependencies = (
+			);
+			name = XdiveBrandIcons;
+			packageProductDependencies = (
+			);
+			productName = XdiveBrandIcons;
+		};
+/* End PBXAggregateTarget section */
+
 /* Begin PBXBuildFile section */
 		26EEA0568F91FD5B5A9BB7F1 /* XdiveTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 1B9466F61D42F38D123A30FB /* XdiveTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		321694AF0A12460BDE27193D /* XdiveRoomKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9C30FE84CD9D3DE638FC355F /* XdiveRoomKit */; };
@@ -30,12 +46,26 @@
 			remoteGlobalIDString = 548FBF26742BD2D84DAAA419;
 			remoteInfo = XdiveWatch;
 		};
+		924F5E17277E1A2748C1CC6E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 45FF68C32C98F57FF2D10DE3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4CE5071061F2ECC0B842D33D;
+			remoteInfo = XdiveBrandIcons;
+		};
 		D9D4377748131E3891CD1D68 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 45FF68C32C98F57FF2D10DE3 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = 755996A5C165A74C7F4DD3D0;
 			remoteInfo = XdiveTunnel;
+		};
+		ECA484FF534FF2A176AD923E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 45FF68C32C98F57FF2D10DE3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4CE5071061F2ECC0B842D33D;
+			remoteInfo = XdiveBrandIcons;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -200,6 +230,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				2F0DB92C318707D661AAD0EC /* PBXTargetDependency */,
 			);
 			name = XdiveWatch;
 			packageProductDependencies = (
@@ -241,6 +272,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				0215B2C80690322F3CA94BB8 /* PBXTargetDependency */,
 				8282E9359247E328FA09BA2E /* PBXTargetDependency */,
 				50CE585784D8320C2ACC3391 /* PBXTargetDependency */,
 			);
@@ -294,6 +326,7 @@
 			projectRoot = "";
 			targets = (
 				AEE02E206A5BFA8D5DC86BFE /* Xdive */,
+				4CE5071061F2ECC0B842D33D /* XdiveBrandIcons */,
 				755996A5C165A74C7F4DD3D0 /* XdiveTunnel */,
 				548FBF26742BD2D84DAAA419 /* XdiveWatch */,
 			);
@@ -318,6 +351,31 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		816EDCDA0B61592511385596 /* Generate xDive app icon */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../app/Sources/XdiveRoomKit/Resources/xdive-mark.png",
+				"$(SRCROOT)/../app/scripts/make_icon.py",
+				"$(SRCROOT)/../app/scripts/draw-the-icon.swift",
+			);
+			name = "Generate xDive app icon";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Shared/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "python3 \"$SRCROOT/../app/scripts/make_icon.py\" --mobile";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		1DC7829A75E177673487E3A7 /* Sources */ = {
@@ -347,6 +405,16 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		0215B2C80690322F3CA94BB8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4CE5071061F2ECC0B842D33D /* XdiveBrandIcons */;
+			targetProxy = 924F5E17277E1A2748C1CC6E /* PBXContainerItemProxy */;
+		};
+		2F0DB92C318707D661AAD0EC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4CE5071061F2ECC0B842D33D /* XdiveBrandIcons */;
+			targetProxy = ECA484FF534FF2A176AD923E /* PBXContainerItemProxy */;
+		};
 		50CE585784D8320C2ACC3391 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 548FBF26742BD2D84DAAA419 /* XdiveWatch */;
@@ -379,6 +447,14 @@
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
+		};
+		75088E2EE207A47E532035CD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				SDKROOT = macosx;
+			};
+			name = Release;
 		};
 		82ACE5AD7865754CDDD70EEF /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -597,6 +673,14 @@
 			};
 			name = Release;
 		};
+		F24A53A97FB68D5C36B19CA3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -632,6 +716,15 @@
 			buildConfigurations = (
 				9FA13F61FFD79120D77F3A46 /* Debug */,
 				D42FB83566E6416144BB9F0F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F5CAD30F60358543964F9DB7 /* Build configuration list for PBXAggregateTarget "XdiveBrandIcons" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F24A53A97FB68D5C36B19CA3 /* Debug */,
+				75088E2EE207A47E532035CD /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
