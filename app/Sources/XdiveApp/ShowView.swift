@@ -23,7 +23,7 @@ struct ShowPicture: View {
         // Fade ground daylight shaft out cleanly at t >= 55 so the t = 60 waiting ring preserves the exact desktop-visibility calibration,
         // and yield whenever `LightOn` spotlights an off-center subject so there is strictly one light.
         let waitFade = now.time > 54.0 ? max(0, 1 - (now.time - 54.0) / 1.5) : 1.0
-        let spotYield = 1 - 0.85 * (now.spotlight.map { $0.share * $0.yieldsDaylight } ?? 0)
+        let spotYield = 1 - 0.85 * (now.spotlight.map { $0.blur * $0.yieldsDaylight } ?? 0)
         let daylight = now.trio.daylight * hallFade * waitFade * spotYield
         ZStack(alignment: .topLeading) {
             // Painted warm daylight shaft + ground pool pouring down from the torn sky hole.

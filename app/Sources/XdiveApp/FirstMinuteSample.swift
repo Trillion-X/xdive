@@ -159,7 +159,7 @@ import XdiveCore
         if let window = guide.macWindows.first {
             sheet.settings(window, eyes: guide.minute.beat == .eyes, add: guide.world.asksWhichApps)
         }
-        let stepDaylight = now.trio.daylight * (1 - 0.88 * steps.shade)
+        let stepDaylight = now.trio.daylight * steps.daylight
         return sheet.picture(now, soft: steps.soft, atLeast: steps.light.dark, shade: steps.shade, ZStack(alignment: .topLeading) {
             ShowSkyHoleView(layer: .daylightGround, stageSize: size, holeOpen: now.trio.holeOpen, daylight: stepDaylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
@@ -176,30 +176,23 @@ import XdiveCore
     /// One moment of the film before the steps, over their desktop. `waited`: so long it has waited there for their click.
     static func film(at time: Double, waited: Double? = nil, isCalm: Bool = false, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
         guard let sheet = Sheet(size, desk: desk, isDark: isDark, scale: scale) else { return nil }
-        var now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam", isCalm: isCalm, motion: LivingCursorAssets.motion)
+        let (shown, veil) = isCalm ? sheet.show.still(at: time, veil: 0) : (time, 0)
+        var spotMotion = LightOnMotion(MacLook.current.rows(), isCalm: isCalm)
+        let dt = 1.0 / 60.0
+        let warmupStart = max(0, shown - 2.0)
+        var cursor = warmupStart
+        while cursor < shown - dt * 0.5 {
+            var prior = ShowNow(sheet.show, at: cursor, alive: cursor, on: sheet.stage, name: "Sam", isCalm: isCalm, motion: LivingCursorAssets.motion)
+            _ = ShowTheatre.applyFilmSpotlight(to: &prior, motion: &spotMotion, corner: .zero, by: dt)
+            cursor += dt
+        }
+        var now = ShowNow(sheet.show, at: shown, alive: shown, on: sheet.stage, name: "Sam", isCalm: isCalm, motion: LivingCursorAssets.motion)
+        now.dim(by: veil)
         now.waited = waited
         if now.hall != nil { sheet.light.hang(ShowDesks.pictures(sheet.show, stage: sheet.stage, wallpaper: desk, windows: [], isDark: isDark)) }
-        let soft: LightOnNow
-        let dark: Double
-        let shade: Double
-        if let spot = now.spotlight, spot.share > 0.002 {
-            if let frame = spot.frame {
-                var spotMotion = LightOnMotion(MacLook.current.rows(), isCalm: true)
-                spotMotion.go(to: [LitThing(frame, corner: spot.corner)], by: 100)
-                var current = spotMotion.now
-                current.share = max(now.light.soft, spot.share)
-                soft = current
-                dark = now.light.dark
-                shade = spot.share
-                now.light.dark = max(0, 1 - (1 - dark) / max(1 - soft.share * shade * dark, 0.001))
-            } else {
-                (soft, dark, shade) = (LightOnNow(share: max(now.light.soft, spot.share)), 0, 0)
-            }
-        } else {
-            (soft, dark, shade) = (LightOnNow(share: now.light.soft), 0, 0)
-        }
+        let (soft, dark, shade) = ShowTheatre.applyFilmSpotlight(to: &now, motion: &spotMotion, corner: .zero, by: max(shown - cursor, dt))
         return sheet.picture(now, soft: soft, atLeast: dark, shade: shade, ZStack {
-            ShowPicture(show: sheet.show, now: now, isStill: true)
+            ShowPicture(show: sheet.show, now: now, isStill: true).opacity(1 - now.veil)
             ShowCue(cue: sheet.show.cue, now: now, isCalm: isCalm)
             ShowButton(button: sheet.show.button, now: now) {}
         }.environment(\.macLook, .stage).environment(\.colorScheme, .dark))

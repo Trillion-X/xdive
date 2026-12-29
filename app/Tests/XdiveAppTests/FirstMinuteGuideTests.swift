@@ -661,9 +661,9 @@ import XdiveCore
         let there = try #require(world.somebody.map { CGPoint(x: $0.at.midX, y: $0.at.midY) })
         #expect(goal.light.on == there && abs(there.x - 735) < 1 && goal.lit.isEmpty, "whoever is here comes into the light, wherever they were before")
         var light = StepsLight(after: film, isLit: false)
-        #expect(light.light.dark == 0 && light.mark.seen == 0)
+        #expect(light.light.dark == 0 && light.mark.seen == 0 && light.daylight == 0, "steps start with zero ground daylight so the film handoff never snaps")
         for at in 1...240 { light.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit) }
-        #expect(abs(light.light.dark - goal.light.dark) < 0.01 && hypot(light.light.on.x - there.x, light.light.on.y - there.y) < 1 && light.mark.seen > 0.99)
+        #expect(abs(light.light.dark - goal.light.dark) < 0.01 && hypot(light.light.on.x - there.x, light.light.on.y - there.y) < 1 && light.mark.seen > 0.99 && light.daylight > 0.98)
         light.rise(at: 4)
         var sawMorph = false
         for at in 241...(240 + Int(StepsLight.day * 60) + 1) {
@@ -671,7 +671,18 @@ import XdiveCore
             if light.markBlend > 0.5 && light.mark.seen > 0.5 { sawMorph = true }
         }
         #expect(sawMorph, "flying home into the menu bar morphs the painted trio into the canonical faceless mark")
-        #expect(light.light.dark < 0.01 && light.soft.share < 0.01 && light.mark.seen == 0 && hypot(light.mark.at.x - home.x, light.mark.at.y - home.y) < 1, "the mark is in its icon, and the desktop is as it was")
+        #expect(light.light.dark < 0.01 && light.soft.share < 0.01 && light.mark.seen == 0 && light.daylight < 0.01 && hypot(light.mark.at.x - home.x, light.mark.at.y - home.y) < 1, "the mark is in its icon, and the desktop is as it was")
+
+        // Reduce Motion: rising fades the mark calmly in place instead of flying across the screen.
+        var calm = StepsLight(after: film, isLit: true, isCalm: true)
+        for at in 1...60 { calm.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit) }
+        let startAt = calm.mark.at
+        calm.rise(at: 1)
+        for at in 61...150 {
+            calm.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit)
+            #expect(calm.mark.at == startAt && calm.markBlend == 0, "Reduce Motion keeps the mark stationary while fading out")
+        }
+        #expect(calm.mark.seen == 0)
     }
 
     /// When a tour comes next it never gets lighter, and the last picture of the steps is the first one of the tour.
@@ -718,7 +729,9 @@ import XdiveCore
             }
         }
         _ = pass(before, 240)
+        #expect(light.daylight > 0.98)
         least = pass(asks, 120).min() ?? 0
+        #expect(light.daylight < 0.15, "center daylight shaft yields smoothly when LightOn spotlights System Settings")
         #expect(least > min(before.light.dark, asks.light.dark) - 0.02 && light.on.now.lit.map(\.frame.width).allSatisfy { abs($0 - 480) < 1 })
         #expect((pass(before, 120).min() ?? 0) > min(before.light.dark, asks.light.dark) - 0.02)
         #expect(light.soft.share > 0.99 && light.soft.lit.isEmpty && light.shade < 0.01, "under the lamp alone the desktop is only soft")
