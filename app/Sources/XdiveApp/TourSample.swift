@@ -253,7 +253,7 @@ import XdiveCore
                 Text(file.name).font(.system(size: 12, weight: .medium)).foregroundStyle(.white).shadow(radius: 2)
             }.frame(width: file.rect.width, height: file.rect.height).offset(x: file.rect.minX, y: file.rect.minY)))
         }
-        draw(paint(Image(nsImage: StatusIcon.image(running: false)).renderingMode(.template).foregroundStyle(.white).frame(width: icon.width, height: icon.height).offset(x: icon.minX, y: icon.minY)))
+        draw(paint(Image(nsImage: StatusIcon.image()).renderingMode(.template).foregroundStyle(.white).frame(width: icon.width, height: icon.height).offset(x: icon.minX, y: icon.minY)))
         if let view = world.view { draw(paint(view)) }
         draw(page.makeImage().flatMap { lit.dark(at: now).over($0, area: all, isDark: isDark, atLeast: guide.look.dark) })
         draw(page.makeImage().flatMap { light.picture(lit.picture(on: all, at: now), over: $0, scale: 1) })

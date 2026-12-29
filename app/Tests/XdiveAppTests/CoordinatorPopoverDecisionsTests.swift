@@ -267,19 +267,9 @@ struct CoordinatorPopoverDecisionsTests {
                 "popover with pending decision card must stay <= 420pt, got \(pendingHost.preferredContentSize.height)")
     }
 
-    @Test func menuBarStatusIconStaysPureXWithZeroDotsWhenDecisionsWait() throws {
-        let activity = MenuBarActivity(label: .idle, microphoneOpen: false)
-        #expect(StatusIcon.hasPendingIndicator(pendingDecisionsCount: 0) == false)
-        #expect(StatusIcon.hasPendingIndicator(pendingDecisionsCount: 2) == false)
+    @Test func whatWaitsStandsInTheSignsWords() {
         #expect(StatusIcon.pendingTooltip(peerName: "Alec", pendingCount: 1) == "Alec: 1 decision ready to review.")
         #expect(StatusIcon.pendingTooltip(peerName: "Alec", pendingCount: 3) == "Alec: 3 decisions ready to review.")
-
-        let idleImg = StatusIcon.image(activity: activity, status: .connected, pendingDecisionsCount: 0)
-        let pendingImg = StatusIcon.image(activity: activity, status: .connected, pendingDecisionsCount: 2)
-        #expect(idleImg.isTemplate == true)
-        #expect(pendingImg.isTemplate == true)
-        #expect(idleImg.tiffRepresentation == pendingImg.tiffRepresentation,
-                "menu-bar X icon must never draw a dot of any color")
     }
 
     @Test func popoverResizeBoundsAndPersistenceClampReloadAndKeepCaretAnchored() throws {

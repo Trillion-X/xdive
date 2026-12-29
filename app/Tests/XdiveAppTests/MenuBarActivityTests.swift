@@ -8,8 +8,6 @@ import Testing
     let activity = MenuBarActivity(label: BuddyState(label: "Listening"), microphoneOpen: false)
     #expect(activity.displayLabel == .idle)
     #expect(!activity.isActive)
-    #expect(StatusIcon.image(running: activity.isActive).isTemplate)
-    #expect(StatusIcon.dot(for: activity, status: .connected) == .none)
 }
 
 @Test(arguments: [BuddyState.idle, .listening])
@@ -17,8 +15,6 @@ func openMicShowsListeningEvenBeforeBrainUpdatesLabel(label: BuddyState) {
     let activity = MenuBarActivity(label: label, microphoneOpen: true)
     #expect(activity.displayLabel == .listening)
     #expect(activity.isActive)
-    #expect(StatusIcon.dot(for: activity, status: .connected) == .none)
-    #expect(StatusIcon.image(activity: activity, status: .connected).isTemplate)
 }
 
 @Test(arguments: [BuddyState.thinking, .working, .waiting])
@@ -34,20 +30,30 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(closed.displayLabel == .paused)
     #expect(!closed.isActive)
     #expect(open.isActive)
-    #expect(StatusIcon.dot(for: closed, status: .connected) == .none)
-    #expect(StatusIcon.image(activity: closed, status: .connected).isTemplate)
 }
 
-@Test func statusIconAlwaysRendersPureSystemTemplateWithoutDot() {
-    let idle = MenuBarActivity(label: .idle, microphoneOpen: false)
-    let active = MenuBarActivity(label: .working, microphoneOpen: true)
-    #expect(StatusIcon.dot(for: idle, status: .unreachable("down")) == .none)
-    #expect(StatusIcon.dot(for: idle, status: .connecting) == .none)
-    #expect(StatusIcon.dot(for: idle, status: .off) == .none)
-    #expect(StatusIcon.dot(for: active, status: .connected) == .none)
-    #expect(StatusIcon.image(dot: .none).isTemplate)
-    #expect(StatusIcon.image(running: true).isTemplate)
-    #expect(StatusIcon.image(activity: active, status: .connected).isTemplate)
+/// Nothing else on the screen has to say that the microphone is open: the sign has its own colors then, and one color otherwise. Never a dot.
+@MainActor @Test func theSignHasItsColorsWhileSomebodyHearsThem() throws {
+    func colorful(_ image: NSImage) throws -> Int {
+        let drawn = NSBitmapImageRep(data: try #require(image.tiffRepresentation))
+        let all = try #require(drawn)
+        return (0..<all.pixelsHigh).reduce(0) { sum, y in sum + (0..<all.pixelsWide).filter { x in all.colorAt(x: x, y: y).map { $0.alphaComponent > 0.5 && $0.saturationComponent > 0.5 } ?? false }.count }
+    }
+    let quiet = StatusIcon.image(), heard = StatusIcon.image(isHeard: true)
+    #expect(quiet.isTemplate && !heard.isTemplate && quiet.size == heard.size)
+    #expect(try colorful(quiet) == 0)
+    #expect(try colorful(heard) > 1_000)
+
+    let state = AppState(store: try #require(UserDefaults(suiteName: "ai.xdive.tests.sign")))
+    var changes = 0
+    state.hearingChanged = { changes += 1 }
+    #expect(!state.menuBarActivity.microphoneOpen)
+    state.listening = true
+    #expect(state.menuBarActivity.microphoneOpen)
+    state.isMicMuted = true
+    #expect(!state.menuBarActivity.microphoneOpen, "muted: nothing they say is heard")
+    state.showWhoHears()
+    #expect(changes > 0)
 }
 
 @Test func themeIsDarkDistinguishesLightAquaFromDarkAqua() throws {
@@ -57,19 +63,12 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(Theme.isDark(dark), "dark Aqua must resolve as dark")
 }
 
-@Test func concentricRadiusLadderAndXdiveVectorLogoGeometry() {
+@Test func concentricRadiusLadder() {
     // Strict screen-look concentric corner invariants: outer - gap == inner
     #expect(Theme.Radius.card == Theme.Radius.nested(in: Theme.Radius.popover, gap: Theme.Space.popoverPadding))
     #expect(Theme.Radius.field == Theme.Radius.nested(in: Theme.Radius.popover, gap: Theme.Space.popoverPadding))
     #expect(Theme.Radius.segment == Theme.Radius.nested(in: Theme.Radius.field, gap: 3))
     #expect(Theme.Radius.innerControl == Theme.Radius.nested(in: Theme.Radius.field, gap: 6))
-
-    // Geometric xdive Dive-X vector logo scales cleanly at menu-bar (18pt) and header (36pt) sizes
-    let small = XdiveLogoShape().path(in: CGRect(x: 0, y: 0, width: 18, height: 18)).boundingRect
-    let large = XdiveLogoShape().path(in: CGRect(x: 0, y: 0, width: 36, height: 36)).boundingRect
-    #expect(!small.isEmpty && small.width > 10 && small.height > 10)
-    #expect(abs(large.width - small.width * 2) < 0.01)
-    #expect(abs(large.height - small.height * 2) < 0.01)
 }
 
 @Test func controlSocketPathUsesActiveBrainPortThenURLThenFallback() {

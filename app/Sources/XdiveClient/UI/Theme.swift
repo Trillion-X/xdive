@@ -966,37 +966,3 @@ extension View {
         modifier(FloatingSurface(shape: shape, material: material))
     }
 }
-
-/// Crisp geometric `xdive` vector monogram on a 24×24 coordinate grid:
-/// an upper downward dive chevron (`V`) mirrored by a lower chevron (`^`)
-/// separated by a razor-sharp waist gap to form a kinetic geometric `X`.
-/// Scales cleanly from 16pt menu-bar template icons up to large brand marks.
-public struct XdiveLogoShape: Shape {
-    public init() {}
-
-    public static let upperChevronPoints: [(CGFloat, CGFloat)] = [
-        (3.6, 3.2), (8.0, 3.2), (12.0, 7.4), (16.0, 3.2), (20.4, 3.2), (12.0, 12.0),
-    ]
-
-    public static let lowerChevronPoints: [(CGFloat, CGFloat)] = [
-        (3.6, 20.8), (12.0, 12.0), (20.4, 20.8), (16.0, 20.8), (12.0, 16.6), (8.0, 20.8),
-    ]
-
-    public func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 24
-        let sy = rect.height / 24
-        func pt(_ raw: (CGFloat, CGFloat)) -> CGPoint {
-            CGPoint(x: rect.minX + raw.0 * sx, y: rect.minY + raw.1 * sy)
-        }
-        var path = Path()
-        for polygon in [Self.upperChevronPoints, Self.lowerChevronPoints] {
-            guard let first = polygon.first else { continue }
-            path.move(to: pt(first))
-            for raw in polygon.dropFirst() {
-                path.addLine(to: pt(raw))
-            }
-            path.closeSubpath()
-        }
-        return path
-    }
-}

@@ -1775,7 +1775,7 @@ final class AppState: ObservableObject {
 
     var menuBarActivity: MenuBarActivity {
         let effectiveLabel: BuddyState = status == .connected && !(listeningOff && label == .listening) ? label : .idle
-        return MenuBarActivity(label: effectiveLabel, microphoneOpen: listening || live || isHeardInRoom)
+        return MenuBarActivity(label: effectiveLabel, microphoneOpen: (listening || live || isHeardInRoom) && !isClosed)
     }
 
     /// A capture change takes effect on a fresh session.
@@ -4168,6 +4168,7 @@ final class AppState: ObservableObject {
 
     /// Who hears them stands on the screen for as long as the microphone is open, whatever else they have hidden. While they draw with it closed,
     /// it says that nobody does, before they have said a whole sentence to somebody.
+    var hearingChanged: () -> Void = {}
     @MainActor func showWhoHears() {
         let next = whoHearsNow
         if let id = hearsTrouble?.actorID, next?.isOpen != true || next?.who != [id] { hearsTrouble = nil }
@@ -4176,6 +4177,7 @@ final class AppState: ObservableObject {
             if next?.isOpen != true { clearSpeech() }
             overlay.model.hears = next
         }
+        hearingChanged()
         // Up to 3 hearers stay where they can be seen; more than 3 or while drawing shows no cursor wave.
         overlay.cursors.hear = !overlay.model.isPenOut ? next.flatMap { (1 ... 3).contains($0.who.count) ? $0.who : nil } ?? [] : []
         overlay.syncHearsPlace()

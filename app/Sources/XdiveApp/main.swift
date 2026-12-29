@@ -288,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.autosaveName = CommandBox.statusItemAutosaveName
         item.button?.appearance = nil
         item.button?.window?.appearance = nil
-        item.button?.image = StatusIcon.image(running: false)
+        item.button?.image = StatusIcon.image()
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
         item.button?.sendAction(on: .rightMouseUp)  // The local monitor owns left presses, including replica icons.
@@ -316,6 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
             }
+        state.hearingChanged = { [weak self] in DispatchQueue.main.async { self?.refreshIndicator() } }
         state.showDisclosure = { [weak self] in MainActor.assumeIsolated { _ = self?.askToSee.ask() } }
         state.showMeRound = { [weak self] in
             self?.settingsWindow?.close()
@@ -1370,7 +1371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.length = NSStatusItem.squareLength
         b.title = ""
         b.imagePosition = .imageOnly
-        b.image = StatusIcon.image(activity: activity, status: state.status, pendingDecisionsCount: pendingCount)
+        b.image = StatusIcon.image(isHeard: activity.microphoneOpen)
         listenItem.title = state.listeningOff ? "Resume listening" : "Pause listening"
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
@@ -1655,9 +1656,7 @@ enum AppWindows {
     }
 }
 
-/// Menu-bar icon: crisp geometric `xdive` twin-chevron dive-X vector mark.
-/// Always rendered as a pure macOS template image (`isTemplate = true`) with zero dot
-/// so macOS automatically matches light and dark menu bars on every Space/display.
+/// xDive's sign in the menu bar.
 enum StatusIcon {
     static let down: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
 
@@ -1678,27 +1677,6 @@ enum StatusIcon {
     /// begins inside the bar loses its first line.
     static func menuPlace(under icon: CGRect, visible: CGRect) -> CGPoint { CGPoint(x: icon.minX, y: min(icon.minY - 4, visible.maxY)) }
 
-    enum Dot: Equatable {
-        case none
-
-        var color: NSColor? { nil }
-    }
-
-    static func dot(for activity: MenuBarActivity, status: ConnectionStatus) -> Dot {
-        _ = (activity, status)
-        return .none
-    }
-
-    static func image(activity: MenuBarActivity, status: ConnectionStatus) -> NSImage {
-        _ = (activity, status)
-        return image(dot: .none)
-    }
-
-    static func hasPendingIndicator(pendingDecisionsCount: Int) -> Bool {
-        _ = pendingDecisionsCount
-        return false
-    }
-
     /// Nil while nobody is awake.
     static func whoIsConnected(_ actors: [ActorSeen]) -> String? {
         let count = ActiveActors.awake(actors).count
@@ -1710,41 +1688,14 @@ enum StatusIcon {
         return "\(peerName): \(pendingCount) \(noun) ready to review."
     }
 
-    /// Always renders the pure system-template Dive-X mark with zero dots of any color.
-    static func image(activity: MenuBarActivity, status: ConnectionStatus, pendingDecisionsCount: Int) -> NSImage {
-        _ = pendingDecisionsCount
-        return image(activity: activity, status: status)
-    }
-
-    static func image(running: Bool) -> NSImage {
-        _ = running
-        return image(dot: .none)
-    }
-
-    static func image(dot: Dot = .none) -> NSImage {
-        _ = dot
-        let size = NSSize(width: 18, height: 18)
-        let img = NSImage(size: size, flipped: true) { _ in
-            let inset: CGFloat = 2.0
-            let scale: CGFloat = (18.0 - inset * 2.0) / 24.0
-            func pt(_ raw: (CGFloat, CGFloat)) -> NSPoint {
-                NSPoint(x: inset + raw.0 * scale, y: inset + raw.1 * scale)
-            }
-            let glyph = NSBezierPath()
-            for polygon in [XdiveLogoShape.upperChevronPoints, XdiveLogoShape.lowerChevronPoints] {
-                guard let first = polygon.first else { continue }
-                glyph.move(to: pt(first))
-                for raw in polygon.dropFirst() {
-                    glyph.line(to: pt(raw))
-                }
-                glyph.close()
-            }
-            NSColor.black.setFill()
-            glyph.fill()
-            return true
-        }
-        img.isTemplate = true
-        return img
+    /// The three cursors: in one color that follows the menu bar, and in their own colors for as long as somebody hears the person.
+    /// It never has a dot.
+    static func image(isHeard: Bool = false) -> NSImage {
+        let name = isHeard ? "xdive-sign.png" : "xdive-sign-one-color.png"
+        let sign = Bundle.xdiveClient.file(name, in: "mac-look-app").flatMap(NSImage.init(contentsOf:)) ?? NSImage()
+        sign.size = NSSize(width: 20, height: 20)
+        sign.isTemplate = !isHeard
+        return sign
     }
 }
 
