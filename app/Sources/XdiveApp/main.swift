@@ -1577,7 +1577,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for voice in state.voices {
                 let choice = NSMenuItem(title: voice.label, action: seat == nil ? #selector(pickAgentVoice(_:)) : #selector(pickSeatVoice(_:)), keyEquivalent: "")
                 choice.target = self
-                choice.representedObject = seat.map { [$0.key, voice.id] } ?? [agent, voice.id]
+                choice.representedObject = seat.map { ($0.key, voice) as Any } ?? [agent, voice.id]
                 choice.state = voice.id == current ? .on : .off
                 choices.addItem(choice)
             }
@@ -1593,10 +1593,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.setVoice(pick[1], of: pick[0])
     }
 
-    /// A seat's voice: saved on the brain's seat (seats.set), so the next line and every later session keep it.
+    /// A seat's voice, as one of the engine whose voices the menu showed.
     @objc func pickSeatVoice(_ sender: NSMenuItem) {
-        guard let pick = sender.representedObject as? [String], pick.count == 2 else { return }
-        state.session?.setSeat(pick[0], voice: pick[1])
+        guard let (key, voice) = sender.representedObject as? (String, VoiceChoice) else { return }
+        Task { @MainActor in await state.setVoice(voice.id, from: voice.engine, ofAI: key) }
     }
 
     /// Rename a seat: the name is what the AI says and what the cursor shows (1 to 40 characters).

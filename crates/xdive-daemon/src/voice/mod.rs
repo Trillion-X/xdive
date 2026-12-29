@@ -35,6 +35,7 @@ pub mod speaker_gate;
 pub mod speaks_with;
 pub mod stt_registry;
 pub mod thinks_with;
+pub(crate) mod traits;
 pub mod turn_pipeline;
 
 use crate::endpoint_cfg::{own_server_address, your_server_elsewhere};
@@ -760,6 +761,8 @@ pub struct VoiceRuntime {
     speaking: Arc<speaks_with::Now>,
     /// Who couldn't hear at the last try.
     hearing: Arc<hears_with::Now>,
+    /// Counts up with every turn that is answered and every stop. An answer to an older one is out of date.
+    turns: AtomicU64,
     ai_interruption_mode: RwLock<AiInterruptionModePolicy>,
     voice_stack_gen: AtomicU64,
     silero: OnceLock<Arc<SileroVadModel>>,
@@ -827,6 +830,7 @@ impl VoiceRuntime {
             tts_echo,
             speaking: Arc::default(),
             hearing: Arc::default(),
+            turns: AtomicU64::new(0),
             ai_interruption_mode: RwLock::new(initial_mode),
             voice_stack_gen: AtomicU64::new(crate::state::now_epoch_ms().max(1) as u64),
             silero: OnceLock::new(),
@@ -901,7 +905,15 @@ impl VoiceRuntime {
 
     /// Who says a line now. It is read from the settings each time, so a new pick counts from the next line on.
     pub fn speaker(&self) -> speaks_with::Speaker {
-        let settings = read_coordinator_config_at(&self.config_path);
+        self.speaker_with(None)
+    }
+
+    /// The same with this engine picked, whichever one is.
+    pub(crate) fn speaker_with(&self, engine: Option<&str>) -> speaks_with::Speaker {
+        let mut settings = read_coordinator_config_at(&self.config_path);
+        if let Some(engine) = engine {
+            settings["tts_engine_id"] = json!(engine);
+        }
         speaks_with::Speaker::of(&self.speaking_engines(), &settings, Arc::clone(&self.tts_echo), Arc::clone(&self.speaking))
     }
 
@@ -935,8 +947,13 @@ impl VoiceRuntime {
 
     /// Nobody goes on: neither an answer that is still on its way nor the line that is said now.
     pub fn be_quiet(&self) {
-        fast_reply::cancel_active_voice_turns();
+        self.cancel_active_voice_turns();
         self.stop_speaking();
+    }
+
+    /// Whatever is answered now is out of date: no later step of it is taken.
+    pub(crate) fn cancel_active_voice_turns(&self) -> u64 {
+        self.turns.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     pub fn turn_profile(&self) -> TurnReleaseProfile {

@@ -689,10 +689,10 @@ fn rollback_active_speculative_epochs(
     out
 }
 
-/// What the app is told anew for: who is there, what they are called, and how they are right now. Not what they work on, which
+/// What the app is told anew for: who is there, what they are called and sound like, and how they are right now. Not what they work on, which
 /// changes every two seconds, so that a face under the pointer never flickers.
 fn what_counts_as_a_change(actors: &Value) -> Value {
-    let of = |row: &Value| ["id", "name", "status", "speaking", "rests", "at_work"].map(|field| row[field].clone());
+    let of = |row: &Value| ["id", "name", "voice", "status", "speaking", "rests", "at_work"].map(|field| row[field].clone());
     actors.as_array().into_iter().flatten().map(|row| json!(of(row))).collect()
 }
 
@@ -1921,7 +1921,7 @@ fn handle_binary_frame(
                     eprintln!("[voice] barge_in_check louder_ms={louder_ms} silenced_by=somebody");
                     cancel_active_interjection(&sess.active_interjection_cancel, "voice_barge_in");
                     turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
-                    crate::voice::fast_reply::cancel_active_voice_turns();
+                    state.voice_runtime().cancel_active_voice_turns();
                     tts_playing.store(false, Ordering::Release);
                     audio_cap.accept_barge_in();
                     state.voice_runtime().be_quiet();
@@ -2169,7 +2169,11 @@ fn handle_text_frame(
             let live = sess.disclosed_voice.as_ref();
             let goes_to = voice_rt.goes_to_with(live);
             let voice_local = goes_to["voice"].is_null();
-            let voices = voice_rt.speaker().voices();
+            let speaker = voice_rt.speaker();
+            let mut voices = speaker.voices();
+            for voice in &mut voices {
+                voice["engine"] = json!(speaker.engine());
+            }
             let mut created_data = json!({
                 "session": sess.session_id,
                 "session_id": sess.session_id,
@@ -2932,7 +2936,9 @@ fn handle_text_frame(
             if let Some(key) = data.get("key").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
                 let mut patch = data.as_object().cloned().unwrap_or_default();
                 patch.insert("lock_as_user".to_string(), Value::Bool(true));
-                let _ = state.rename_peer_identity(key, &patch);
+                if let Err(refused) = state.rename_peer_identity(key, &patch) {
+                    send_envelope(tx, "error", Some(&sess.session_id), started, json!({ "code": "seat", "message": refused.message() }));
+                }
             }
             let actors = state.list_actors(None)["actors"].clone();
             send_envelope(
@@ -6126,7 +6132,7 @@ mod tests {
         thread::spawn(move || {
             for mut line in door.incoming().flatten() {
                 let (mut asked, mut piece) = (Vec::new(), [0u8; 4096]);
-                while !asked.ends_with(b"}") {
+                while !asked.ends_with(b"}") && !asked.starts_with(b"GET ") {
                     match line.read(&mut piece) {
                         Ok(read) if read > 0 => asked.extend_from_slice(&piece[..read]),
                         _ => break,
@@ -6336,6 +6342,21 @@ mod tests {
         assert!(events["events"].as_array().unwrap().iter().any(|row| row["text"] == spoken["input"]));
         talk.gets("live.stop", json!({}));
         server.join().unwrap();
+    }
+
+    /// The app sends it along with a pick.
+    #[test]
+    fn every_voice_on_the_list_says_who_speaks_with_it() {
+        let talk = Talk::new("Hello");
+        let (url, _) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", |_| (200, json!({ "voices": ["ada", "bea"] }).to_string().into_bytes()));
+        let engines = ["one", "two"].map(|id| json!({ "id": id, "default_base_url": url }));
+        fs::write(talk.dir.join("custom-voice-engines.json"), json!({ "tts_engines": engines }).to_string()).unwrap();
+        for engine in ["one", "two"] {
+            talk.state.configure_voice_stack(json!({ "tts_engine_id": engine }).as_object().unwrap(), None).unwrap();
+            let said = greeting(&talk.state, None, &[]).into_iter().find(|row| row["type"] == "session.created").unwrap();
+            let says: Vec<[&Value; 2]> = said["data"]["voices"].as_array().unwrap().iter().map(|voice| [&voice["id"], &voice["engine"]]).collect();
+            assert_eq!(json!(says), json!([["ada", engine], ["bea", engine]]));
+        }
     }
 
     #[test]
@@ -6695,6 +6716,19 @@ mod tests {
         assert_eq!(told.iter().map(|said| (&said["text"], &said["final"])).collect::<Vec<_>>(), [(&json!(""), &json!(true))]);
     }
 
+    #[test]
+    fn the_person_is_told_when_an_ai_cannot_have_a_voice() {
+        let mut talk = Talk::new("Hello.");
+        talk.state.identities().keep_voices_said("pretend", &[json!({ "id": "v1" }), json!({ "id": "v2" })]);
+        let emma = talk.comes("Emma", "turn");
+        talk.gets("seats.set", json!({ "key": emma, "voice": "v2" }));
+        assert!(talk.sent("error").is_empty());
+        talk.gets("seats.set", json!({ "key": emma, "voice": "gone" }));
+        let told = talk.sent("error");
+        assert!(told.len() == 1 && told[0]["message"].as_str().unwrap().contains("no voice called gone"), "{told:?}");
+        assert_eq!(talk.state.voices_now(&[emma.clone()])[&emma].id, "v2");
+    }
+
     /// Another program on this computer opens a session, too. It isn't the person, so its words are nobody's.
     #[test]
     fn only_the_persons_own_app_speaks_for_them() {
@@ -7003,5 +7037,7 @@ mod tests {
         assert_ne!(row(true, false, ""), row(false, true, ""));
         assert_ne!(row(false, false, ""), row(false, true, ""));
         assert_eq!(row(false, true, "a"), row(false, true, "b"));
+        let sounds = |voice: &str| what_counts_as_a_change(&json!([{ "id": "t3:drew", "name": "Drew", "voice": voice }]));
+        assert_ne!(sounds("v1"), sounds("v2"), "another engine was picked, and the menu checks another voice");
     }
 }

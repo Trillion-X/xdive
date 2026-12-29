@@ -812,6 +812,7 @@ final class AppState: ObservableObject {
         store.onGoesTo = { [weak self] in self?.hear(goesTo: $0) }
         store.onLiveChange = { [weak self] in self?.liveVoiceChanged(goesTo: $0) }
         store.onChangedByOther = { [weak self] in self?.voiceStackChangedByOther($0) }
+        store.onVoices = { [weak self] in self?.voices = $0 }
         store.onForgottenKeys = { [weak self] accounts in
             guard let self else { return }
             for account in accounts where account.hasPrefix(BrainLaunch.serverKeys) {
@@ -1292,8 +1293,31 @@ final class AppState: ObservableObject {
     }
     /// The voice the person chose for the one who is here. The service keeps it, also for what they say while no session is open.
     func setVoice(_ voice: String, of actor: ActorSeen) {
-        setVoice(voice, of: actor.name)
-        Task { @MainActor [weak self] in _ = await self?.postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice]) }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if await setVoice(voice, from: nil, ofAI: actor.canonicalKey ?? actor.id) { setVoice(voice, of: actor.name) }
+        }
+    }
+    /// `engine` is the one whose voices they saw, and the voice holds with that one. Nil is the one that speaks now. False: it wasn't kept.
+    @MainActor
+    @discardableResult
+    func setVoice(_ voice: String, from engine: String?, ofAI key: String) async -> Bool {
+        var pick = ["voice": voice]
+        pick["engine"] = engine
+        var isKept = await postPeerIdentity(key, pick)
+        // The service can take longer than the app waits, and keep it all the same.
+        if !isKept { isKept = await voiceNow(of: key)?.hasSuffix(voice) == true }
+        NoticeFeed.shared.voiceWasSaved(isKept)
+        return isKept
+    }
+    /// The voice an AI speaks with now, as the service says it.
+    @MainActor
+    private func voiceNow(of key: String) async -> String? {
+        var request = URLRequest(url: ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors"))
+        request.timeoutInterval = 3
+        guard let (data, _) = try? await performPeerHTTPRequest(request), let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = said["actors"] as? [[String: Any]] else { return nil }
+        return Self.parseActors(from: rows).first { $0.id == key || $0.canonicalKey == key }?.voice
     }
     /// Behind a locked screen nobody can see who hears them, so nobody does. What listens all the time goes on with the unlocking.
     func screenLocked(_ isLocked: Bool) {
@@ -2560,7 +2584,7 @@ final class AppState: ObservableObject {
         s.events.error = { [weak self] e in
             guard let self else { return }
             if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
-            self.triggerSoundCue(.agentError)
+            if e.code != "other_voice" { self.triggerSoundCue(.agentError) }  // the line was said, only with another voice
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)

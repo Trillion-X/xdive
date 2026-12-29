@@ -426,6 +426,27 @@ struct EqualPeerPopoverTests {
         #expect(path.removingPercentEncoding == "/api/peers/\(key)/identity", "\(path)")
     }
 
+    /// The voice goes along with the engine whose list the person saw. The service can keep it and answer too late.
+    @Test func aVoiceIsOnlyLostWhenTheServiceSaysSo() async throws {
+        let (state, store, suite) = try makeIsolatedState()
+        defer { store.removePersistentDomain(forName: suite) }
+        var sent: [String: String]?, now = "x-af_bea", answers = true
+        state.peerTransport = { req in
+            guard req.httpMethod == "POST" else {
+                return (Data(#"{"actors": [{"id": "mcp_1", "canonical_key": "t3:1", "name": "Ada", "voice": "\#(now)"}]}"#.utf8), self.makeHTTPResponse(url: req.url!))
+            }
+            sent = req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
+            if !answers { throw URLError(.timedOut) }
+            return (Data(), self.makeHTTPResponse(url: req.url!))
+        }
+        #expect(await state.setVoice("af_ada", from: "one", ofAI: "t3:1") && sent == ["voice": "af_ada", "engine": "one"])
+        answers = false
+        #expect(await state.setVoice("af_ada", from: nil, ofAI: "t3:1") == false && sent == ["voice": "af_ada"])
+        now = "x-af_ada"
+        #expect(await state.setVoice("af_ada", from: nil, ofAI: "t3:1"))
+        #expect(await state.setVoice("x-af_ada", from: nil, ofAI: "mcp_1"))
+    }
+
     /// What the service refuses isn't shown as kept: the old value comes back, and the person reads why.
     @Test func whatIsNotKeptGoesBackAndIsSaid() async throws {
         let (state, store, suite) = try makeIsolatedState()

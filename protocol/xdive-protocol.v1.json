@@ -2490,6 +2490,16 @@
               },
               "default": {
                 "type": "boolean"
+              },
+              "engine": {
+                "type": "string",
+                "description": "who speaks with it: a voice picked for an agent holds with this one"
+              },
+              "sex": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
               }
             }
           }

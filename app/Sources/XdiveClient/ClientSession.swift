@@ -915,12 +915,9 @@ public final class ClientSession {
         send(EventType.voicesSet, ["agents": agents])
     }
 
-    /// Rename a seat and/or give it another voice (seats.set). Only the parts given are changed.
-    public func setSeat(_ key: String, name: String? = nil, voice: String? = nil) {
-        var body: [String: String] = ["key": key]
-        if let name { body["name"] = name }
-        if let voice { body["voice"] = voice }
-        send(EventType.seatsSet, body)
+    /// Rename a seat (seats.set).
+    public func setSeat(_ key: String, name: String) {
+        send(EventType.seatsSet, ["key": key, "name": name])
     }
 
     /// Ask the brain to type `text` into the focused field. It runs as a
@@ -1480,8 +1477,8 @@ public final class ClientSession {
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
                 let short = CompanionNotice.error(code: e.code, message: e.message).short
-                // Nobody can speak, but what is being done goes on.
-                if e.code == "voice" { overlay?.model.say(short) } else { overlay?.model.showError(short) }
+                // Nobody can speak, or with another voice, but what is being done goes on.
+                if ["voice", "other_voice"].contains(e.code) { overlay?.model.say(short) } else { overlay?.model.showError(short) }
                 events.error(e)
             }
         default:

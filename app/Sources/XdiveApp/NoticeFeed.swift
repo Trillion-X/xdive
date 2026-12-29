@@ -133,6 +133,12 @@ final class NoticeFeed {
         put([NoticeRecord(id: "voice:problem", kind: "ai-failed", title: "xdive", detail: words, at: now(), read: false)])
     }
 
+    /// Once a later one is saved, there is nothing to do about the one that wasn't. Any other trouble with a voice stays.
+    func voiceWasSaved(_ isSaved: Bool) {
+        let notSaved = "That voice wasn't saved. Try it again or pick another one."
+        if !isSaved { voiceProblem(notSaved) } else if held("voice:problem")?.detail == notSaved { center.forget(ids: ["voice:problem"]) }
+    }
+
     /// The person's answer was not taken: somebody was faster, its time ran out, or it did not reach the service.
     func answerNotTaken(_ id: String, stillAsked: Bool) {
         guard var row = held("needs:\(id)") else { return }
