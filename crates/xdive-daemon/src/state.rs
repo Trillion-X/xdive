@@ -3925,12 +3925,17 @@ impl DaemonState {
 
         // A voice holds for the engine it is chosen with, so it has to be one of that one's.
         let chosen = new_voice.map(|voice| {
-            let speaker = self.voice_runtime().speaker();
+            // The one they saw it with, also when another one was picked meanwhile.
+            let seen_with = body.get("engine").and_then(Value::as_str).map(str::trim).filter(|engine| !engine.is_empty());
+            let (now, speaker) = (self.voice_runtime().speaker(), self.voice_runtime().speaker_with(seen_with));
             let engine = speaker.engine().ok_or_else(|| DaemonError::BadRequest("Nobody can speak on this computer.".to_string()))?;
+            if seen_with.is_some_and(|seen_with| seen_with != engine) {
+                return Err(DaemonError::BadRequest("The voice you picked isn't there any more.".to_string()));
+            }
             let find = |offered: &[Value]| if offered.is_empty() { Some(voice.to_string()) } else { crate::voice::speaks_with::named(voice, offered) };
             let id = find(&self.offered_by(&speaker, engine)).or_else(|| find(&self.ask_for_voices(&speaker, engine)));
             let id = id.ok_or_else(|| DaemonError::BadRequest(format!("{} has no voice called {voice}.", speaker.name().unwrap_or(engine))))?;
-            Ok::<_, DaemonError>((engine.to_string(), id))
+            Ok::<_, DaemonError>((engine.to_string(), id, now.engine() == Some(engine)))
         }).transpose()?;
 
         let chat = self.chats.key_of(trimmed);
@@ -3947,8 +3952,8 @@ impl DaemonState {
                 .identities
                 .rename_identity(key, new_name, pinned, provider, lock_as_user)
                 .map_err(DaemonError::BadRequest)?;
-            if let Some((engine, voice)) = &chosen {
-                self.identities.choose_voice(&ident.canonical_key, engine, voice, true).map_err(DaemonError::Internal)?;
+            if let Some((engine, voice, speaks_now)) = &chosen {
+                self.identities.choose_voice(&ident.canonical_key, engine, voice, *speaks_now).map_err(DaemonError::Internal)?;
             }
             self.chats.changed(&ident);
             self.call_them_by_name();

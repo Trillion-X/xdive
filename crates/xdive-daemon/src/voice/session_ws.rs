@@ -2169,7 +2169,11 @@ fn handle_text_frame(
             let live = sess.disclosed_voice.as_ref();
             let goes_to = voice_rt.goes_to_with(live);
             let voice_local = goes_to["voice"].is_null();
-            let voices = voice_rt.speaker().voices();
+            let speaker = voice_rt.speaker();
+            let mut voices = speaker.voices();
+            for voice in &mut voices {
+                voice["engine"] = json!(speaker.engine());
+            }
             let mut created_data = json!({
                 "session": sess.session_id,
                 "session_id": sess.session_id,
@@ -6338,6 +6342,21 @@ mod tests {
         assert!(events["events"].as_array().unwrap().iter().any(|row| row["text"] == spoken["input"]));
         talk.gets("live.stop", json!({}));
         server.join().unwrap();
+    }
+
+    /// The app sends it along with a pick.
+    #[test]
+    fn every_voice_on_the_list_says_who_speaks_with_it() {
+        let talk = Talk::new("Hello");
+        let (url, _) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", |_| (200, json!({ "voices": ["ada", "bea"] }).to_string().into_bytes()));
+        let engines = ["one", "two"].map(|id| json!({ "id": id, "default_base_url": url }));
+        fs::write(talk.dir.join("custom-voice-engines.json"), json!({ "tts_engines": engines }).to_string()).unwrap();
+        for engine in ["one", "two"] {
+            talk.state.configure_voice_stack(json!({ "tts_engine_id": engine }).as_object().unwrap(), None).unwrap();
+            let said = greeting(&talk.state, None, &[]).into_iter().find(|row| row["type"] == "session.created").unwrap();
+            let says: Vec<[&Value; 2]> = said["data"]["voices"].as_array().unwrap().iter().map(|voice| [&voice["id"], &voice["engine"]]).collect();
+            assert_eq!(json!(says), json!([["ada", engine], ["bea", engine]]));
+        }
     }
 
     #[test]

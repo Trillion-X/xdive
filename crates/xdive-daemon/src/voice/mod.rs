@@ -905,7 +905,15 @@ impl VoiceRuntime {
 
     /// Who says a line now. It is read from the settings each time, so a new pick counts from the next line on.
     pub fn speaker(&self) -> speaks_with::Speaker {
-        let settings = read_coordinator_config_at(&self.config_path);
+        self.speaker_with(None)
+    }
+
+    /// The same with this engine picked, whichever one is.
+    pub(crate) fn speaker_with(&self, engine: Option<&str>) -> speaks_with::Speaker {
+        let mut settings = read_coordinator_config_at(&self.config_path);
+        if let Some(engine) = engine {
+            settings["tts_engine_id"] = json!(engine);
+        }
         speaks_with::Speaker::of(&self.speaking_engines(), &settings, Arc::clone(&self.tts_echo), Arc::clone(&self.speaking))
     }
 

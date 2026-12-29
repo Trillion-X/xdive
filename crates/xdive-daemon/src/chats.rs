@@ -2175,8 +2175,13 @@ mod tests {
         engines.pick(&state, "two");
         assert_eq!(say(&state, Some(client), None), "v2", "a man's voice too");
         assert_eq!(say(&state, Some(client), Some("v1")), "v1", "with this one nobody chose");
+        // The person saw the first one's list, and by now the second one speaks.
+        let choose = |voice: &str, engine: &str| state.rename_peer_identity(client, json!({ "voice": voice, "engine": engine }).as_object().unwrap());
+        choose("x-am_ed", "one").unwrap();
+        assert!(choose("x-am_ed", "gone").is_err() && choose("v1", "one").is_err());
+        assert_eq!(say(&state, Some(client), None), "v2");
         engines.pick(&state, "one");
-        assert_eq!(say(&state, Some(client), None), "x-bm_gus");
+        assert_eq!(say(&state, Some(client), None), "x-am_ed");
         engines.heard(0);
         engines.heard(1);
     }
