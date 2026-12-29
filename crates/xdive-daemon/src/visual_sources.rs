@@ -13,6 +13,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -583,17 +584,61 @@ impl Drop for SharedChildGuard {
     }
 }
 
+/// Per-syscall non-blocking peek (`MSG_PEEK | MSG_DONTWAIT`) that never mutates `O_NONBLOCK`
+/// on the underlying file description shared with the frame writer thread.
 fn peer_disconnected(stream: &TcpStream) -> bool {
     let mut probe = [0u8; 1];
-    let _ = stream.set_nonblocking(true);
-    let gone = match stream.peek(&mut probe) {
-        Ok(0) => true,
-        Ok(_) => false,
-        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
-        Err(_) => true,
+    let n = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            probe.as_mut_ptr().cast::<libc::c_void>(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
     };
-    let _ = stream.set_nonblocking(false);
-    gone
+    if n == 0 {
+        return true;
+    }
+    if n > 0 {
+        return false;
+    }
+    let err = std::io::Error::last_os_error();
+    !matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+    )
+}
+
+fn spawn_stream_watchdog(
+    stream: &TcpStream,
+    state: Arc<DaemonState>,
+    shutdown: Arc<AtomicBool>,
+    stop_flag: Arc<AtomicBool>,
+    child_slot: Arc<Mutex<Option<Child>>>,
+    data_dir: PathBuf,
+    source_id: String,
+    token: String,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let probe_stream = stream.try_clone()?;
+    std::thread::Builder::new()
+        .name("xdive-src-watchdog".to_string())
+        .spawn(move || {
+            while !stop_flag.load(Ordering::Acquire) {
+                if shutdown.load(Ordering::Relaxed)
+                    || peer_disconnected(&probe_stream)
+                    || state
+                        .visual_sources()
+                        .validate_lease(&state, &data_dir, &source_id, &token)
+                        .is_err()
+                {
+                    stop_flag.store(true, Ordering::Release);
+                    SharedChildGuard::kill_now(&child_slot);
+                    let _ = probe_stream.shutdown(std::net::Shutdown::Both);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
 }
 
 fn find_look_from_here_script() -> Option<String> {
@@ -622,6 +667,130 @@ fn write_mjpeg_frame(stream: &mut TcpStream, jpeg: &[u8]) -> std::io::Result<()>
     stream.write_all(jpeg)?;
     stream.write_all(b"\r\n")?;
     stream.flush()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_own_computer_with_watchdog<F>(
+    stream: &mut TcpStream,
+    state: &Arc<DaemonState>,
+    shutdown: &Arc<AtomicBool>,
+    data_dir: &Path,
+    source_id: &str,
+    token: &str,
+    comp: &OwnComputerEntry,
+    spawn_wd: F,
+) where
+    F: FnOnce(
+        &TcpStream,
+        Arc<DaemonState>,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+        Arc<Mutex<Option<Child>>>,
+        PathBuf,
+        String,
+        String,
+    ) -> std::io::Result<std::thread::JoinHandle<()>>,
+{
+    let Some(ssh) = comp.ssh.as_ref().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let mut cmd = Command::new(&ssh[0]);
+    cmd.args(&ssh[1..]);
+    if let Some(reader) = comp.reader.as_deref() {
+        cmd.arg(reader);
+    } else {
+        let Some(script) = find_look_from_here_script() else {
+            return;
+        };
+        let entry = json!({ "screen": true }).to_string();
+        let remote_cmd = ["python3", "-I", "-u", "-c", &script, &entry]
+            .into_iter()
+            .map(shell_single_quote)
+            .collect::<Vec<_>>()
+            .join(" ");
+        cmd.arg(remote_cmd);
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    let (Some(mut child_in), Some(child_out)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    };
+    let child_slot = Arc::new(Mutex::new(Some(child)));
+    let _guard = SharedChildGuard(Arc::clone(&child_slot));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+
+    // Fail closed if watchdog setup (socket clone or thread spawn) fails: never enter blocking reads unguarded.
+    let Ok(watchdog) = spawn_wd(
+        stream,
+        Arc::clone(state),
+        Arc::clone(shutdown),
+        Arc::clone(&stop_flag),
+        Arc::clone(&child_slot),
+        data_dir.to_path_buf(),
+        source_id.to_string(),
+        token.to_string(),
+    ) else {
+        stop_flag.store(true, Ordering::Release);
+        SharedChildGuard::kill_now(&child_slot);
+        drop(_guard);
+        return;
+    };
+
+    let registry = state.visual_sources();
+    let mut reader = BufReader::new(child_out);
+    let ask_line = format!("{{\"edge\":{STREAM_EDGE_PX}}}\n");
+
+    while !shutdown.load(Ordering::Relaxed) && !stop_flag.load(Ordering::Acquire) {
+        if registry.validate_lease(state, data_dir, source_id, token).is_err() || peer_disconnected(stream) {
+            break;
+        }
+        let tick_start = Instant::now();
+        if child_in.write_all(ask_line.as_bytes()).is_err() || child_in.flush().is_err() {
+            break;
+        }
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        let Ok(meta) = serde_json::from_str::<Value>(&line) else {
+            break;
+        };
+        let pic_len = meta.get("picture").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if pic_len > 20 * 1024 * 1024 {
+            break;
+        }
+        if pic_len > 0 {
+            let mut buf = vec![0u8; pic_len];
+            if reader.read_exact(&mut buf).is_err() {
+                break;
+            }
+            if stop_flag.load(Ordering::Acquire)
+                || registry.validate_lease(state, data_dir, source_id, token).is_err()
+            {
+                break;
+            }
+            if write_mjpeg_frame(stream, &buf).is_err() {
+                break;
+            }
+        }
+        let elapsed = tick_start.elapsed();
+        if elapsed < Duration::from_millis(FRAME_INTERVAL_MS) {
+            std::thread::sleep(Duration::from_millis(FRAME_INTERVAL_MS) - elapsed);
+        }
+    }
+
+    stop_flag.store(true, Ordering::Release);
+    SharedChildGuard::kill_now(&child_slot);
+    drop(_guard);
+    let _ = watchdog.join();
 }
 
 pub fn handle_stream_mjpeg(
@@ -655,121 +824,16 @@ pub fn handle_stream_mjpeg(
 
     // Stream branch 1: Own Computer via lazy SSH look-from-here protocol
     if let Some(comp) = registry.find_own_computer(&data_dir, &source_id) {
-        let Some(ssh) = comp.ssh.as_ref().filter(|s| !s.is_empty()) else {
-            return;
-        };
-        let mut cmd = Command::new(&ssh[0]);
-        cmd.args(&ssh[1..]);
-        if let Some(reader) = comp.reader.as_deref() {
-            cmd.arg(reader);
-        } else {
-            let Some(script) = find_look_from_here_script() else {
-                return;
-            };
-            let entry = json!({ "screen": true }).to_string();
-            let remote_cmd = ["python3", "-I", "-u", "-c", &script, &entry]
-                .into_iter()
-                .map(shell_single_quote)
-                .collect::<Vec<_>>()
-                .join(" ");
-            cmd.arg(remote_cmd);
-        }
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let Ok(mut child) = cmd.spawn() else {
-            return;
-        };
-        let (Some(mut child_in), Some(child_out)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return;
-        };
-        let child_slot = Arc::new(Mutex::new(Some(child)));
-        let _guard = SharedChildGuard(Arc::clone(&child_slot));
-        let stop_flag = Arc::new(AtomicBool::new(false));
-
-        // Independent cancellation watchdog: detects TCP peer disconnect, lease revocation/expiry,
-        // or daemon shutdown within <= 150ms even when the SSH reader is stalled mid-line or mid-JPEG.
-        let watchdog = if let Ok(probe_stream) = stream.try_clone() {
-            let wd_state = Arc::clone(&state);
-            let wd_shutdown = Arc::clone(&shutdown);
-            let wd_stop = Arc::clone(&stop_flag);
-            let wd_child = Arc::clone(&child_slot);
-            let wd_dir = data_dir.clone();
-            let wd_source = source_id.clone();
-            let wd_token = token.clone();
-            std::thread::Builder::new()
-                .name("xdive-src-watchdog".to_string())
-                .spawn(move || {
-                    while !wd_stop.load(Ordering::Acquire) {
-                        if wd_shutdown.load(Ordering::Relaxed)
-                            || peer_disconnected(&probe_stream)
-                            || wd_state.visual_sources().validate_lease(&wd_state, &wd_dir, &wd_source, &wd_token).is_err()
-                        {
-                            wd_stop.store(true, Ordering::Release);
-                            SharedChildGuard::kill_now(&wd_child);
-                            let _ = probe_stream.shutdown(std::net::Shutdown::Both);
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                })
-                .ok()
-        } else {
-            None
-        };
-
-        let mut reader = BufReader::new(child_out);
-        let ask_line = format!("{{\"edge\":{STREAM_EDGE_PX}}}\n");
-
-        while !shutdown.load(Ordering::Relaxed) && !stop_flag.load(Ordering::Acquire) {
-            if registry.validate_lease(&state, &data_dir, &source_id, &token).is_err() || peer_disconnected(&stream) {
-                break;
-            }
-            let tick_start = Instant::now();
-            if child_in.write_all(ask_line.as_bytes()).is_err() || child_in.flush().is_err() {
-                break;
-            }
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            if stop_flag.load(Ordering::Acquire) {
-                break;
-            }
-            let Ok(meta) = serde_json::from_str::<Value>(&line) else {
-                break;
-            };
-            let pic_len = meta.get("picture").and_then(Value::as_u64).unwrap_or(0) as usize;
-            if pic_len > 20 * 1024 * 1024 {
-                break;
-            }
-            if pic_len > 0 {
-                let mut buf = vec![0u8; pic_len];
-                if reader.read_exact(&mut buf).is_err() {
-                    break;
-                }
-                if stop_flag.load(Ordering::Acquire)
-                    || registry.validate_lease(&state, &data_dir, &source_id, &token).is_err()
-                {
-                    break;
-                }
-                if write_mjpeg_frame(&mut stream, &buf).is_err() {
-                    break;
-                }
-            }
-            let elapsed = tick_start.elapsed();
-            if elapsed < Duration::from_millis(FRAME_INTERVAL_MS) {
-                std::thread::sleep(Duration::from_millis(FRAME_INTERVAL_MS) - elapsed);
-            }
-        }
-
-        stop_flag.store(true, Ordering::Release);
-        SharedChildGuard::kill_now(&child_slot);
-        drop(_guard);
-        if let Some(h) = watchdog {
-            let _ = h.join();
-        }
+        stream_own_computer_with_watchdog(
+            &mut stream,
+            &state,
+            &shutdown,
+            &data_dir,
+            &source_id,
+            &token,
+            &comp,
+            spawn_stream_watchdog,
+        );
         return;
     }
 
@@ -1109,6 +1173,124 @@ mod tests {
         drop(client3);
         t3.join().unwrap();
         assert!(desk_t0.elapsed() < Duration::from_secs(2), "idle AI desktop stream exited in {:?}", desk_t0.elapsed());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn watchdog_setup_failure_fails_closed_and_slow_consumer_pause_resume_disconnect_survives_peek() {
+        use std::net::TcpListener;
+
+        let tmp = temp_test_dir("wd-backpressure");
+        let pid_file = tmp.join("before-meta.pid");
+        // Reader that stalls BEFORE emitting any metadata line
+        let stall_before_meta = format!(
+            "import os, time; open({:?}, 'w').write(str(os.getpid())); time.sleep(30)",
+            pid_file.to_string_lossy()
+        );
+        // Steady reader emitting 64 KiB JPEGs so a paused consumer exerts backpressure while watchdog peeks
+        let steady_cmd = "import sys; jpg = b'\\xff\\xd8' + (b'\\x00' * 65532) + b'\\xff\\xd9'\nfor _ in sys.stdin:\n sys.stdout.write(f'{{\"picture\":{len(jpg)}}}\\n'); sys.stdout.flush()\n sys.stdout.buffer.write(jpg); sys.stdout.buffer.flush()\n";
+
+        std::fs::write(
+            tmp.join("computers.json"),
+            serde_json::to_string(&json!([
+                {
+                    "id": "stall-meta",
+                    "name": "Stall Before Meta",
+                    "ssh": ["/usr/bin/python3", "-I", "-u", "-c"],
+                    "screen": true,
+                    "reader": stall_before_meta
+                },
+                {
+                    "id": "steady-box",
+                    "name": "Steady Box",
+                    "ssh": ["/usr/bin/python3", "-I", "-u", "-c"],
+                    "screen": true,
+                    "reader": steady_cmd
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let state = make_state(&tmp);
+
+        // 1. Watchdog setup failure MUST return early and kill/reap the reader instead of blocking on read_line
+        let lease_fail = state
+            .visual_sources()
+            .issue_lease(&state, &tmp, "own-computer:stall-meta:screen", "record", Some(60_000))
+            .unwrap();
+        let tok_fail = lease_fail["lease_token"].as_str().unwrap().to_string();
+        let comp_fail = state.visual_sources().find_own_computer(&tmp, "own-computer:stall-meta:screen").unwrap();
+
+        let listener_f = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr_f = listener_f.local_addr().unwrap();
+        let _client_f = TcpStream::connect(addr_f).unwrap();
+        let (mut server_f, _) = listener_f.accept().unwrap();
+        let sd_f = Arc::new(AtomicBool::new(false));
+
+        let t0 = Instant::now();
+        stream_own_computer_with_watchdog(
+            &mut server_f,
+            &state,
+            &sd_f,
+            &tmp,
+            "own-computer:stall-meta:screen",
+            &tok_fail,
+            &comp_fail,
+            |_, _, _, _, _, _, _, _| Err(std::io::Error::new(std::io::ErrorKind::Other, "injected_watchdog_failure")),
+        );
+        assert!(t0.elapsed() < Duration::from_secs(2), "watchdog setup failure returned early in {:?}", t0.elapsed());
+        if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = raw.trim().parse::<i32>() {
+                assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "stalled reader PID {pid} must be reaped on watchdog setup failure");
+            }
+        }
+
+        // 2. Slow consumer pause -> resume -> disconnect: MSG_PEEK|MSG_DONTWAIT never breaks writer with WouldBlock
+        let lease_slow = state
+            .visual_sources()
+            .issue_lease(&state, &tmp, "own-computer:steady-box:screen", "record", Some(60_000))
+            .unwrap();
+        let tok_slow = lease_slow["lease_token"].as_str().unwrap().to_string();
+
+        let listener_s = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr_s = listener_s.local_addr().unwrap();
+        let mut client_s = TcpStream::connect(addr_s).unwrap();
+        client_s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let (server_s, _) = listener_s.accept().unwrap();
+
+        let sd_s = Arc::new(AtomicBool::new(false));
+        let st_s = Arc::clone(&state);
+        let t_slow = std::thread::spawn(move || {
+            handle_stream_mjpeg(server_s, st_s, sd_s, "own-computer:steady-box:screen".to_string(), tok_slow);
+        });
+
+        // Read first frame bytes
+        let mut chunk = [0u8; 4096];
+        let n1 = client_s.read(&mut chunk).unwrap();
+        assert!(n1 > 0, "received initial stream header/frame");
+
+        // Pause reading for 450ms while watchdog runs >=4 MSG_PEEK|MSG_DONTWAIT checks and writer pushes frames
+        std::thread::sleep(Duration::from_millis(450));
+
+        // Resume reading and verify stream is STILL alive and delivering fresh frames (no spurious WouldBlock death)
+        let mut resumed_bytes = 0usize;
+        for _ in 0..40 {
+            let n = client_s.read(&mut chunk).unwrap();
+            assert!(n > 0, "stream stayed alive after slow consumer pause");
+            resumed_bytes += n;
+            if resumed_bytes >= 128 * 1024 {
+                break;
+            }
+        }
+        assert!(resumed_bytes >= 128 * 1024, "resumed consumer received >= 2 frames ({resumed_bytes} bytes)");
+
+        // Now disconnect and verify clean exit within < 2s
+        let disc_t0 = Instant::now();
+        drop(client_s);
+        t_slow.join().unwrap();
+        assert!(disc_t0.elapsed() < Duration::from_secs(2), "slow consumer disconnect reaped in {:?}", disc_t0.elapsed());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
