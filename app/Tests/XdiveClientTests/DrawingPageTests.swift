@@ -125,7 +125,9 @@ import WebKit
         #expect(ids == kinds.map(\.rawValue))
         let painted: [String] = try await page.ask("[...document.querySelectorAll('g[data-mark-ref]')].map(g => g.dataset.markRef.split(':')[0])")
         #expect(Set(painted) == Set(ids))
-        #expect(page.told.filter { $0.type == "mark:operation" }.count == kinds.count)
+        // A cover is never saved: the app holds it, because it also keeps that place black for friends.
+        let saved = kinds.filter { $0 != .cover }.count
+        #expect(page.told.filter { $0.type == "mark:operation" }.count == saved)
         try await page.run("window.xdiveLayerBridge.toggleLayer('/workspace/pen/pen')")
         #expect(try await page.lines().isEmpty)
         try await page.run("window.xdiveLayerBridge.viewAllLayers()")
@@ -135,10 +137,17 @@ import WebKit
         let after = try await DrawingPage()
         let made: [Any] = try await page.ask("window.xdiveLayerBridge.unsaved()")
         try await after.run("window.xdiveLayerBridge.save(\(try #require(App.encodeJSON(made))))")
-        #expect(try await after.lines().count == painted.count)
+        #expect(try await after.lines().count == painted.filter { $0 != "cover" }.count)
         let count: Int = try await page.ask("window.xdiveLayerBridge.clearInk('pen', ['circle'])")
         #expect(count == 1)
+        // The page takes off what it keeps. The cover goes when the app lets go of it, never before.
         try await page.run("window.xdiveLayerBridge.clearInk('pen', [])")
+        #expect(try await page.lines().count == 1)
+        frames = []
+        #expect(day.marks.clear(by: "pen", ids: []) == 1)
+        day.pass(3)
+        #expect(day.marks.shown.isEmpty)
+        try await page.run("for (const rows of \(try #require(App.encodeJSON(frames)))) window.xdiveLayerBridge.inkFrame(rows)")
         #expect(try await page.lines().isEmpty)
     }
 
