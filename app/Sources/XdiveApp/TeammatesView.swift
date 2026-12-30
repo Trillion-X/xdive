@@ -198,7 +198,7 @@ struct OrganizedActorsView: View {
     }
 
     var body: some View {
-        let visible = Self.available(actors)
+        let visible = Self.available(actors, resting: true)
         if !visible.isEmpty {
             let ais = memory.keyed(visible)
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
