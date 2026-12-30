@@ -955,7 +955,7 @@ struct SettingsPrivacyPane: View {
             ForEach(windowPolicy.document.rules) { rule in
                 SettingsRow(
                     title: rule.label.isEmpty ? rule.id : rule.label,
-                    subtitle: rule.actorScope == "*" ? "Applies to everyone" : "Applies to \(rule.actorScope)"
+                    subtitle: "For " + (["*": "every AI and every friend", "owner_ai": "your own AIs", "guest": "friends you share with"][rule.actorScope] ?? rule.actorScope)
                 ) {
                     HStack(spacing: Theme.Space.s8) {
                         ScreenLookDropdown(
