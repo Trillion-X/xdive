@@ -306,7 +306,7 @@ public struct PeerCatalogGroup: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Decodes both grouped daemon `/api/peer-catalog` responses and flat `peers`/`actors` arrays.
+/// Decodes both grouped service `/api/peer-catalog` responses and flat `peers`/`actors` arrays.
 public struct PeerCatalogResponse: Codable, Sendable, Equatable {
     public var ok: Bool
     public var allowCustom: Bool
@@ -588,7 +588,7 @@ public enum SurfaceEdge: String, Codable, Sendable, Equatable, CaseIterable {
     }
 }
 
-/// Wire contract matching `xdive-daemon` `/v1/surfaces/cursor-handoff` and `xdive-cursors` DataChannel.
+/// Wire contract matching `xdive-service` `/v1/surfaces/cursor-handoff` and `xdive-cursors` DataChannel.
 public struct CursorHandoffEvent: Codable, Sendable, Equatable, Identifiable {
     public var handoffID: String
     public var roomID: String?

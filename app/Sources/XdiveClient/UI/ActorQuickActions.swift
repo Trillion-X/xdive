@@ -438,7 +438,7 @@ public enum ActiveActors {
                     return brand.rawValue
                 }
             }
-            // Check sessionTitle / name for explicit model family tokens when daemon left `model == nil`
+            // Check sessionTitle / name for explicit model family tokens when service left `model == nil`
             let combined = [actor.sessionTitle, actor.name]
                 .compactMap { $0?.lowercased() }
                 .joined(separator: " ")

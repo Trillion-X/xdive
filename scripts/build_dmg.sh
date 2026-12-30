@@ -114,10 +114,10 @@ ditto "$ROOT/app/build/xdive.app" "$APP"
 strip -S "$APP/Contents/MacOS/xdive"
 
 # ---------------------------------------------------------------- native engines
-step "Native Rust engines (Contents/Frameworks + xdive-daemon; no bundled Python)"
+step "Native Rust engines (Contents/Frameworks + xdive-service; no bundled Python)"
 rm -rf "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src"
 "$HOST_PY" "$HELPER" stage-native --app "$APP"
-[ ! -f "$APP/Contents/MacOS/xdive-daemon" ] || strip -S "$APP/Contents/MacOS/xdive-daemon"
+[ ! -f "$APP/Contents/MacOS/xdive-service" ] || strip -S "$APP/Contents/MacOS/xdive-service"
 [ ! -f "$APP/Contents/MacOS/xdive-local-session" ] || strip -S "$APP/Contents/MacOS/xdive-local-session"
 # Built every time, so the app never carries an old copy.
 ANE_PKG="$ROOT/tools/talk-to-my-ais-by-voice/do-work/coreml-ane"

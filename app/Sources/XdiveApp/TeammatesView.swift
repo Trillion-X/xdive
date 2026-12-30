@@ -12,7 +12,7 @@ enum TeammatesSelection {
     }
 
     /// Resolves `@Name` mentions in a typed message directly to connected peer actor IDs
-    /// so xdive steers peers over `actor_steer` / `xdive-daemon mcp` with zero LLM middleman.
+    /// so xdive steers peers over `actor_steer` / `xdive-service mcp` with zero LLM middleman.
     static func resolveMentionedActorIDs(in text: String, actors: [ActorSeen]) -> [String] {
         guard !actors.isEmpty, text.contains("@") else { return [] }
         var matched: [String] = []

@@ -506,7 +506,7 @@ public final class AppIcons: ObservableObject, @unchecked Sendable {
     private let reader = DispatchQueue(label: "ai.xdive.app-icons", qos: .userInitiated)
 
     /// `name` is what a place knows the app by: a row of `agent-harnesses.json`, a bundle id, or the name of a program or a
-    /// model. `maker` is whose it is, `bundleID` and `appPath` what the daemon found of it.
+    /// model. `maker` is whose it is, `bundleID` and `appPath` what the service found of it.
     public func source(of name: String, maker: String? = nil, bundleID: String? = nil, appPath: String? = nil) -> AppIconSource {
         let key = [name, maker, bundleID, appPath]
         lock.lock()
@@ -648,7 +648,7 @@ public struct ProviderLogoView: View {
         self.foreground = foreground
     }
 
-    /// An app of the "Open in" list, with what the daemon found of it.
+    /// An app of the "Open in" list, with what the service found of it.
     public init(harness item: InstalledHarnessItem, size: CGFloat = 18) {
         self.init(provider: item.id, maker: item.provider, size: size)
         bundleID = item.bundleId

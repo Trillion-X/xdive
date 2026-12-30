@@ -82,9 +82,9 @@ pub fn validate_vendor_name(vendor: &str) -> Result<&str> {
 }
 
 /// Format epoch seconds as `"YYYY-MM-DD HH:MM UTC"` (pure Rust Howard Hinnant civil calendar, zero deps).
-pub fn format_utc_ymdh_m(epoch_s: f64) -> String {
-    let secs = if epoch_s.is_finite() {
-        epoch_s.floor() as i64
+pub fn format_utc_ymdh_m(unix_seconds: f64) -> String {
+    let secs = if unix_seconds.is_finite() {
+        unix_seconds.floor() as i64
     } else {
         0
     };

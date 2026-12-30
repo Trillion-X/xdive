@@ -110,7 +110,7 @@ import XdiveCore
         let gateURL = tempDir.appendingPathComponent("gate.json")
         let gate = ToolRulesStore(fileURL: gateURL)
         let service = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../../crates/xdive-daemon/read-data/action-rules.json")
+            .appendingPathComponent("../../../crates/xdive-service/read-data/action-rules.json")
         struct ServiceRules: Decodable { let starter: ToolRulesDocument }
         #expect(try JSONDecoder().decode(ServiceRules.self, from: Data(contentsOf: service)).starter.rules == gate.rules)
         gate.setDecision(ruleID: "gate-payments", decision: ToolGateRuleItem.decisionOff)

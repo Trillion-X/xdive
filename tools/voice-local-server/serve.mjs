@@ -41,7 +41,7 @@
 //   7. Speed (V51): any positive speed, no ceiling or floor. The one rule is data (speedAt): a seat's own row,
 //      its groups' rows, then everyone's row, then its voice row, then 1. Canonical config lives under ~/.config/xdive/
 //      with read-only compat fallback to legacy ~/.config/freefall/.
-//   8. Playback (PR #40 V4.1 + V8): native non-blocking CoreAudio / AVFoundation persistent daemon (`coreaudio_player.swift`)
+//   8. Playback (PR #40 V4.1 + V8): native non-blocking CoreAudio / AVFoundation persistent service (`coreaudio_player.swift`)
 //      or non-blocking PCM HTTP streaming (`/v1/audio/speech/stream`) by default — never hard-requires blocking `afplay`.
 //   9. A line that has played on a device that may be in somebody's ear never goes on in the room: not when the device goes
 //      away in the middle of a sentence (coreaudio_player.swift), and not with the next sentence (private_uid).
@@ -209,7 +209,7 @@ export function stripWavHeader(buffer) {
   return { pcm: buffer.subarray(44), sampleRate, channels, bitsPerSample };
 }
 
-// Native persistent CoreAudio / AVFoundation player daemon (do-work/coreaudio_player.swift).
+// Native persistent CoreAudio / AVFoundation player service (do-work/coreaudio_player.swift).
 export function createCoreAudioBridge(cacheDir, launch = null) {
   const sourcePath = path.join(HERE, PLAYBACK.coreaudio.source);
   let child = null, starting = null, nextId = 1, epoch = 0, held = false;
@@ -694,7 +694,7 @@ export function sayAloud(playback, makeSound, text, asked, volume, whileListenin
           receipt.stopped = Boolean(result.stopped);
           receipt.error = result.error ?? null;
           receipt.error_code = result.error_code ?? null;
-          // A refused virtual output interrupted nothing: without a reason here the daemon tries the next output.
+          // A refused virtual output interrupted nothing: without a reason here the service tries the next output.
           receipt.interrupted_by = result.interrupted_by ?? (receipt.error && receipt.error_code !== 'virtual_unpinned' ? 'error' : null);
           const evidence = evaluateLocalAudibility({ ...result, request_volume: volume }, playback.backend, effectivePinned, privateOutput);
           if (!evidence.audible) failure ??= evidence;

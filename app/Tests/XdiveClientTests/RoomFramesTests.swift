@@ -7,13 +7,13 @@ private func outbound(_ json: String) throws -> RoomMessageOutData {
     try JSONDecoder().decode(RoomMessageOutData.self, from: Data(json.utf8))
 }
 
-@Test func aDaemonFrameReachesOnlyTheFriendItNames() throws {
+@Test func aServiceFrameReachesOnlyTheFriendItNames() throws {
     let message = try outbound(#"{"room_id":"room-1","to_actor":"maya","from_actor":"owen","lane":"cursor","payload":"c1"}"#)
     let people = [(id: "maya", checked: true), (id: "owen", checked: true)]
     #expect(RoomFrames.recipients(toActor: message.to_actor, people: people) == ["maya"])
 }
 
-@Test func aDaemonFrameForEveryoneReachesEveryCheckedFriend() throws {
+@Test func aServiceFrameForEveryoneReachesEveryCheckedFriend() throws {
     let message = try outbound(#"{"room_id":"room-1","to_actor":null,"lane":"control","payload":"d"}"#)
     let people = [(id: "maya", checked: true), (id: "owen", checked: true)]
     #expect(RoomFrames.recipients(toActor: message.to_actor, people: people) == ["maya", "owen"])

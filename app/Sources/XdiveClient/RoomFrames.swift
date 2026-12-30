@@ -19,7 +19,7 @@ struct RoomPersonLeftData: Encodable, Equatable {
     let removed: Bool
 }
 
-/// A message the daemon hands the app for friends. `from_actor` may be missing until the daemon sends it; the message
+/// A message the service hands the app for friends. `from_actor` may be missing until the service sends it; the message
 /// is still delivered, it is never dropped.
 public struct RoomMessageOutData: Decodable, Equatable, Sendable {
     public let room_id: String

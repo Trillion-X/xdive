@@ -16,6 +16,6 @@ other, with names, colours, icons, pins and folding, undo, and SQLite on the dis
 - A file from a newer version or a damaged one is left as it is, and the lists are kept beside it (`problem`).
 
 xDive holds a copy of this folder at `tools/keep-lists-of-rows/do-work/rust`; its service's `lists_*` operations are the
-door to it (`crates/xdive-daemon/src/lists.rs`).
+door to it (`crates/xdive-service/src/lists.rs`).
 
 Test: `cargo test`. `LISTS_AS_TRILLION=<file> cargo test trillion` also writes a list to read with `lists.mjs`.

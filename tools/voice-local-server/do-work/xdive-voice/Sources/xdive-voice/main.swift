@@ -4,7 +4,7 @@
 //   xdive-voice serve --models DIR [--port 8179]  answer on 127.0.0.1 like ../serve.mjs does
 //   xdive-voice voices                            the voices it has, as JSON
 //
-// The service (crates/xdive-daemon/src/voice/own_voice.rs) runs it and holds its stdin: when that closes, it ends.
+// The service (crates/xdive-service/src/voice/own_voice.rs) runs it and holds its stdin: when that closes, it ends.
 // XDIVE_VOICE_PLAYBACK=mute keeps the timing of every line and makes no sound.
 
 import FluidAudio

@@ -4,7 +4,7 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
-/// Rows exactly as the daemon sends them for T3 chats: no name, a session title, two connections per chat.
+/// Rows exactly as the service sends them for T3 chats: no name, a session title, two connections per chat.
 @MainActor
 @Suite struct RealRoomTilesTests {
     private func row(_ id: String, session: String, title: String?, name: String? = nil) -> [String: Any] {

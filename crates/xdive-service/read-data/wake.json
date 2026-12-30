@@ -1,0 +1,371 @@
+{
+  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. A door hands the person's words straight to a running chat through its program. Each route names the environment variables its chat's MCP server inherits (needs), the command that hands that chat a new turn (words on stdin), and its DATA-driven wait/busy contract (`supports_wait_flag`, `wait_args`, `busy_probe`, `steer`). `anew` begins a chat again under its own name when its app has thrown it away, as Claude Code does after a month; an app that still has the chat has to refuse that. Unified with canonical `tools/route-model-calls/read-data/agent-harnesses.json` so all 22+ CLI/MCP/ACP harnesses resolve from ONE DATA catalog. What a route's command writes is its answer; one that writes JSON names the places its words are at (`answer_at`), the first that is there. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
+  "harness_catalog": "route-model-calls/read-data/agent-harnesses.json",
+  "routes": [
+    {
+      "id": "t3-thread",
+      "door": {
+        "speaks": "t3-orchestration-2",
+        "chat": "T3CODE_THREAD_ID",
+        "address": { "file": "~/.t3/userdata/server-runtime.json", "at": "origin" },
+        "key": ["t3", "auth", "session", "issue", "--token-only", "--ttl", "12h", "--label", "xDive", "--scope", "orchestration:read", "--scope", "orchestration:operate"]
+      },
+      "harness_id": "t3-code",
+      "needs": [
+        "T3CODE_THREAD_ID"
+      ],
+      "run": [
+        "t3",
+        "thread",
+        "send",
+        "{T3CODE_THREAD_ID}",
+        "-"
+      ],
+      "supports_wait_flag": true,
+      "wait_args": [
+        "--wait"
+      ],
+      "wait_args_index": 3,
+      "ok_exit_codes": [
+        0,
+        2
+      ],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "command",
+        "cmd": [
+          "t3",
+          "thread",
+          "show",
+          "{T3CODE_THREAD_ID}",
+          "--json"
+        ],
+        "busy_statuses": [
+          "running",
+          "busy",
+          "working",
+          "streaming",
+          "in_progress",
+          "pending"
+        ],
+        "idle_statuses": [
+          "idle",
+          "ready",
+          "completed",
+          "done",
+          "waiting",
+          "failed",
+          "cancelled"
+        ],
+        "status_paths": [
+          "status",
+          "state",
+          "thread.status",
+          "thread.state",
+          "activeTurn.status",
+          "latestTurn.status"
+        ],
+        "timeout_s": 2.0
+      }
+    },
+    {
+      "id": "claude-session",
+      "harness_id": "claude-code",
+      "needs": [
+        "CLAUDE_CODE_SESSION_ID"
+      ],
+      "run": [
+        "claude",
+        "--resume",
+        "{CLAUDE_CODE_SESSION_ID}",
+        "--allowedTools={mcp__xdive}",
+        "--permission-prompt-tool",
+        "mcp__xdive__xdive_may_i",
+        "--print"
+      ],
+      "anew": [
+        "claude",
+        "--session-id",
+        "{CLAUDE_CODE_SESSION_ID}",
+        "--allowedTools={mcp__xdive}",
+        "--permission-prompt-tool",
+        "mcp__xdive__xdive_may_i",
+        "--print"
+      ],
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "live_half": {
+        "talks": "claude-stream-json",
+        "run": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "{model}", "--effort", "low", "--system-prompt-file", "{page}", "--tools", "Read,Edit", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{\"xdive\":{\"type\":\"sdk\",\"name\":\"xdive\"}}}", "--allowedTools={mcp__xdive}", "--permission-prompt-tool", "mcp__xdive__xdive_may_i", "--setting-sources", "", "--settings", "{sign_in}", "--no-session-persistence"],
+        "model": "claude-haiku-5-5",
+        "sign_in": {
+          "files": [["{home}/.claude/settings.json", "{home}/.claude"], ["{folder}/.claude/settings.json", "{folder}"], ["{root}/.claude/settings.local.json", "{folder}"]],
+          "keys": ["apiKeyHelper", "customHeadersHelper", "env", "forceLoginMethod", "forceLoginGatewayUrl", "forceLoginOrgUUID", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper"],
+          "watch": {"disableAllHooks": "disableAllHooks", "hooks.PreToolUse": "hooks.PreToolUse", "hooks.PostToolUse": "hooks.PostToolUse", "permissions.deny": "permissions.deny", "permissions.ask": "permissions.deny", "permissions.blockReadsOutsideWorkingDirectories": "permissions.blockReadsOutsideWorkingDirectories", "permissions.blockWritesOutsideWorkingDirectories": "permissions.blockWritesOutsideWorkingDirectories"}
+        },
+        "hands": {
+          "change": ["Edit"],
+          "look": ["Read"],
+          "unasked": { "acceptEdits": "{folder}", "bypassPermissions": "/" },
+          "page": "On a yes, or when they ask for it, you change it yourself, that second: first write that you do, like \"Putting it in.\" or \"All three, coming back.\", then change exactly those words in the file (Read, then Edit, and neither has a field `aloud`), and write \"It's in.\" when it is. Your files are in {folder}. One that is somewhere else you open by its whole path, as it stands in your record. Only changing words in a file is quick enough for that. Everything else you write to yourself, with every word of it."
+        },
+        "not_in_its_surroundings": ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]
+      }
+    },
+    {
+      "id": "codex-session",
+      "harness_id": "codex",
+      "needs": [
+        "CODEX_SESSION_ID"
+      ],
+      "run": [
+        "codex",
+        "exec",
+        "resume",
+        "--skip-git-repo-check",
+        "-c",
+        "mcp_servers.xdive.command='{xdive}'",
+        "-c",
+        "mcp_servers.xdive.args=['mcp']",
+        "-c",
+        "mcp_servers.xdive.default_tools_approval_mode='approve'",
+        "-c",
+        "mcp_servers.xdive.enabled_tools=[{xdive_tools}]",
+        "{CODEX_SESSION_ID}",
+        "-"
+      ],
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true
+    },
+    {
+      "id": "agy-conversation",
+      "harness_id": "antigravity",
+      "needs": [
+        "AGY_CONVERSATION_ID"
+      ],
+      "run": [
+        "agy",
+        "--conversation",
+        "{AGY_CONVERSATION_ID}",
+        "--print",
+        "--input-format",
+        "text",
+        "--output-format",
+        "json"
+      ],
+      "answer_at": [
+        "response"
+      ],
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true
+    },
+    {
+      "id": "local-session-harness",
+      "harness_id": "local-session-harness",
+      "needs": [
+        "XDIVE_LOCAL_SESSION_ID"
+      ],
+      "run": [
+        "xdive-local-session",
+        "--session",
+        "{XDIVE_LOCAL_SESSION_ID}"
+      ],
+      "answer_at": [
+        "response"
+      ],
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true
+    }
+  ],
+  "search_path": [
+    "~/.local/bin",
+    "/opt/homebrew/bin",
+    "/usr/local/bin"
+  ],
+  "spawn_routes": [
+    {
+      "id": "t3",
+      "harness_id": "t3-code",
+      "aliases": [
+        "t3-code",
+        "t3-thread"
+      ],
+      "what_this_is": "Spawn a new parallel thread in T3 Code.",
+      "project_default": ".",
+      "run": [
+        "t3",
+        "thread",
+        "start",
+        "{project}",
+        "-",
+        "--title",
+        "{title}",
+        "--json"
+      ]
+    },
+    {
+      "id": "claude",
+      "harness_id": "claude-code",
+      "aliases": [
+        "claude-code",
+        "cli:claude"
+      ],
+      "what_this_is": "Spawn a standalone headless Claude Code worker (zero T3 dependency).",
+      "project_default": ".",
+      "run": [
+        "claude",
+        "--allowedTools={mcp__xdive}",
+        "--permission-prompt-tool",
+        "mcp__xdive__xdive_may_i",
+        "--print",
+        "--output-format",
+        "json"
+      ]
+    },
+    {
+      "id": "codex",
+      "harness_id": "codex",
+      "aliases": [
+        "cli:codex"
+      ],
+      "what_this_is": "Spawn a standalone headless Codex CLI worker (zero T3 dependency).",
+      "project_default": ".",
+      "run": [
+        "codex",
+        "exec",
+        "--skip-git-repo-check",
+        "-c",
+        "mcp_servers.xdive.command='{xdive}'",
+        "-c",
+        "mcp_servers.xdive.args=['mcp']",
+        "-c",
+        "mcp_servers.xdive.default_tools_approval_mode='approve'",
+        "-c",
+        "mcp_servers.xdive.enabled_tools=[{xdive_tools}]",
+        "--cd",
+        "{project}",
+        "--json",
+        "-"
+      ]
+    },
+    {
+      "id": "agy",
+      "harness_id": "antigravity",
+      "aliases": [
+        "antigravity",
+        "cli:antigravity"
+      ],
+      "what_this_is": "Spawn a standalone headless Antigravity CLI worker (zero T3 dependency).",
+      "project_default": ".",
+      "run": [
+        "agy",
+        "--add-dir",
+        "{project}",
+        "--print",
+        "--input-format",
+        "text",
+        "--output-format",
+        "json"
+      ],
+      "live_half": {
+        "talks": "acp",
+        "run": ["agy", "acp", "--gemini-dir", "{alone}"],
+        "model": "gemini-4-hydrogen-low",
+        "stuck_after_ms": 3500,
+        "page_at": "/antigravity/systemPrompt/append",
+        "its_tools": "\n\n# Your tools\n\nYou use each of these with `call_mcp_tool`: ServerName is always \"thiscall\", ToolName is its name, Arguments are its fields. You know them already, so never read their descriptions from a file: call them right away. Everything else you could do on this computer is shut.\n{tools}\n",
+        "its_call": {"name": "/name", "is": "call_mcp_tool", "server": "/rawInput/ServerName", "tool": "/rawInput/ToolName", "asks": "/rawInput/Arguments"},
+        "why_alone": "Without a folder of its own it brings along all of the person's tool servers. In an empty one it still searches the web and writes files without asking, so it asks before every tool, and a hook refuses each one that isn't call_mcp_tool (the pattern has every other name, because it knows no `not`).",
+        "alone": {
+          "antigravity-cli/settings.json": {"toolPermission": "strict"},
+          "config/hooks.json": {"only-ours": {"PreToolUse": [{"matcher": "([^c]|c[^a]|ca[^l]|cal[^l]|call[^_]|call_[^m]).*", "hooks": [{"type": "command", "command": "echo '{\"decision\":\"deny\",\"reason\":\"Shut on this call.\"}'"}]}]}}
+        }
+      }
+    },
+    {
+      "id": "local-session-harness",
+      "harness_id": "local-session-harness",
+      "aliases": [
+        "local-voice-harness",
+        "local-session"
+      ],
+      "what_this_is": "Pluggable stateful local session harness for offline voice peers (persists its own thread JSONL and calls xDive MCP tools; zero custom memory inside xdive-service).",
+      "project_default": ".",
+      "run": [
+        "xdive-local-session",
+        "--title",
+        "{title}",
+        "--project",
+        "{project}"
+      ]
+    }
+  ],
+  "run_limit_s": 600,
+  "waited_for_at_most_s": 120,
+  "answers": {
+    "about": "What a chat answers in writing after it was woken is said beside its cursor. All of it is shown, and at most `spoken_letters` of it are spoken, up to the end of a sentence: nobody wants a page read aloud.",
+    "spoken_letters": 240
+  },
+  "failures": {
+    "about": "Why a program failed, in its own words: what stands at the first of these places (`at`) in the JSON it wrote, else its last line that says something. A line that begins like one of `says_nothing` does not. `says` stands beside the cursor of a chat that couldn't answer.",
+    "says": "{app} couldn’t answer. {why}",
+    "at": [
+      "error.message",
+      "message",
+      "error",
+      "errors.0",
+      "detail",
+      "result"
+    ],
+    "says_nothing": [
+      "at ",
+      "Node.js v",
+      "note: run with"
+    ]
+  },
+  "mailbox": {
+    "about": "Per-worker Single Coalesced Mailbox settings (Pattern 74 atomic busy state): at most ONE pending coalesced slot per worker, never an unbounded queue. Any route in `routes` may optionally declare a `steer` argv template for live mid-turn steering; turn-based routes omit `steer` and coalesce automatically.",
+    "max_pending_chars": 8000,
+    "include_monotonic_offsets": true
+  },
+  "include_metadata": false,
+  "message": "[voice · {speaker}] {text}",
+  "message_answered_aloud": "[voice · {speaker}, answer with xdive_say before your next step, unless they were talking to somebody else in the room] {text}",
+  "in_a_room": "{words}\n\n(Said to a room: {others} and you. {called}{asked}{before}{ending})",
+  "called_by_name": "They called you by name, so answer. ",
+  "called_over": "{words}\n\n({called}{before})",
+  "not_called": "If it's for one of them, hand it on with xdive_steer and tell the person so in one short sentence. If it's for nobody here, answer only with a dash: -",
+  "asked_also": "{names} is asked too, so say only what's yours. ",
+  "asked_too": "{names} are asked too, so say only what's yours. ",
+  "said_before": "Before that, and you haven't heard it yet:\n{lines}\n",
+  "more_in_room": "and {count} more",
+  "message_from_an_ai": "[from {name}, an AI here, not from the person] {text}",
+  "message_with_metadata": "[voice · {speaker} · {heard_at_short}] {text}",
+  "message_with_a_picture": "[To see a picture named here, call xdive_observe with its path as picture. That also works where you may not open the file.]",
+  "seeds": {
+    "what_this_is": "Optional shared-seeds context attachment (disabled by default so woken chat messages stay clean, human, and portable across all users). Opt in via enabled=true, XDIVE_WAKE_SEEDS=1, or a person-profile wake.seeds_enabled setting. mode='compact' (default) attaches at most limit compact lines with no SEEDS-READ boilerplate; mode='reference' appends a one-line tool pointer; mode='full' includes the raw brief block.",
+    "enabled": false,
+    "mode": "compact",
+    "include_read_instruction": false,
+    "compact_text_limit": 120,
+    "run": [
+      "python3",
+      "-I",
+      "tools/read-the-newest-seeds-about-a-subject/do-work/read-seeds.py"
+    ],
+    "limit": 5,
+    "timeout_s": 120
+  },
+  "sources": [
+    {
+      "id": "listen-stuck",
+      "who": "the person",
+      "at": "Dec 17 2026 ~3:24 PM CST",
+      "words": "if i chat ur stuck on the xdive listen"
+    }
+  ]
+}

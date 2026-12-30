@@ -1,7 +1,7 @@
 // Live video from the Mac app to each person in a room (R1). One WebRTC connection per person, sent
 // straight to them. The rules follow show/viewer.js: the lower actor id opens each pair, every offer and
 // answer is checked before it is applied, and a picture goes only on a connection whose answer was checked.
-// Cursors and drawings ride the same connections (room-messages.md); the daemon seals and opens them.
+// Cursors and drawings ride the same connections (room-messages.md); the service seals and opens them.
 
 import AppKit
 import enum CaptureTheScreen.MacCaptureError
@@ -487,9 +487,9 @@ public struct URLSessionRoomVideoTransport: RoomVideoRoomTransport {
     }
 }
 
-/// The daemon side of the room: the app hands it what friends sent and what it saw, and the daemon's
+/// The service side of the room: the app hands it what friends sent and what it saw, and the service's
 /// answers go back through the same call. Names are in protocol/xdive-protocol.v1.json.
-public typealias RoomDaemonSink = @Sendable ([String: Any]) async -> Void
+public typealias RoomServiceSink = @Sendable ([String: Any]) async -> Void
 
 /// A person's webrtc event, with the share it arrived in.
 enum RoomPersonWork: Sendable {
@@ -524,7 +524,7 @@ public final class RoomVideoSender {
         public let e2eeKey: String
         public let scopeID: String
         public let scopeTarget: String?
-        /// The surface as it was published to the daemon. Its bounds are re-sent when the window or display moves.
+        /// The surface as it was published to the service. Its bounds are re-sent when the window or display moves.
         public let surface: [String: Any]
         /// What the owner keeps out of a whole-screen share. Empty: the picture is the whole screen, as before.
         public let keepOut: ScreenKeepOutInputs
@@ -588,8 +588,8 @@ public final class RoomVideoSender {
     }()
 
     public private(set) var isRunning = false
-    /// Where room messages and surface updates go. The view sets it to the daemon's call.
-    public var daemon: RoomDaemonSink = { _ in }
+    /// Where room messages and surface updates go. The view sets it to the service's call.
+    public var service: RoomServiceSink = { _ in }
     /// Room frames (room.message.in, room.person.left) go to the owner's web socket through this, not the control socket.
     public var frameSink: @Sendable (RoomFrame) -> Void = { _ in }
     /// The most bits per second each person's video may take; a slow connection goes below it by itself.
@@ -929,7 +929,7 @@ public final class RoomVideoSender {
 
     // MARK: Surface bounds
 
-    /// When the place or size of the host's screen on the desktop changed, the daemon gets it. It keeps the new bounds.
+    /// When the place or size of the host's screen on the desktop changed, the service gets it. It keeps the new bounds.
     private func checkBounds(_ target: Target) {
         guard let bounds = shares[target.surfaceID]?.newBounds() else { return }
         onSurfaceMoved?(bounds.frame)
@@ -940,7 +940,7 @@ public final class RoomVideoSender {
         spec["op"] = "surface_publish"
         spec["room_id"] = target.roomID
         let told = spec
-        Task { @MainActor [daemon] in await daemon(told) }
+        Task { @MainActor [service] in await service(told) }
     }
 
     /// One window's frame, read for that window alone (not the whole window list). Nil when the window is gone.
@@ -1707,7 +1707,7 @@ public final class RoomVideoSender {
         tellScreens()
     }
 
-    /// A person's connection ends: it closes, and the daemon is told who left (and whether they were removed).
+    /// A person's connection ends: it closes, and the service is told who left (and whether they were removed).
     private func dropLink(_ id: String, removed: Bool) {
         if removed { cancelVisitCheck(id) }
         roster.removeValue(forKey: id)
@@ -1741,7 +1741,7 @@ public final class RoomVideoSender {
         flushLanes(link)
     }
 
-    /// The daemon's message for friends: to one person, or to everyone (toActor nil). The cursor lane keeps only
+    /// The service's message for friends: to one person, or to everyone (toActor nil). The cursor lane keeps only
     /// the newest message per person and type (the service sends only cursors there); the control lane keeps every message, in order. Nothing goes to a person
     /// whose connection has not been checked.
     public func deliverRoomMessage(toActor: String?, fromActor: String?, lane: String, type: String = "", payload: String) {
@@ -2016,7 +2016,7 @@ public final class RoomVideoSender {
 
     /// This Mac is in somebody else's room.
     private var isGuest: Bool { target?.actorID.isEmpty == true }
-    /// What the others point at and draw while this Mac is a guest. On the host's Mac the daemon does that.
+    /// What the others point at and draw while this Mac is a guest. On the host's Mac the service does that.
     public private(set) lazy var others = RoomOthers()
 
     // MARK: Computer sound

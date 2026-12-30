@@ -135,7 +135,7 @@ public struct Envelope: Codable, Equatable, Sendable {
 
 // MARK: - Typed payloads (client -> brain)
 
-/// Host-approved guest control event forwarded by the daemon through ONE Door (`room.control.input`, H4/H6).
+/// Host-approved guest control event forwarded by the service through ONE Door (`room.control.input`, H4/H6).
 public struct RoomControlInputFrame: Codable, Equatable, Sendable {
     public var room_id: String
     public var surface_id: String
@@ -779,7 +779,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var roomID: String?
     /// Optional ephemeral role tag (e.g. "referee", "scribe") — never a forced permanent boss.
     public var ephemeralRole: String?
-    /// Optional active model identifier supplied by daemon DATA.
+    /// Optional active model identifier supplied by service DATA.
     public var model: String?
     /// Optional adapter identifier from the open peer catalog.
     public var adapterID: String?
@@ -801,7 +801,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var windowTitle: String?
     /// Open-DATA capability tags declared by this peer (e.g. `["realtime_stream"]`, `["telemetry_stream"]`).
     public var capabilities: [String]?
-    /// True when the daemon currently holds an active streaming audio/data slot for this peer.
+    /// True when the service currently holds an active streaming audio/data slot for this peer.
     public var hasStreamSlot: Bool?
     /// The picture the person or the AI chose for it, "set/name". Without one it is drawn in the style everybody has.
     public var character: String?
@@ -1081,7 +1081,7 @@ public struct ClipboardFallback: Codable, Equatable, Sendable {
     }
 }
 
-/// Structured response from the daemon's `actor_open_in` control operation.
+/// Structured response from the service's `actor_open_in` control operation.
 public struct ActorOpenInResult: Codable, Equatable, Sendable {
     public var ok: Bool
     public var stepKind: String?

@@ -271,13 +271,13 @@ mod tests {
         assert_eq!(RoomDataKey::derive("AAAA", "room-a").err().map(|e| e.acl_code), Some("E2EE_KEY_INVALID_LENGTH".to_string()));
     }
 
-    /// One size everywhere: the daemon's limit, the protocol's payload caps and the page's constant
+    /// One size everywhere: the service's limit, the protocol's payload caps and the page's constant
     /// all come from `starting-rows.json`'s message_bytes. A disagreement fails here.
     #[test]
-    fn one_size_in_the_daemon_the_protocol_and_the_page() {
+    fn one_size_in_the_service_the_protocol_and_the_page() {
         let rows: Value = serde_json::from_str(include_str!("../../../../../crates/xdive-room/read-data/starting-rows.json")).unwrap();
         let from_rows = rows["limits"]["message_bytes"].as_u64().unwrap() as usize;
-        assert_eq!(message_bytes(), from_rows, "the daemon reads a different size");
+        assert_eq!(message_bytes(), from_rows, "the service reads a different size");
         let proto: Value = serde_json::from_str(include_str!("../../../../../protocol/xdive-protocol.v1.json")).unwrap();
         for def in ["RoomMessageIn", "RoomMessageOut"] {
             let cap = proto["$defs"][def]["properties"]["payload"]["maxLength"].as_u64().unwrap() as usize;

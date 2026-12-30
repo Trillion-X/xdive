@@ -1030,7 +1030,7 @@ extension AppState {
                 peerCatalog = decoded
             }
         } catch {
-            // Daemon may be offline or older; keep existing catalog quietly.
+            // Service may be offline or older; keep existing catalog quietly.
         }
     }
 
@@ -1158,7 +1158,7 @@ extension AppState {
         }
     }
 
-    /// Loads room summaries and the daemon's active room via `GET /api/rooms`.
+    /// Loads room summaries and the service's active room via `GET /api/rooms`.
     @MainActor
     func refreshRooms() async {
         var req = URLRequest(url: makePeerURL(path: "api/rooms"))
@@ -1177,7 +1177,7 @@ extension AppState {
                 activeRoomID = decoded.activeRoomID
             }
         } catch {
-            // Daemon may be older or offline; retain current room list quietly.
+            // Service may be older or offline; retain current room list quietly.
         }
     }
 
@@ -1221,7 +1221,7 @@ extension AppState {
         }
     }
 
-    /// Switches rooms here and in the daemon, so "Message everyone" goes to the room on screen
+    /// Switches rooms here and in the service, so "Message everyone" goes to the room on screen
     /// and the next refresh does not switch back.
     @MainActor
     func selectRoom(id: String) {
@@ -1403,7 +1403,7 @@ extension AppState {
         return (true, "Added.")
     }
 
-    /// Builds a clean offline fallback catalog from local disk detection when daemon is not running.
+    /// Builds a clean offline fallback catalog from local disk detection when service is not running.
     static func fallbackPeerCatalogFromLocalFiles() -> PeerCatalogPayload {
         let probed = HarnessCatalog.probe()
         let turnItems: [PeerCatalogItem] = probed.map { status in

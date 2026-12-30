@@ -36,6 +36,15 @@ jobs:
       - name: ruff, ruff format
         run: make ci-lint
 
+  failed-names:
+    name: failed-names
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-new-names.sh
+
   schema:
     name: schema
     runs-on: ubuntu-latest
@@ -90,7 +99,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Read sound lengths and try to cut a bad recording with the Mac's tools
-        working-directory: crates/xdive-daemon
+        working-directory: crates/xdive-service
         run: |
           test -x /usr/bin/avmediainfo
           test -x /usr/bin/avconvert
@@ -131,7 +140,7 @@ jobs:
         run: scripts/install.sh --debug
       - name: The built app's service starts and answers
         run: |
-          app/build/xdive.app/Contents/MacOS/xdive-daemon --socket "$RUNNER_TEMP/x.sock" --http-port 8799 &
+          app/build/xdive.app/Contents/MacOS/xdive-service --socket "$RUNNER_TEMP/x.sock" --http-port 8799 &
           curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8799/health
 
   gitleaks:

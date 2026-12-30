@@ -368,7 +368,7 @@ struct ToolGateRuleItem: Codable, Equatable, Identifiable, Sendable {
         self.decision = decision
     }
 
-    /// The service uses the same starters until rules are saved (`crates/xdive-daemon/read-data/action-rules.json`).
+    /// The service uses the same starters until rules are saved (`crates/xdive-service/read-data/action-rules.json`).
     static let starterRules: [ToolGateRuleItem] = [
         ToolGateRuleItem(id: "gate-payments", tool_id: "payments", label: "Purchases & billing", decision: decisionAsk),
         ToolGateRuleItem(id: "gate-messages", tool_id: "message_send", label: "Send emails & messages", decision: decisionAuto),

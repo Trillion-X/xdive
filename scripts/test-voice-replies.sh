@@ -4,7 +4,7 @@
 # compiled sound libraries, which are not in git, and the speech models.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-crate="$root/crates/xdive-daemon"
+crate="$root/crates/xdive-service"
 real=$HOME
 home=$(mktemp -d /tmp/xdive-voice-home.XXXXXX)
 trap 'rm -rf "$home"' EXIT

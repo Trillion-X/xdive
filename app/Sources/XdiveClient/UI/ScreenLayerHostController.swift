@@ -173,8 +173,8 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     /// Posted whenever panels are created/rebuilt or model-capture visibility changes (observed by `Capture.swift`).
     public static let windowsChanged = Notification.Name("XdiveScreenLayerWindowsChanged")
-    /// Default live screen-layer daemon URL serving WebSocket `/ws` + REST `/api/*`.
-    public static let defaultDaemonURL = URL(string: "http://127.0.0.1:8765/")!
+    /// Default live screen-layer service URL serving WebSocket `/ws` + REST `/api/*`.
+    public static let defaultServiceURL = URL(string: "http://127.0.0.1:8765/")!
     /// Message handler name registered on `window.webkit.messageHandlers`.
     public static let messageHandlerName = "xdiveLayer"
 
@@ -189,7 +189,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let panel: ScreenLayerPanel
         let webView: WKWebView
         var ready: Bool = false
-        var loadedLiveDaemon: Bool = false
+        var loadedLiveService: Bool = false
         /// The service's page is on its way, and until it's here you draw on the one before.
         var isStillThere = false
     }
@@ -329,7 +329,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     deinit { removeEscapeMonitor() }
 
-    // MARK: - Asset & Daemon URL Resolution
+    // MARK: - Asset & Service URL Resolution
 
     /// What each page is told before it starts: the screen it lies on and all the others, in the points all screens share. So a
     /// line shows where it was drawn and nowhere else, and what is yours on a screen that is gone comes to the main one.
@@ -344,9 +344,9 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         bundle.file("screen-layer-host.html", in: "ScreenLayer")
     }
 
-    /// Resolves the live screen-layer daemon URL from `XDIVE_SCREEN_LAYER_URL`, `~/.xdive/screen-layer-url`,
+    /// Resolves the live screen-layer service URL from `XDIVE_SCREEN_LAYER_URL`, `~/.xdive/screen-layer-url`,
     /// or default `http://127.0.0.1:8766/`.
-    public static func daemonURL(
+    public static func serviceURL(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
@@ -359,7 +359,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
            let parsed = validatedHTTPURL(raw) {
             return parsed
         }
-        return defaultDaemonURL
+        return defaultServiceURL
     }
 
     private static func validatedHTTPURL(_ raw: String) -> URL? {
@@ -422,7 +422,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     public func rebuild() {
-        rebuild(on: Displays.all(), service: { Self.daemonURL() })
+        rebuild(on: Displays.all(), service: { Self.serviceURL() })
     }
 
     func rebuild(on screens: [DisplayGeometry], service: (@Sendable () -> URL)?) {
@@ -453,7 +453,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             if opensWindows { panel.orderFrontRegardless() }
             OwnWindows.set(panel.windowNumber, ignoresMouseEvents: panel.ignoresMouseEvents)
 
-            return HostedPanel(panel: panel, webView: webView, ready: false, loadedLiveDaemon: false)
+            return HostedPanel(panel: panel, webView: webView, ready: false, loadedLiveService: false)
         }
         if opensWindows, isInteractive, let keyHost = hosts.first(where: { $0.panel.frame.contains(pointerAppKit) }) ?? hosts.first {
             keyHost.panel.makeKey()
@@ -461,17 +461,17 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         }
 
         publishPlaces()
-        // Load bundled local fallback immediately so zero latency occurs, then upgrade to live daemon if reachable.
+        // Load bundled local fallback immediately so zero latency occurs, then upgrade to live service if reachable.
         if let fallback {
             for host in hosts { host.webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent()) }
         }
-        loadLiveDaemonIfReachable()
+        loadLiveServiceIfReachable()
         publishWindows()
     }
 
     /// The page that ships with the app is there at once, so nobody waits. The service's own takes its place as soon as the service
     /// answers. On the first start, or on a Mac with much to do, that takes a while, and until then nothing you draw is kept.
-    public func loadLiveDaemonIfReachable() {
+    public func loadLiveServiceIfReachable() {
         asking?.cancel()
         guard let service else { return }
         asking = Task { @MainActor [weak self] in
@@ -485,14 +485,14 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     /// Whether every page is the service's now, or on its way.
     @MainActor private func isLive(at url: URL) async -> Bool {
-        guard hosts.contains(where: { !$0.loadedLiveDaemon }) else { return true }
+        guard hosts.contains(where: { !$0.loadedLiveService }) else { return true }
         var ask = URLRequest(url: url, timeoutInterval: 4)
         ask.httpMethod = "HEAD"
         guard let http = try? await Self.direct.data(for: ask).1 as? HTTPURLResponse, (200..<500).contains(http.statusCode),
               !Task.isCancelled else { return false }
-        for host in hosts where !host.loadedLiveDaemon { if await isBusy(host.webView) { return false } }
-        for idx in hosts.indices where !hosts[idx].loadedLiveDaemon {
-            (hosts[idx].loadedLiveDaemon, hosts[idx].isStillThere, hosts[idx].ready) = (true, hosts[idx].ready, false)
+        for host in hosts where !host.loadedLiveService { if await isBusy(host.webView) { return false } }
+        for idx in hosts.indices where !hosts[idx].loadedLiveService {
+            (hosts[idx].loadedLiveService, hosts[idx].isStillThere, hosts[idx].ready) = (true, hosts[idx].ready, false)
             hosts[idx].webView.load(URLRequest(url: url))
         }
         return true
@@ -506,7 +506,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     /// The service's page is at the door. It waits for your line or your word, and takes along all you made up to this moment.
     @MainActor public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-        guard response.isForMainFrame, let host = hosts.first(where: { $0.webView === webView }), host.loadedLiveDaemon, host.isStillThere else { return .allow }
+        guard response.isForMainFrame, let host = hosts.first(where: { $0.webView === webView }), host.loadedLiveService, host.isStillThere else { return .allow }
         var made: [Any] = []
         repeat {
             while await isBusy(webView) { try? await Task.sleep(for: .milliseconds(100)) }
@@ -907,7 +907,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
         // A late finish from the bundled page must not take ink meant for the live page.
-        if hosts[idx].loadedLiveDaemon && webView.url?.isFileURL == true { return }
+        if hosts[idx].loadedLiveService && webView.url?.isFileURL == true { return }
         begin(idx)
     }
 
@@ -946,11 +946,11 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     private func fallbackIfLiveFailed(for webView: WKWebView) {
         guard let idx = hosts.firstIndex(where: { $0.webView === webView }),
-              hosts[idx].loadedLiveDaemon,
+              hosts[idx].loadedLiveService,
               let fallback = Self.bundledFallbackURL() else {
             return
         }
-        hosts[idx].loadedLiveDaemon = false
+        hosts[idx].loadedLiveService = false
         if hosts[idx].isStillThere {
             // The page before never went, and has all you made.
             unsaved[hosts[idx].panel.display.id] = nil
@@ -959,7 +959,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             hosts[idx].ready = false
             webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent())
         }
-        loadLiveDaemonIfReachable()
+        loadLiveServiceIfReachable()
     }
 
     /// macOS ended the page's process. The service still has everything that was on it.

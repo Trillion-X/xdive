@@ -2,7 +2,7 @@
 //!
 //! Sub-5ms filesystem + JSONL transcript scanner for Antigravity parent/subagent discovery
 //! (including SIMD-prefiltered 1 MiB parent `invoke_subagent` tail scan), status inference,
-//! and daemon/helper process filtering matching `local_actors.py`.
+//! and service/helper process filtering matching `local_actors.py`.
 
 pub mod doing;
 pub mod record;
@@ -33,7 +33,7 @@ const IGNORED_EXECUTABLES: &[&str] = &[
     "lsof", "awk", "sed", "tail", "head", "cat", "less", "vim", "nvim", "nano", "pytest",
 ];
 
-const DAEMON_SUBCOMMANDS: &[&str] = &[
+const SERVICE_SUBCOMMANDS: &[&str] = &[
     "acp", "mcp", "mcp-server", "app-server", "serve", "server", "daemon",
     "lsp", "language-server", "proxy", "relay",
 ];
@@ -897,7 +897,7 @@ pub fn discover_antigravity_actors(req: &DiscoverAgyRequest) -> DiscoverAgyRespo
     }
 }
 
-// ------------------------------------------------------------------ Daemon & Helper Process Filtering
+// ------------------------------------------------------------------ Service & Helper Process Filtering
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -1357,7 +1357,7 @@ pub fn filter_process_actors(req: &FilterProcsRequest) -> Vec<DiscoveredProcessA
             .find(|t| !t.starts_with('-'))
             .map(|t| t.to_lowercase());
         if let Some(ref sub) = first_subcmd {
-            if DAEMON_SUBCOMMANDS.contains(&sub.as_str()) {
+            if SERVICE_SUBCOMMANDS.contains(&sub.as_str()) {
                 continue;
             }
         }
@@ -1782,7 +1782,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_daemons_gui_helpers_zombies_and_keeps_real_cli_agents() {
+    fn filters_services_gui_helpers_zombies_and_keeps_real_cli_agents() {
         let catalog = vec![
             HarnessSpecInput {
                 id: "antigravity".into(),

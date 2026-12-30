@@ -5,7 +5,7 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
-// MARK: - Daemon-Backed Wave 3 Surface Capability Service
+// MARK: - Service-Backed Wave 3 Surface Capability Service
 
 struct ScreenMemoryFactRow: Identifiable, Equatable, Sendable {
     let id: String
@@ -25,7 +25,7 @@ struct PeerPresetRow: Identifiable, Equatable, Sendable {
     let subtitle: String
 }
 
-/// Real daemon HTTP + socket bridge powering every Wave 3 `SurfaceCommandPalette` action.
+/// Real service HTTP + socket bridge powering every Wave 3 `SurfaceCommandPalette` action.
 /// Injectable `http` closure keeps unit tests 100% deterministic without hitting the network.
 @MainActor
 final class SurfacePaletteService: ObservableObject {
@@ -52,7 +52,7 @@ final class SurfacePaletteService: ObservableObject {
     }
 
     static let defaultHTTPTransport: HTTPTransport = { method, path, query, body in
-        var comps = URLComponents(url: ScreenLayerHostController.daemonURL().appendingPathComponent(path), resolvingAgainstBaseURL: false)
+        var comps = URLComponents(url: ScreenLayerHostController.serviceURL().appendingPathComponent(path), resolvingAgainstBaseURL: false)
         if !query.isEmpty { comps?.queryItems = query }
         guard let url = comps?.url else { return nil }
         var req = URLRequest(url: url)

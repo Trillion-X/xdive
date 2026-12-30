@@ -180,7 +180,7 @@ struct EqualPeerPopoverTests {
                 "CoordinatorHeaderWorkingBadge",
                 "CoordinatorPulseDots",
                 "CoordinatorShimmerLabel",
-                "daemonCoordinator",
+                "serviceCoordinator",
                 "beginCoordinatorThinking",
                 "state.ask(",
                 "8181",

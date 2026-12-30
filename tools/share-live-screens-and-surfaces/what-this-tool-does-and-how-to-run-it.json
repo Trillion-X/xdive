@@ -30,8 +30,8 @@
         "kind": "ai-tool-descriptor",
         "id": "tool:bridge-remote-surface-overlay-to-xdive",
         "label": "Show friends' cursors and drawings on the owner's Mac screen, and send the owner's to the room",
-        "job": "Inside xdive-daemon (crates/xdive-daemon/src/room_bridge.rs): decide friends' messages that the owner's app hands over sealed (room.message.in) with the ACL from the host's invites, and show them as named cursors and drawings through the daemon's own cursor and drawing paths; seal the owner's and the owner's AIs' cursors and drawings on the shared screen and return them for the app to send (room.message.out). Erase, undo and hide from friends are erase lines.",
-        "command": "cargo test --manifest-path crates/xdive-daemon/Cargo.toml room_bridge",
+        "job": "Inside xdive-service (crates/xdive-service/src/room_bridge.rs): decide friends' messages that the owner's app hands over sealed (room.message.in) with the ACL from the host's invites, and show them as named cursors and drawings through the service's own cursor and drawing paths; seal the owner's and the owner's AIs' cursors and drawings on the shared screen and return them for the app to send (room.message.out). Erase, undo and hide from friends are erase lines.",
+        "command": "cargo test --manifest-path crates/xdive-service/Cargo.toml room_bridge",
         "reads": "room.message.in and room.person.left from the owner's app on /v1/session; the host's invites",
         "writes": "owner's screen (placed items and act lines); room.message.out on /v1/session"
       }

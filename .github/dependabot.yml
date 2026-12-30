@@ -26,7 +26,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: cargo
-    directory: /crates/xdive-daemon
+    directory: /crates/xdive-service
     schedule:
       interval: weekly
       day: monday

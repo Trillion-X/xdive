@@ -4,7 +4,7 @@ Speaks the lines a caller asks for aloud on this Mac, in the voice the caller ch
 (127.0.0.1:8179). Every client's `say` is spoken in every mode, dry-run included
 (the caller's speak step). A caller works the same without it: the lines are then shown and not spoken.
 
-Playback uses a native non-blocking **CoreAudio / AVFoundation** persistent daemon (`do-work/coreaudio_player.swift`,
+Playback uses a native non-blocking **CoreAudio / AVFoundation** persistent service (`do-work/coreaudio_player.swift`,
 configured in `read-data/playback.json`) or non-blocking chunked PCM streaming (`POST /v1/audio/speech/stream`) for
 in-process mic-engine playback — never hard-requiring blocking `/usr/bin/afplay`.
 

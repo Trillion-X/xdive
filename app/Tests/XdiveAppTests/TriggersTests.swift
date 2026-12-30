@@ -102,7 +102,7 @@ import Testing
     /// Whatever stands on the list is done by the app or by the service.
     @Test func somebodyDoesEveryAction() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../..")
-        let code = try ["app/Sources/XdiveApp/AppState.swift", "app/Sources/XdiveApp/main.swift", "crates/xdive-daemon/src/sound_gestures.rs"]
+        let code = try ["app/Sources/XdiveApp/AppState.swift", "app/Sources/XdiveApp/main.swift", "crates/xdive-service/src/sound_gestures.rs"]
             .map { try String(contentsOf: sources.appendingPathComponent($0), encoding: .utf8) }.joined()
         for id in TriggerAction.groups.joined().flatMap(\.ids) {
             #expect(code.contains("\"\(id)\"") || code.contains("\"\(id.prefix { $0 != ":" }):"), "\(id)")

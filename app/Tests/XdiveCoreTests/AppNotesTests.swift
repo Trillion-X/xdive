@@ -20,7 +20,7 @@ import Testing
         #expect(AppNotes.choices(running: [], own: nil).isEmpty)
     }
 
-    @Test func readsTheDaemonsAnswer() throws {
+    @Test func readsTheServicesAnswer() throws {
         let got = try JSONDecoder().decode(AppNotes.Answer.self, from: Data(
             #"{"ok": true, "app": "Courrier", "apps": {"Safari": ["Use private windows"], "Courrier": ["Signe Sam"]}, "enabled": true}"#.utf8))
         #expect(got.ok && got.app == "Courrier" && got.enabled && got.error == nil)

@@ -1,7 +1,7 @@
 //! Mountable token-gated HTTP route handlers + standalone loopback HTTP/1.1 servers
 //! (`serve_page.py`, `room_serve.py`, `watch_server.py` parity).
 //!
-//! Ready to mount directly into `xdive-daemon/src/http.rs` via `HttpRequest` / `HttpResponse`
+//! Ready to mount directly into `xdive-service/src/http.rs` via `HttpRequest` / `HttpResponse`
 //! OR run standalone on `127.0.0.1` via `start_room_server` / `start_watch_server`.
 
 use crate::config::RoomServerConfig;
@@ -194,7 +194,7 @@ impl TokenPageRouter {
         Ok(router)
     }
 
-    /// Handle one HTTP request (directly mountable in `xdive-daemon/src/http.rs` or standalone).
+    /// Handle one HTTP request (directly mountable in `xdive-service/src/http.rs` or standalone).
     pub fn handle(&self, req: &HttpRequest) -> HttpResponse {
         let host = req.header("host");
         if !validate_loopback_host(host, self.port) {

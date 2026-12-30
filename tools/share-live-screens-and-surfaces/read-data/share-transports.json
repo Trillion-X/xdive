@@ -243,7 +243,7 @@
       "priority": 20,
       "enabled": true,
       "kind": "prevent_system_sleep",
-      "owner_tool": "xdive-daemon/MacPowerMonitor",
+      "owner_tool": "xdive-service/MacPowerMonitor",
       "requires_awake_peer": false,
       "stores_host_password": false,
       "udp_port": null,

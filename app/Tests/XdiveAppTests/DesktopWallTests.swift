@@ -1608,7 +1608,7 @@ extension PlacedWindow {
         #expect(!nav.isOpen)
     }
 
-    @Test func surfacePaletteServiceCallsRealDaemonHTTPPathsForMemoryLexiconTeamsAndLayers() async {
+    @Test func surfacePaletteServiceCallsRealServiceHTTPPathsForMemoryLexiconTeamsAndLayers() async {
         final class CallRecorder: @unchecked Sendable {
             private let lock = NSLock()
             var calls: [(method: String, path: String, query: [String: String])] = []

@@ -1,5 +1,5 @@
 {
-  "_what": "Open DATA contract for placing transparent stickers, animated GIFs, and memes on any spatial layer. Consumed by hosts and daemons without hardcoded format lists.",
+  "_what": "Open DATA contract for placing transparent stickers, animated GIFs, and memes on any spatial layer. Consumed by hosts and services without hardcoded format lists.",
   "schema": "trillion.sticker-media-contract.v1",
   "placed_item_kind": "sticker",
   "supported_media_kinds": ["sticker", "gif", "meme"],

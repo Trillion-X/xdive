@@ -56,7 +56,7 @@ enum AgentSeatNamesStore {
         }
     }
 
-    /// Reads saved seats read-only from live daemon actors and legacy `seats.json` (never writes `seats.json` directly).
+    /// Reads saved seats read-only from live service actors and legacy `seats.json` (never writes `seats.json` directly).
     static func loadSavedSeats(and actors: [ActorSeen]) -> [SavedSeat] {
         var byKey: [String: SavedSeat] = [:]
         for actor in actors {
@@ -82,7 +82,7 @@ enum AgentSeatNamesStore {
         return byKey.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    /// Routes seat renames canonically through the daemon `POST /api/peers/{canonicalKey}/identity`
+    /// Routes seat renames canonically through the service `POST /api/peers/{canonicalKey}/identity`
     /// endpoint, never overwriting `~/.xdive/seats.json` from Swift.
     @MainActor
     static func renameSavedSeat(id: String, to newName: String) async -> Bool {

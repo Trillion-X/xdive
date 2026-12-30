@@ -22,11 +22,11 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
     fileprivate final class Gate: @unchecked Sendable {
         final class Ticket: @unchecked Sendable {
             fileprivate let generation: UInt64
-            fileprivate let keyEpoch: UInt64
+            fileprivate let keyframeNumber: UInt64
             fileprivate var active = true
-            fileprivate init(generation: UInt64, keyEpoch: UInt64) {
+            fileprivate init(generation: UInt64, keyframeNumber: UInt64) {
                 self.generation = generation
-                self.keyEpoch = keyEpoch
+                self.keyframeNumber = keyframeNumber
             }
         }
 
@@ -35,7 +35,7 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
         fileprivate var isBroken = false
         fileprivate var inWork = 0
         private var generation: UInt64 = 0
-        private var keyEpoch: UInt64 = 0
+        private var keyframeNumber: UInt64 = 0
 
         init(limit: Int = HEVCDecoder.mostInWork) { self.limit = limit }
 
@@ -54,9 +54,9 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
                 inWork += 1
                 if isKey {
                     isBroken = false
-                    keyEpoch &+= 1
+                    keyframeNumber &+= 1
                 }
-                return Ticket(generation: generation, keyEpoch: keyEpoch)
+                return Ticket(generation: generation, keyframeNumber: keyframeNumber)
             }
         }
 
@@ -66,7 +66,7 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
                 ticket.active = false
                 guard generation == ticket.generation else { return }
                 if inWork > 0 { inWork -= 1 }
-                if failed, keyEpoch == ticket.keyEpoch { isBroken = true }
+                if failed, keyframeNumber == ticket.keyframeNumber { isBroken = true }
             }
         }
 

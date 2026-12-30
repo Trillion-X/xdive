@@ -328,15 +328,15 @@ enum CoordinatorDecisionCodec {
 // MARK: - AppState Peer Decisions Polling & 1-Click Response
 
 extension AppState {
-    /// Base HTTP URL for daemon `/api/decisions` and `/api/voice/settings` calls.
+    /// Base HTTP URL for service `/api/decisions` and `/api/voice/settings` calls.
     var coordinatorDecisionsBaseURL: URL {
         if let override = decisionsBaseURLOverride {
             return override
         }
         if let port = brain.listeningPort {
-            return URL(string: "http://127.0.0.1:\(port)/") ?? ScreenLayerHostController.daemonURL()
+            return URL(string: "http://127.0.0.1:\(port)/") ?? ScreenLayerHostController.serviceURL()
         }
-        return ScreenLayerHostController.daemonURL()
+        return ScreenLayerHostController.serviceURL()
     }
 
     /// Auto-activates lightweight peer decision polling (immediate read + every 5s, zero churn).
@@ -388,7 +388,7 @@ extension AppState {
             }
             hasCompletedInitialDecisionPoll = true
         } catch {
-            // Daemon may still be starting; stay calm and keep current state with zero noise.
+            // Service may still be starting; stay calm and keep current state with zero noise.
         }
     }
 

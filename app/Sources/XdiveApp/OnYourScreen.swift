@@ -42,7 +42,7 @@ struct OnYourScreenPane: View {
                     ScreenLookTactileButton(title: "Paste", symbol: "doc.on.clipboard", shortcut: "⌘V") { hasNoPicture = !state.stickCopied() }
                 }
                 ScreenOpener.open("screen:xdive/gifs-and-stickers") {
-                    StickerGifMemePickerView(daemonBaseURL: state.daemonHTTPOrigin, onSelectSticker: { state.stick($0) }, onSelectRemoteMedia: { state.stick($0) })
+                    StickerGifMemePickerView(serviceBaseURL: state.serviceHTTPOrigin, onSelectSticker: { state.stick($0) }, onSelectRemoteMedia: { state.stick($0) })
                 }
                 .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                 .padding(.bottom, ScreenLookMetrics.rowVerticalPadding)

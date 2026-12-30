@@ -234,7 +234,7 @@ enum RoomMessageCoalescer {
         return f.string(from: date)
     }
 
-    /// Cleans one message body, dropping internal daemon acks while preserving all short user replies ("okay", "yeah").
+    /// Cleans one message body, dropping internal service acks while preserving all short user replies ("okay", "yeah").
     static func sanitize(_ rawText: String, isUser: Bool, modality: String) -> String? {
         var text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
@@ -1446,7 +1446,7 @@ struct PopoverView: View {
 
     // MARK: - Equal-Peer Multiplayer Room (State A: 0 peers | State B: 1+ equal peers)
 
-    static let mcpSetupCommand = "xdive-daemon mcp"
+    static let mcpSetupCommand = "xdive-service mcp"
 
     /// Human-readable socket/MCP state for one peer row (never a fake timeout spinner).
     static func peerStatusLabel(for actor: ActorSeen, hasPendingDecision: Bool, connectedNames: Set<String>) -> String {

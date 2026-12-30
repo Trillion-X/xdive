@@ -99,7 +99,7 @@ export class LiveBridgeTransport {
         this.callbacks.onServerSnapshot(data);
       }
     } catch {
-      // Offline or daemon not started yet; local state stays active.
+      // Offline or service not started yet; local state stays active.
     }
   }
 

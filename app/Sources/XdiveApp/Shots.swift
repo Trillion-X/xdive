@@ -145,7 +145,7 @@ enum Shots {
                 habits: shotHabits,
                 triggers: shotTriggers,
                 soundLesson: shotLesson,
-                askDaemon: { _ in [:] },
+                askService: { _ in [:] },
                 listenMic: { _, _ in {} },
                 initialTemplateID: "whistle_up",
                 initialPhase: initialPhase,
@@ -211,7 +211,7 @@ enum Shots {
             w.styleMask = [.borderless]
             w.appearance = appearance
         case "tours":
-            // Every step of the tours in `--rows` (crates/xdive-daemon/read-data/tours.json), into the folder `--out`. `--only`: the end of a
+            // Every step of the tours in `--rows` (crates/xdive-service/read-data/tours.json), into the folder `--out`. `--only`: the end of a
             // step's name. `--at 1.2,2.4`: so many seconds after it began. `--later`: for somebody who said Later to the screen question.
             if argv.contains("--later") {
                 state.ensureBrain = { _, done in done(.started) }  // no real service
@@ -463,9 +463,9 @@ enum Shots {
         .fixedSize()
     }
 
-    /// Fills the state with the peers connected to this Mac's running daemon, through the same
-    /// parser and naming the app uses. Exits when the daemon does not answer: never falls back to samples.
-    /// `--actors FILE` takes other peers, with what they ask, and `--list FILE` another order, both as the daemon would
+    /// Fills the state with the peers connected to this Mac's running service, through the same
+    /// parser and naming the app uses. Exits when the service does not answer: never falls back to samples.
+    /// `--actors FILE` takes other peers, with what they ask, and `--list FILE` another order, both as the service would
     /// say them. `--inside`, `--picked`, `--finds` and `--speaks` are what somebody could have pressed, typed or said.
     @MainActor private static func useLiveRoom(_ state: AppState, option: (String) -> String?) {
         func read(_ url: URL) -> [String: Any] {
@@ -475,7 +475,7 @@ enum Shots {
             }
             return root
         }
-        let root = read(option("--actors").map { URL(fileURLWithPath: $0) } ?? ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors"))
+        let root = read(option("--actors").map { URL(fileURLWithPath: $0) } ?? ScreenLayerHostController.serviceURL().appendingPathComponent("api/actors"))
         let metadata = HarnessSessionMetadataResolver.shared.refreshSync()
         let speaks = option("--speaks")
         state.actors = ActiveActors.presentable(AppState.parseActors(from: root["actors"] as? [[String: Any]] ?? []), metadata: metadata).map { actor in

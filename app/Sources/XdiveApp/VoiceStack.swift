@@ -200,12 +200,12 @@ final class VoiceStackStore: ObservableObject {
     private var lastChange: Task<String?, Never>?
     private var revision = 0
     private var minGeneration: Int?
-    private let daemonBaseURL: URL?
+    private let serviceBaseURL: URL?
     private let session: URLSession
 
     /// `thinkers`: a made-up list, for tests and pictures.
-    init(daemonBaseURL: URL? = nil, thinkers: ThinksWith? = nil) {
-        self.daemonBaseURL = daemonBaseURL
+    init(serviceBaseURL: URL? = nil, thinkers: ThinksWith? = nil) {
+        self.serviceBaseURL = serviceBaseURL
         self.thinkers = thinkers
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = [:]
@@ -217,7 +217,7 @@ final class VoiceStackStore: ObservableObject {
 
     /// Asks the service. When it can't do something, its own words say why.
     private func askStatus<Answer: Decodable>(_ path: String = "", _ body: [String: Any?]? = nil) async -> (status: Int, value: Answer?) {
-        let base = daemonBaseURL ?? ScreenLayerHostController.daemonURL()
+        let base = serviceBaseURL ?? ScreenLayerHostController.serviceURL()
         let own = ownerConnection(base)
         let endpointURL = (own?.url ?? base).appendingPathComponent("api/voice-stack")
         var request = URLRequest(url: path.isEmpty ? endpointURL : endpointURL.appendingPathComponent(path))

@@ -1,4 +1,4 @@
-//! Room overlay decisions for `xdive-daemon` (port of `capture_bridge.py`).
+//! Room overlay decisions for `xdive-service` (port of `capture_bridge.py`).
 //!
 //! Pure: no sockets, no threads. The clock is read only when the caller gives no `now_ms`.
 //! - Fail-closed ACL evaluation (`view` / `draw` / `control` + per-session host approval)
@@ -28,7 +28,7 @@ fn round_n(val: f64, decimals: i32) -> f64 {
     (val * f).round_ties_even() / f
 }
 
-fn now_epoch_ms() -> f64 {
+fn now_unix_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
@@ -277,7 +277,7 @@ pub fn evaluate_acl(
     now_ms: Option<f64>,
     config: &SurfaceBridgeConfig,
 ) -> Result<String, SurfaceBridgeError> {
-    let now = now_ms.unwrap_or_else(now_epoch_ms);
+    let now = now_ms.unwrap_or_else(now_unix_ms);
     let peer_key = peer_acl_mode.trim().to_ascii_lowercase();
     let surf_key = surface_acl_mode.trim().to_ascii_lowercase();
 

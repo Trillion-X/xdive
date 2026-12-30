@@ -1,5 +1,5 @@
 {
-  "_what": "Open DATA configuration for live animated GIF, transparent sticker, and viral meme search providers. Consumed by xdive-daemon (pure Rust) with zero hardcoded URLs or vendor lock-in.",
+  "_what": "Open DATA configuration for live animated GIF, transparent sticker, and viral meme search providers. Consumed by xdive-service (pure Rust) with zero hardcoded URLs or vendor lock-in.",
   "schema": "trillion.sticker-media-providers.v1",
   "cache_ttl_secs": 300,
   "user_stickers_subdir": ".xdive/stickers",

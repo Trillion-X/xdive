@@ -943,7 +943,7 @@ struct EveryScreenPictures {
         try await draw("step-back--alone", .none, size: CGSize(width: 1728, height: 1117), turns: 10) { RoomView(alone.step) }
         alone.step.goHome()
 
-        try await draw("gifs-and-stickers--offline") { StickerGifMemePickerView(daemonBaseURL: "http://127.0.0.1:9", onSelectSticker: { _ in }, onSelectRemoteMedia: { _ in }).frame(width: 360).padding(16) }
+        try await draw("gifs-and-stickers--offline") { StickerGifMemePickerView(serviceBaseURL: "http://127.0.0.1:9", onSelectSticker: { _ in }, onSelectRemoteMedia: { _ in }).frame(width: 360).padding(16) }
         try await draw("membership-card") { MembershipCardSheet(model: .previewSample(), isStatic: true) }
     }
 
@@ -1056,7 +1056,7 @@ struct EveryScreenPictures {
             ("trouble", trouble, nil, false), ("downloading", VoiceStackTests.answer(isHere: false), .init(group: "parakeet:v3:hearing", part: 0.42), false), ("own-server", VoiceStackTests.answer(), nil, true),
         ] as [(String, String, SpeechModels.Coming?, Bool)] {
             let service = try MadeUpService { _ in (200, answer) }
-            let app = try self.state(), store = VoiceStackStore(daemonBaseURL: service.url), models = SpeechModels(coming: coming)
+            let app = try self.state(), store = VoiceStackStore(serviceBaseURL: service.url), models = SpeechModels(coming: coming)
             models.tool = { _ in ("/usr/bin/true", []) }
             try await draw("pane-voice--\(name)", .none, size: CGSize(width: 620, height: 1100), turns: 20, still: false) {
                 SettingsVoicePane(state: app, capabilities: CapabilitiesSettingsStore(), store: store, models: models, navigation: SettingsNavigationState(selectedPane: .voice), isAdding: isAdding)
@@ -1066,7 +1066,7 @@ struct EveryScreenPictures {
         let voiceChangeAnswer = VoiceStackTests.answer(changedByOther: voiceChange)
         let voiceChangeService = try MadeUpService { _ in (200, voiceChangeAnswer) }
         let voiceChangeApp = try self.state()
-        let voiceChangeStore = VoiceStackStore(daemonBaseURL: voiceChangeService.url)
+        let voiceChangeStore = VoiceStackStore(serviceBaseURL: voiceChangeService.url)
         let voiceChangeModels = SpeechModels()
         voiceChangeModels.tool = { _ in ("/usr/bin/true", []) }
         voiceChangeApp.voiceStack.apply(try VoiceStackTests.snapshot(voiceChangeAnswer))

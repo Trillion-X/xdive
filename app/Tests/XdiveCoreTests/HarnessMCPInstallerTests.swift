@@ -41,17 +41,17 @@ import Testing
         #expect(HarnessMCPInstaller.isConnected(harnessID: id, home: tmpHome.path))
     }
 
-    // Verify both Antigravity targets exist and contain native xdive-daemon mcp.
+    // Verify both Antigravity targets exist and contain native xdive-service mcp.
     for p in agyPaths {
         let raw = try String(contentsOfFile: p, encoding: .utf8)
-        #expect(raw.contains("xdive-daemon"))
+        #expect(raw.contains("xdive-service"))
         #expect(!raw.contains("xdive.cli"))
     }
 
-    // Verify Codex TOML uses native xdive-daemon mcp with zero Python env pollution.
+    // Verify Codex TOML uses native xdive-service mcp with zero Python env pollution.
     let codexPath = try #require(HarnessMCPInstaller.configPath(for: "codex", home: tmpHome.path))
     let codexToml = try String(contentsOfFile: codexPath, encoding: .utf8)
-    #expect(codexToml.contains("xdive-daemon"))
+    #expect(codexToml.contains("xdive-service"))
     #expect(codexToml.contains("args = [\"mcp\"]"))
     #expect(!codexToml.contains("xdive.cli"))
     #expect(!codexToml.contains("PYTHONDONTWRITEBYTECODE"))
@@ -89,13 +89,13 @@ import Testing
     #expect(HarnessMCPInstaller.isConnected(harnessID: "future-harness", home: tmpHome.path, catalogPath: customCatalog.path))
     let customConfigPath = try #require(customOutcome.configPath)
     let customRaw = try String(contentsOfFile: customConfigPath, encoding: .utf8)
-    #expect(customRaw.contains("xdive-daemon"))
+    #expect(customRaw.contains("xdive-service"))
     #expect(!customRaw.contains("xdive.cli"))
 }
 
 /// An app folder with a program in it that can be started.
 private func somewhere(_ app: String, in folder: URL) throws -> String {
-    let program = folder.appendingPathComponent("\(app)/Contents/MacOS/xdive-daemon")
+    let program = folder.appendingPathComponent("\(app)/Contents/MacOS/xdive-service")
     try FileManager.default.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
     #expect(FileManager.default.createFile(atPath: program.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755]))
     return program.path
@@ -109,7 +109,7 @@ private func somewhere(_ app: String, in folder: URL) throws -> String {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-connect-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: home) }
     let program = try somewhere("Downloads/xdive.app", in: home)
-    #expect(HarnessMCPInstaller.defaultMCPCommand(bundlePath: home.path + "/Downloads/xdive.app", home: home.path)?.command.hasSuffix("/xdive.app/Contents/MacOS/xdive-daemon") == true)
+    #expect(HarnessMCPInstaller.defaultMCPCommand(bundlePath: home.path + "/Downloads/xdive.app", home: home.path)?.command.hasSuffix("/xdive.app/Contents/MacOS/xdive-service") == true)
     for id in ["claude-code", "codex", "t3-code", "opencode"] {
         #expect(HarnessMCPInstaller.connect(harnessID: id, home: home.path, commandOverride: (program, ["mcp"])).connected, "\(id)")
     }

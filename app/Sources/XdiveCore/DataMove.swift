@@ -76,7 +76,7 @@ public enum XdiveDataMove {
         return migratedAny
     }
 
-    /// Removes dead/orphaned `control-*.sock` Unix domain sockets in `~/.xdive/` whose owning daemon
+    /// Removes dead/orphaned `control-*.sock` Unix domain sockets in `~/.xdive/` whose owning service
     /// is no longer listening (`ECONNREFUSED`), leaving active listening sockets and all other files untouched.
     @discardableResult
     public static func sweepStaleControlSockets(home: URL = FileManager.default.homeDirectoryForCurrentUser,

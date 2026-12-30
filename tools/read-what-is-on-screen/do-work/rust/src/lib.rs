@@ -2,7 +2,7 @@
 //! - `app_notes`: per-app notes CRUD, atomic locked persistence, search/ranking, and exact `AppNotesModel.swift` JSON contract.
 //! - `elements`: structured AX element table parsing, formatting, filtering, V76-18b full-table archival, and Pattern 108 ref assignment & diffing.
 //! - `config`: DATA-driven `read-data/rules.json` privacy filters and secret redaction.
-//! - C ABI JSON-in/JSON-out exports for Swift / Python / daemon consumers.
+//! - C ABI JSON-in/JSON-out exports for Swift / Python / service consumers.
 
 pub mod app_notes;
 pub mod config;

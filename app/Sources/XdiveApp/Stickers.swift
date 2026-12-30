@@ -16,7 +16,7 @@ extension AppState {
     func holdStickers() {
         let panel = overlay.screenLayer
         StickerDirectOverlayController.shared.configure(
-            daemonBaseURL: daemonHTTPOrigin, actorID: yourID,
+            serviceBaseURL: serviceHTTPOrigin, actorID: yourID,
             isDrawModeActive: { [weak panel] in panel?.isInteractive ?? false },
             onLocalRemove: { [weak panel] in panel?.removeItem(id: $0) },
             onLocalMove: { [weak panel] in panel?.moveItem(id: $0, to: $1) },
@@ -26,7 +26,7 @@ extension AppState {
 
     /// One of xDive's own.
     func stick(_ entry: StickerCatalogEntry) {
-        stick(StickerPlacement(title: entry.label, src: entry.resolvedPlacementSrc(daemonOrigin: daemonHTTPOrigin), madeBy: yourID,
+        stick(StickerPlacement(title: entry.label, src: entry.resolvedPlacementSrc(serviceOrigin: serviceHTTPOrigin), madeBy: yourID,
                                origin: spot(for: entry.size), size: entry.size, stickerID: entry.id, mime: entry.mime ?? "image/png"))
     }
 
@@ -53,7 +53,7 @@ extension AppState {
     /// A GIF or a picture that was found. The service gets it first and says under which id, so taking it off takes it off everywhere.
     func stick(_ found: StickerSearchResult) {
         let size = found.fittedSize, origin = spot(for: size), url = found.url.isEmpty ? found.previewURL : found.url
-        let (service, maker) = (daemonHTTPOrigin, yourID)
+        let (service, maker) = (serviceHTTPOrigin, yourID)
         Task { [weak self] in
             var ask = URLRequest(url: URL(string: "\(service)/api/stickers/place-url")!, timeoutInterval: 15)
             ask.httpMethod = "POST"

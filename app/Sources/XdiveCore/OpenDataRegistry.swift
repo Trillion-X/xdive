@@ -42,7 +42,7 @@ public enum XdiveDataRegistry {
     public static func callPrompt() -> String? {
         let data = discoverJSON(relativePath: "tools/bootstrap-a-workspace-in-one-step/read-data/bootstrap-manifest.json")
         let rows = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-        let program = HarnessMCPInstaller.defaultMCPCommand()?.command ?? Bundle.main.bundlePath + "/Contents/MacOS/xdive-daemon"
+        let program = HarnessMCPInstaller.defaultMCPCommand()?.command ?? Bundle.main.bundlePath + "/Contents/MacOS/xdive-service"
         return (rows?["ai_call_prompt"] as? String)?.replacingOccurrences(of: "{xdive}", with: program.contains(" ") ? "\"\(program)\"" : program)
     }
 

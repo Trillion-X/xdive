@@ -498,7 +498,7 @@ import Testing
         let (state, _) = newPerson(), kept = Kept()
         state.pasteboard = kept
         FirstMinuteInApp(state: state).copyTheCall()
-        #expect(kept.text.hasSuffix("/Contents/MacOS/xdive-daemon say \"Hi\" --wait_s 60") && !kept.text.contains("{"), "\(kept.text)")
+        #expect(kept.text.hasSuffix("/Contents/MacOS/xdive-service say \"Hi\" --wait_s 60") && !kept.text.contains("{"), "\(kept.text)")
     }
 }
 

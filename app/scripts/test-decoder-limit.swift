@@ -300,7 +300,7 @@ struct DecoderLimitTest {
         g3.finish(inNewGen, failed: false)
         let ok3 = mid3 == (1, false) && g3.canAccept(isKey: false) && g3.snapshot == (0, false)
 
-        // 4. Direct error path & duplicate finish: inWork goes down exactly once, same epoch/generation rule applies.
+        // 4. Direct error path & duplicate finish: inWork goes down exactly once, same keyframe and generation rule applies.
         let g4 = HEVCDecoder.Gate()
         let directKey = g4.begin(isKey: true)
         let otherInFlight = g4.begin(isKey: false)

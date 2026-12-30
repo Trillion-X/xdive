@@ -115,7 +115,7 @@ def sign(app: Path, identity: str | None, work: Path, local: bool = False) -> No
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-    programs = [app / "Contents" / "MacOS" / name for name in ("xdive-daemon", "xdive-local-session", "xdive-voice")]
+    programs = [app / "Contents" / "MacOS" / name for name in ("xdive-service", "xdive-local-session", "xdive-voice")]
     exes = [p for p in programs if is_macho(p)]
     if exes:
         subprocess.run(

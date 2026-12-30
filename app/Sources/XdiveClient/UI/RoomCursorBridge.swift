@@ -7,7 +7,7 @@ import XdiveRoomKit
 /// is in: tell the coordinator when only that is missing.
 @MainActor
 public protocol RoomCursorPort: AnyObject {
-    /// A friend's cursor, from the daemon's `room.cursor.show` frame.
+    /// A friend's cursor, from the service's `room.cursor.show` frame.
     func showFriendCursor(_ frame: RoomCursorFrame)
     /// A friend and their AIs leave (`nil` removes everyone).
     func forgetFriend(_ whose: String?)
