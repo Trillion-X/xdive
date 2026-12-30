@@ -393,6 +393,36 @@ import Testing
         }
     }
 
+    /// Before, "Getting ready…" cut "Running tests" to "Runnin…" beside a gap: the word got only half of the room that was left.
+    @Test func whatTheAIDoesIsOnlyCutWhenTheCardIsFull() throws {
+        let stage = Stage()
+        let meter = stage.state.overlay.model.audioMeter
+        // The card with as much room taken as `width` says, and nothing drawn there: what is left to compare are the name and the word.
+        func picture(_ work: String, beside width: CGFloat) throws -> Data {
+            let host = NSHostingView(rootView:
+                CursorCard(name: "Ada", word: work, open: true, faceWidth: 26, onLeft: false, fixedWidth: HearingBar.cursorWidth,
+                           trailing: AnyView(Color.clear.frame(width: width, height: 1))) {
+                    Color.clear.frame(width: 22, height: 22)
+                }.environment(\.macLook, MacLook.current)
+            )
+            host.appearance = NSAppearance(named: .aqua)
+            host.frame = CGRect(origin: .zero, size: host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize.width == HearingBar.cursorWidth)
+            let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            return try #require(image.tiffRepresentation)
+        }
+        for reach in [BuddyModel.Hears.Reach.soon, .open] {
+            let bar = NSHostingController(rootView:
+                HearingBar(hears: .init(who: ["ada"], words: "Ada", reach: reach), meter: meter, onCursor: true, onStop: {}, onTalk: {})
+            ).sizeThatFits(in: CGSize(width: 600, height: 120)).width
+            #expect(try picture("Running tests", beside: bar) == picture("Running tests", beside: 1), "cut beside empty room: \(reach)")
+            let long = "Running the whole integration test suite across modules"
+            #expect(try picture(long, beside: bar) != picture(long, beside: 1), "the pictures show whether a word is cut")
+        }
+    }
+
     /// Point 5 + Visual Proof: no new settings or modes, and renders real-view PNGs across all states, edges, and light/dark.
     @Test func point5_noNewSettingsAndRenderProofPictures() throws {
         #expect(InputMode.allCases.count == 4)

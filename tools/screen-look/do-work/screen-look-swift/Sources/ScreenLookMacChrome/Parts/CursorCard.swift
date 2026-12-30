@@ -83,7 +83,8 @@ public struct CursorCard<Face: View>: View {
                         .id(word)
                         .transition(.asymmetric(insertion: .offset(y: travel), removal: .offset(y: -travel)).combined(with: .opacity))
                 }
-                if let trailing { Spacer(minLength: 4); trailing.layoutPriority(1) }
+                // The gap takes what the word leaves. Were they equals, each would get half, and the word would be cut beside empty room.
+                if let trailing { Spacer(minLength: 4).layoutPriority(-1); trailing.layoutPriority(1) }
             }
             .frame(maxWidth: fixedWidth != nil ? .infinity : nil, alignment: .leading)
             .frame(height: card.height - card.padding * 2)
