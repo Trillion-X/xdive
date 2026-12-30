@@ -1993,3 +1993,20 @@ fn an_ai_sees_the_picture_it_was_given_and_no_other_file() {
     }
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn pure_screen_freehand_draw_mark_skips_full_ax_crawl() {
+    let app = App::open(bank());
+    let ask = json!({
+        "draw": "M 10 10 L 90 90",
+        "view": [100, 100],
+        "box": [0.25, 0.25, 0.5, 0.5]
+    });
+    let reply = app
+        .state
+        .computer_rpc()
+        .op_mark(&app.state, ask.as_object().unwrap())
+        .expect("freehand screen draw succeeds");
+    assert!(reply.as_str().unwrap_or("").contains("Drew it over that part of the screen"), "{reply}");
+    assert_eq!(app.is().lists, 0, "pure screen/box freehand draw must skip AX crawl");
+}

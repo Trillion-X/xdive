@@ -271,7 +271,14 @@ impl ComputerRpcHub {
         let asked = Asked::all(req).map_err(no)?;
         let policy = load_target_resolver_policy();
         // One look for everything it names. A note that goes beside nothing needs none.
+        // Pure screen/box/freehand `draw` marks never need a full macOS AX crawl (`things_with`).
         let on = |mark: &'_ Asked| mark.at.iter().chain(&mark.to).count() > 0 || mark.path.is_some();
+        let needs_ax = asked.iter().any(|mark| {
+            mark.at
+                .iter()
+                .chain(&mark.to)
+                .any(|where_| matches!(where_, Where::Thing(..)))
+        });
         let is_there = |list: &AxSnapshotTable| {
             asked.iter().all(|mark| {
                 mark.at.iter().chain(&mark.to).all(|on| match on {
@@ -283,7 +290,7 @@ impl ComputerRpcHub {
         if asked.iter().any(on) {
             self.may_look(None)?;
         }
-        let list = if asked.iter().any(on) { self.things_with(Some("*"), &policy, is_there) } else { None };
+        let list = if needs_ax { self.things_with(Some("*"), &policy, is_there) } else { None };
         let mut drawing = Drawing { hub: self, by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
         let each: Vec<(&Asked, _)> = asked.iter().flat_map(|mark| mark.each().into_iter().map(move |on| (mark, on))).collect();
         let too_many = each.len() > rows().at_once;
