@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import ScreenLookMacChrome
 import SwiftUI
+import UniformTypeIdentifiers
 import XdiveClient
 import XdiveCore
 
@@ -120,10 +121,10 @@ final class SurfacePaletteService: ObservableObject {
     func clipLast30Seconds() async -> Bool {
         if let state = appState {
             let reply = try? await state.controlSocketSend(state.controlSocketPath, [
-                "op": "moment_told",
-                "event": ["on": "clip.wanted", "seconds": 30],
+                "op": "moments_clip",
+                "seconds": 30,
             ], 5.0)
-            let ok = reply?["ok"] as? Bool != false
+            let ok = reply?["ok"] as? Bool == true
             flash(ok ? "Saving the last 30 seconds" : "Replay isn't running right now", isError: !ok)
             return ok
         }
@@ -160,6 +161,35 @@ final class SurfacePaletteService: ObservableObject {
         return ok
     }
 
+    func saveLayerAsSlide(layerPath: String, title: String, to url: URL) async -> Bool {
+        guard !isBusy else { return false }
+        isBusy = true
+        defer { isBusy = false }
+
+        let reply = await http("POST", "api/layers/to-slide", [], ["layer_path": layerPath, "title": title])
+        guard reply?["ok"] as? Bool == true, let slide = reply?["slide"] as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: slide, options: [.prettyPrinted, .sortedKeys]) else {
+            flash("Couldn’t make a slide right now", isError: true)
+            return false
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            flash("Slide saved as “\(url.lastPathComponent)”", isError: false)
+            return true
+        } catch {
+            flash("Couldn’t write the slide to that location", isError: true)
+            return false
+        }
+    }
+
+    func stopWallShare() async {
+        guard let share = appState?.surfaceShare, share.isSharing, !isBusy else { return }
+        isBusy = true
+        defer { isBusy = false }
+        let stopped = await share.stopSharing()
+        flash(stopped ? "Screen sharing stopped" : "Couldn’t close the room share. Try again.", isError: !stopped)
+    }
+
     func toggleHideFromRoom(surfaceKey: String) async -> Bool {
         let next = !layerHiddenInRoom
         let res = await http("POST", "api/layers/silence", [], [
@@ -177,6 +207,56 @@ final class SurfacePaletteService: ObservableObject {
     }
 
     // MARK: Screen and devices
+
+    func askScreen(_ rawQuestion: String, on tile: SurfaceTile) async -> String? {
+        let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !isBusy, let state = appState else { return nil }
+        // A decide request without a service-owned desktop can fall back to this Mac.
+        // Never send another tile’s question against that fallback.
+        guard tile.computer?.entry.isThisMac == true, tile.isComputer else {
+            flash("Screen questions are available on This Mac.", isError: true)
+            return nil
+        }
+        isBusy = true
+        statusMessage = nil
+        defer { isBusy = false }
+
+        let name = "screen_question"
+        let reply = try? await state.controlSocketSend(state.controlSocketPath, [
+            "op": "decide",
+            "questions": [[
+                "name": name,
+                "kind": "predicate",
+                "instructions": "Answer this question using only the screenshot. Put the plain-language answer in the reason field. If the screenshot does not show the answer, say so. Question: \(question)",
+            ]],
+        ], 45.0)
+        // The socket wraps the service’s answer array in {"value": [...] }.
+        if let answers = reply?["value"] as? [[String: Any]],
+           let row = answers.first(where: { $0["name"] as? String == name }),
+           let answer = (row["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !answer.isEmpty {
+            return answer
+        }
+        flash("Couldn’t get an answer. Check that xDive can see This Mac’s screen and try again.", isError: true)
+        return nil
+    }
+
+    func renameActor(_ actor: ActorSeen, to rawName: String) async -> Bool {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 40, !isBusy, let state = appState else { return false }
+        isBusy = true
+        defer { isBusy = false }
+
+        guard await state.persistPeerIdentityRename(canonicalKey: actor.canonicalKey ?? actor.id, name: name) else {
+            flash("Couldn’t save the name. Make sure xDive is running and try again.", isError: true)
+            return false
+        }
+        if let index = state.actors.firstIndex(where: { $0.id == actor.id }) {
+            state.actors[index].name = name
+        }
+        flash("Name saved as “\(name)”", isError: false)
+        return true
+    }
 
     func applyCursorScale(_ scale: Double) {
         selectedCursorScale = scale
@@ -312,8 +392,7 @@ final class SurfacePaletteService: ObservableObject {
 
 struct SurfaceCommandPaletteView: View {
     let contract: SurfaceCapabilityContract
-    let surfaceKey: String
-    let targetID: String
+    let tile: SurfaceTile?
     @ObservedObject var service: SurfacePaletteService
     @Binding var nav: SurfacePaletteNavigationState
     var activeAttentionDevice: String = "mac"
@@ -324,6 +403,10 @@ struct SurfaceCommandPaletteView: View {
     @ViewState private var memoryQuery: String = ""
     @ViewState private var newWordDraft: String = ""
     @ViewState private var hoveredID: String?
+    @ViewState private var questionDraft = ""
+    @ViewState private var screenAnswer: String?
+    @ViewState private var actorNameDraft = ""
+    @FocusState private var searchFocused: Bool
     @ViewState private var keyMonitor: Any?
 
     private var filteredCommands: [SurfacePaletteCommand] {
@@ -355,7 +438,9 @@ struct SurfaceCommandPaletteView: View {
         let fill = dark
             ? Color(.sRGB, red: 0.11, green: 0.11, blue: 0.122, opacity: 0.97) // #1C1C1F
             : Color(.sRGB, red: 1.0, green: 0.992, blue: 0.957, opacity: 0.98) // #FFFDF4
-        let rim = dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        let rim = dark
+            ? Color.white.opacity(0.14)
+            : Color(.sRGB, red: 0.16, green: 0.13, blue: 0.09, opacity: 0.08)
 
         VStack(alignment: .leading, spacing: 0) {
             if let subViewID = nav.activeSubViewID {
@@ -374,7 +459,7 @@ struct SurfaceCommandPaletteView: View {
                         .font(.system(size: 11, weight: .semibold))
                     Text(status)
                         .font(T.caption)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundStyle(service.statusIsError ? P.hold : P.landed)
                 .padding(.horizontal, Theme.Space.s12)
@@ -384,8 +469,27 @@ struct SurfaceCommandPaletteView: View {
         .frame(width: 440, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(fill))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(rim, lineWidth: 1))
-        .shadow(color: .black.opacity(dark ? 0.52 : 0.16), radius: 24, y: 10)
-        .onAppear { installKeyMonitor() }
+        .shadow(
+            color: dark
+                ? Color.black.opacity(0.52)
+                : Color(.sRGB, red: 0.16, green: 0.13, blue: 0.09, opacity: 0.14),
+            radius: dark ? 24 : 30,
+            y: dark ? 10 : 14
+        )
+        .shadow(
+            color: dark
+                ? .clear
+                : Color(.sRGB, red: 0.16, green: 0.13, blue: 0.09, opacity: 0.06),
+            radius: 6,
+            y: 2
+        )
+        .onAppear {
+            installKeyMonitor()
+            if !shotStatic { searchFocused = nav.activeSubViewID == nil }
+        }
+        .onChange(of: nav.activeSubViewID) { _, id in
+            if !shotStatic { searchFocused = id == nil }
+        }
         .onDisappear { removeKeyMonitor() }
     }
 
@@ -400,6 +504,7 @@ struct SurfaceCommandPaletteView: View {
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
+                .focused($searchFocused)
                 .onChange(of: nav.query) { _, _ in nav.selectedIndex = 0 }
             Text("Esc")
                 .font(.system(size: 10.5, weight: .medium))
@@ -418,40 +523,59 @@ struct SurfaceCommandPaletteView: View {
     private var commandList: some View {
         let groups = groupedCommands
         let flat = groups.flatMap(\.items)
-        return ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) { // Brand lock #1: groups-by-space (12–14pt), zero heavy dividers
-                if flat.isEmpty {
-                    Text("No matching actions for \(contract.targetDisplayName)")
-                        .font(T.callout)
-                        .foregroundStyle(P.ink3)
-                        .padding(.horizontal, Theme.Space.s12)
-                        .padding(.vertical, Theme.Space.s16)
-                } else {
-                    ForEach(groups, id: \.group) { section in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(section.group)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(P.ink3)
-                                .padding(.horizontal, Theme.Space.s8)
-                                .padding(.bottom, 2)
+        return ScrollViewReader { reader in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) { // Brand lock #1: groups-by-space (12–14pt), zero heavy dividers
+                    if flat.isEmpty {
+                        Text("No matching actions for \(contract.targetDisplayName)")
+                            .font(T.callout)
+                            .foregroundStyle(P.ink3)
+                            .padding(.horizontal, Theme.Space.s12)
+                            .padding(.vertical, Theme.Space.s16)
+                    } else {
+                        ForEach(groups, id: \.group) { section in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(section.group)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(P.ink3)
+                                    .padding(.horizontal, Theme.Space.s8)
+                                    .padding(.bottom, 2)
 
-                            ForEach(section.items) { cmd in
-                                let flatIdx = flat.firstIndex(of: cmd) ?? 0
-                                let isChosen = flatIdx == nav.selectedIndex || hoveredID == cmd.id
-                                commandRow(cmd, isChosen: isChosen)
-                                    .onHover { inside in
-                                        hoveredID = inside ? cmd.id : (hoveredID == cmd.id ? nil : hoveredID)
-                                        if inside { nav.selectedIndex = flatIdx }
-                                    }
+                                ForEach(section.items) { cmd in
+                                    let flatIdx = flat.firstIndex(of: cmd) ?? 0
+                                    let isChosen = flatIdx == nav.selectedIndex || hoveredID == cmd.id
+                                    commandRow(cmd, isChosen: isChosen)
+                                        .id(cmd.id)
+                                        .onHover { inside in
+                                            hoveredID = inside ? cmd.id : (hoveredID == cmd.id ? nil : hoveredID)
+                                            if inside { nav.selectedIndex = flatIdx }
+                                        }
+                                }
                             }
                         }
                     }
                 }
+                .padding(.horizontal, Theme.Space.s8)
+                .padding(.bottom, Theme.Space.s12)
             }
-            .padding(.horizontal, Theme.Space.s8)
-            .padding(.bottom, Theme.Space.s12)
+            .onChange(of: nav.selectedIndex) { _, index in
+                if hoveredID == nil, flat.indices.contains(index) {
+                    reader.scrollTo(flat[index].id)
+                }
+            }
         }
-        .frame(maxHeight: 376)
+        .frame(maxHeight: 416)
+        .mask {
+            if flat.count > 7 {
+                VStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Theme.Space.s20)
+                }
+            } else {
+                Rectangle()
+            }
+        }
     }
 
     private func commandRow(_ cmd: SurfacePaletteCommand, isChosen: Bool) -> some View {
@@ -460,7 +584,7 @@ struct SurfaceCommandPaletteView: View {
         let chosenFill = dark
             ? Color(.sRGB, red: 1.0, green: 0.96, blue: 0.88, opacity: 0.085)
             : Color(.sRGB, red: 0.16, green: 0.13, blue: 0.09, opacity: 0.065)
-        let title = (cmd.id == "hide_from_room" && service.layerHiddenInRoom) ? "Show in room" : cmd.title
+        let title = (cmd.id == "hide_from_room" && tile != nil && service.layerHiddenInRoom) ? "Show in room" : cmd.title
 
         return Button {
             activate(cmd)
@@ -476,10 +600,12 @@ struct SurfaceCommandPaletteView: View {
                         .font(T.callout.weight(.medium))
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
-                    Text(cmd.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(P.ink3)
-                        .lineLimit(1)
+                    if !cmd.subtitle.isEmpty {
+                        Text(cmd.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(P.ink3)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 8)
@@ -562,8 +688,81 @@ struct SurfaceCommandPaletteView: View {
             handoffSubView
         case "ai_teams":
             aiTeamsSubView
+        case "ask_screen":
+            if let tile { askScreenSubView(tile) }
+        case "rename_actor":
+            if let tile { renameActorSubView(tile.actor) }
         default:
             EmptyView()
+        }
+    }
+
+    private func askScreenSubView(_ tile: SurfaceTile) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            if tile.isComputer, tile.computer?.entry.isThisMac == true {
+                HStack(spacing: Theme.Space.s8) {
+                    ScreenLookTextField(
+                        placeholder: "Type a question…",
+                        text: $questionDraft,
+                        isStill: shotStatic,
+                        height: ScreenLookControlMetrics.height,
+                        cornerRadius: 8
+                    ) { submitQuestion(on: tile) }
+                    ScreenLookTactileButton(title: service.isBusy ? "Asking…" : "Ask", variant: .primary) {
+                        submitQuestion(on: tile)
+                    }
+                    .disabledWhen(service.isBusy || questionDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if let screenAnswer {
+                    ScrollView {
+                        Text(screenAnswer)
+                            .font(T.body)
+                            .foregroundStyle(P.ink)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 240)
+                }
+            } else {
+                Text("Screen questions are available on This Mac.")
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+            }
+        }
+    }
+
+    private func renameActorSubView(_ actor: ActorSeen) -> some View {
+        let name = actorNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(spacing: Theme.Space.s8) {
+            ScreenLookTextField(
+                placeholder: "New name…",
+                text: $actorNameDraft,
+                isStill: shotStatic,
+                height: ScreenLookControlMetrics.height,
+                cornerRadius: 8
+            ) { submitRename(actor) }
+            ScreenLookTactileButton(title: service.isBusy ? "Saving…" : "Save", variant: .primary) {
+                submitRename(actor)
+            }
+            .disabledWhen(service.isBusy || name.isEmpty || name.count > 40)
+        }
+        .onAppear { actorNameDraft = ActiveActors.shortName(for: actor.name) }
+    }
+
+    private func submitQuestion(on tile: SurfaceTile) {
+        let question = questionDraft
+        guard !service.isBusy, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        screenAnswer = nil
+        Task { screenAnswer = await service.askScreen(question, on: tile) }
+    }
+
+    private func submitRename(_ actor: ActorSeen) {
+        let name = actorNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !service.isBusy, !name.isEmpty, name.count <= 40 else { return }
+        Task {
+            if await service.renameActor(actor, to: name), nav.activeSubViewID == "rename_actor" {
+                nav.handleEscape()
+            }
         }
     }
 
@@ -786,20 +985,27 @@ struct SurfaceCommandPaletteView: View {
 
     private func activate(_ cmd: SurfacePaletteCommand) {
         if cmd.opensSubView {
+            service.statusMessage = nil
             nav.drillInto(cmd.id)
             return
         }
         switch cmd.id {
         case "drop_file":
-            pickAndDropFile()
+            if let tile { pickAndDropFile(targetID: tile.actor.id) }
         case "clip_last_30s":
             Task { _ = await service.clipLast30Seconds() }
         case "handwriting_to_text":
-            Task { _ = await service.convertHandwritingToText(surfaceKey: surfaceKey) }
+            if let tile { Task { _ = await service.convertHandwritingToText(surfaceKey: tile.surfaceID) } }
         case "export_overlay":
-            Task { _ = await service.exportOverlay(surfaceKey: surfaceKey) }
+            if let tile { Task { _ = await service.exportOverlay(surfaceKey: tile.surfaceID) } }
+        case "layer_to_slide":
+            if let tile { chooseSlideDestination(for: tile) }
         case "hide_from_room":
-            Task { _ = await service.toggleHideFromRoom(surfaceKey: surfaceKey) }
+            if let tile {
+                Task { _ = await service.toggleHideFromRoom(surfaceKey: tile.surfaceID) }
+            } else {
+                Task { await service.stopWallShare() }
+            }
         case "circle_and_speak":
             service.flash("Hold Control + Option, circle anything on screen, and speak", isError: false)
         default:
@@ -807,7 +1013,32 @@ struct SurfaceCommandPaletteView: View {
         }
     }
 
-    private func pickAndDropFile() {
+    private func chooseSlideDestination(for tile: SurfaceTile) {
+        guard !service.isBusy else { return }
+        let title = contract.targetDisplayName
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "Screen slide.json"
+        let save: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            let layerPath: String
+            if let shared = tile.shared {
+                layerPath = "/surfaces/\(shared.id)"
+            } else if tile.isComputer, let computer = tile.computer {
+                layerPath = "/computers/\(computer.id)"
+            } else {
+                layerPath = "/surfaces/\(tile.actor.id)"
+            }
+            Task { _ = await service.saveLayerAsSlide(layerPath: layerPath, title: title, to: url) }
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: save)
+        } else {
+            panel.begin(completionHandler: save)
+        }
+    }
+
+    private func pickAndDropFile(targetID: String) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -819,6 +1050,7 @@ struct SurfaceCommandPaletteView: View {
     private func installKeyMonitor() {
         guard !shotStatic, keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard NSApp.modalWindow == nil, event.window?.sheetParent == nil, !(event.window is NSSavePanel) else { return event }
             if event.keyCode == 53 { // Escape: Brand lock #4 two-step Esc
                 DispatchQueue.main.async {
                     if self.nav.handleEscape() == .closed {
@@ -831,11 +1063,17 @@ struct SurfaceCommandPaletteView: View {
             let flat = self.groupedCommands.flatMap(\.items)
             guard !flat.isEmpty else { return event }
             if event.keyCode == 125 { // Down arrow
-                DispatchQueue.main.async { self.nav.selectedIndex = (self.nav.selectedIndex + 1) % flat.count }
+                DispatchQueue.main.async {
+                    self.hoveredID = nil
+                    self.nav.selectedIndex = (self.nav.selectedIndex + 1) % flat.count
+                }
                 return nil
             }
             if event.keyCode == 126 { // Up arrow
-                DispatchQueue.main.async { self.nav.selectedIndex = (self.nav.selectedIndex - 1 + flat.count) % flat.count }
+                DispatchQueue.main.async {
+                    self.hoveredID = nil
+                    self.nav.selectedIndex = (self.nav.selectedIndex - 1 + flat.count) % flat.count
+                }
                 return nil
             }
             if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter

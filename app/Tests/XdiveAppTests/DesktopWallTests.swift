@@ -3,8 +3,10 @@ import Combine
 import ScreenLookMacChrome
 import SwiftUI
 import Testing
+import WebRTC
 @testable import XdiveClient
 import XdiveCore
+import struct XdiveRoomKit.RoomFragmentLink
 @testable import XdiveApp
 
 /// Desktops that open at once and show a drawn picture. Nothing real is made, captured or moved.
@@ -1362,10 +1364,17 @@ extension PlacedWindow {
         #expect(friendContract.controlState == "requestable")
         #expect(friendContract.primaryActions.map(\.id) == ["request_control", "draw", "knock"])
 
-        let requestedScreen = SharedScreen(id: "sam/req", name: "Sam", computer: "Sam's Mac", controlState: "requested") { NSView() }
-        let requestedContract = SurfaceCapabilityContract.resolve(for: SurfaceTile.fromShared(requestedScreen), targetName: "Sam", hasPeople: false)
-        #expect(requestedContract.controlState == "requested")
-        #expect(requestedContract.primaryActions.map(\.id) == ["cancel_control_request", "draw", "knock"])
+        for (state, label, tooltip) in [
+            ("sending", "Sending…", "Sending request to Sam · Click to cancel"),
+            ("requested", "Requested…", "Waiting for Sam · Click to cancel"),
+        ] {
+            let screen = SharedScreen(id: "sam/req", name: "Sam", computer: "Sam's Mac", controlState: state) { NSView() }
+            let contract = SurfaceCapabilityContract.resolve(for: SurfaceTile.fromShared(screen), targetName: "Sam", hasPeople: false)
+            #expect(contract.controlState == state)
+            #expect(contract.primaryActions.map(\.id) == ["cancel_control_request", "draw", "knock"])
+            #expect(contract.primaryActions.first?.label == label)
+            #expect(contract.primaryActions.first?.tooltip == tooltip)
+        }
 
         let grantedScreen = SharedScreen(id: "sam/ok", name: "Sam", computer: "Sam's Mac", controlState: "granted") { NSView() }
         let grantedTile = SurfaceTile.fromShared(grantedScreen)
@@ -1432,6 +1441,154 @@ extension PlacedWindow {
     }
 
     // MARK: - Wave 2: Friend Request Control -> BiometricGate + Stranger Cooldown + ONE Door + Esc×2 Stop
+
+    enum ControlRelayResult: CaseIterable, Sendable {
+        case delivered, rejected, noHost, offline
+    }
+
+    private struct ControlRequestRoom: RoomVideoRoomTransport {
+        let result: ControlRelayResult
+        var didJoin: @Sendable () -> Void = {}
+
+        func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
+            switch path {
+            case "rooms/test-room/join":
+                return ["peer": ["actor_id": "guest"], "snapshot": ["host_actor": "host"]]
+            case "rooms/test-room/control-request":
+                switch result {
+                case .delivered: return ["ok": true, "delivered": 1]
+                case .rejected: return ["ok": false]
+                case .noHost: return ["ok": true, "delivered": 0]
+                case .offline: throw URLError(.notConnectedToInternet)
+                }
+            default:
+                return [:]
+            }
+        }
+
+        func readEvents(origin: URL, roomID: String, token: String, onOpen: @escaping @Sendable () -> Void,
+                        onEvent: @escaping @Sendable (String, [String: Any]) -> Void) async throws {
+            onOpen()
+            didJoin()
+            try await Task.sleep(for: .seconds(3600))
+        }
+    }
+
+    private func controlRoomLink() throws -> RoomFragmentLink {
+        try RoomFragmentLink(roomID: "test-room", token: "visitor", keyData: Data(repeating: 7, count: 32),
+                             origin: URL(string: "https://share.example")!)
+    }
+
+    @Test func disconnectedGuestReportsFailureAndKeepsControlRequestable() throws {
+        let suite = "ControlRequestReceipt-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(store: defaults)
+        state.actorSurfaceHub = ActorSurfaceStreamHub()
+        let sender = RoomVideoSender(room: ControlRequestRoom(result: .offline))
+        let controller = LiveSurfaceShareController(appState: state, videoSender: RoomVideoSender(), guestRoom: sender,
+                                                    transport: { _ in [:] }, defaults: defaults)
+        controller.joinLinkDraft = try controlRoomLink().pageURL.absoluteString
+        #expect(controller.joinSharedScreen())
+        sender.stop()
+
+        let factory = RTCPeerConnectionFactory()
+        let track = factory.videoTrack(with: factory.videoSource(), trackId: "test-track")
+        sender.onScreens?([RoomScreen(from: "host", name: "Sam", surfaceID: "screen", size: nil, track: track)])
+        let request = try #require(state.actorSurfaceHub.shared.first?.onRequestControl)
+        let publish = sender.onControlRequestReceipt
+        var states: [ControlRequestReceiptState] = []
+        sender.onControlRequestReceipt = { receipt in
+            states.append(receipt.state)
+            publish?(receipt)
+        }
+        request()
+
+        #expect(states == [.failed])
+        #expect(sender.controlRequestReceipts["screen"]?.state == .failed)
+        #expect(controller.joinError == "Not connected to the room")
+        #expect(state.actorSurfaceHub.shared.first?.controlState == "requestable")
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ControlRelayResult.allCases)
+    func controlRequestReceiptReflectsRelayDeliveryWithoutAPeer(_ result: ControlRelayResult) async throws {
+        let sender = RoomVideoSender(room: ControlRequestRoom(result: result))
+        defer { sender.stop() }
+        let (receipts, continuation) = AsyncStream.makeStream(of: ControlRequestReceipt.self)
+        sender.onControlRequestReceipt = { continuation.yield($0) }
+        sender.join(try controlRoomLink()) { _ in }
+        var updates = receipts.makeAsyncIterator()
+
+        sender.requestControl(on: "screen")
+        #expect(sender.controlRequestReceipts["screen"]?.state == .sending)
+        let delivering = await updates.next()
+        let delivered = await updates.next()
+        let expected: ControlRequestReceiptState = result == .delivered ? .delivered : .failed
+        #expect(delivering?.state == .sending)
+        #expect(delivered?.state == expected)
+        #expect(delivered?.reason == (expected == .failed ? "Couldn't reach the host — try again" : nil))
+        #expect(sender.controlRequestReceipts["screen"] == delivered)
+        #expect(!sender.mayControl)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func hostControlReplyAndDisconnectSettlePendingReceipts() async throws {
+        let (joins, joined) = AsyncStream<Void>.makeStream()
+        let sender = RoomVideoSender(room: ControlRequestRoom(result: .delivered, didJoin: { joined.yield(()) }))
+        defer { sender.stop() }
+        let (receipts, continuation) = AsyncStream.makeStream(of: ControlRequestReceipt.self)
+        sender.onControlRequestReceipt = { continuation.yield($0) }
+        sender.join(try controlRoomLink()) { _ in }
+        var joinEvents = joins.makeAsyncIterator()
+        await joinEvents.next()
+        var updates = receipts.makeAsyncIterator()
+
+        sender.requestControl(on: "cancelled")
+        sender.cancelControlRequest(on: "cancelled")
+        #expect(await updates.next()?.state == .sending)
+        #expect(await updates.next()?.state == .cancelled)
+
+        for (surfaceID, reason, state) in [
+            ("declined", "declined", ControlRequestReceiptState.declined),
+            ("expired", "expired", .expired),
+            ("unnamed", "", .declined),
+        ] {
+            sender.requestControl(on: surfaceID)
+            #expect(await updates.next()?.state == .sending)
+            #expect(await updates.next()?.state == .delivered)
+            var message: [String: Any] = ["surface_id": surfaceID, "approved": false]
+            if !reason.isEmpty { message["reason"] = reason }
+            sender.receiveControlState(message, from: "host")
+            #expect(sender.controlRequestReceipts[surfaceID]?.state == state)
+            let reply = await updates.next()
+            #expect(reply?.state == state)
+            #expect(reply?.reason != nil)
+        }
+
+        sender.requestControl(on: "allowed")
+        #expect(await updates.next()?.state == .sending)
+        #expect(await updates.next()?.state == .delivered)
+        let approval: [String: Any] = ["approved": true, "surface_id": "allowed"]
+        sender.receiveControlState(approval, from: "other-guest")
+        #expect(!sender.mayControl)
+        #expect(sender.controlRequestReceipts["allowed"]?.state == .delivered)
+        sender.receiveControlState(approval, from: "host")
+        #expect(sender.mayControl)
+        #expect(await updates.next()?.state == .idle)
+        sender.receiveControlState(["approved": false, "surface_id": "allowed"], from: "host")
+        #expect(!sender.mayControl)
+
+        sender.requestControl(on: "delivered")
+        #expect(await updates.next()?.state == .sending)
+        #expect(await updates.next()?.state == .delivered)
+        sender.requestControl(on: "sending")
+        sender.stop()
+        for surfaceID in ["delivered", "sending"] {
+            #expect(sender.controlRequestReceipts[surfaceID]?.state == .failed)
+            #expect(sender.controlRequestReceipts[surfaceID]?.reason == "Disconnected from room")
+        }
+        #expect(!sender.mayControl)
+        #expect(sender.controlRequestReceipts["cancelled"]?.state == .cancelled)
+    }
 
     @Test func hostControlSafetySanitizesBiometricReasonChunksTypingAndEnforcesStrangerCooldown() {
         // H12 biometric prompt sanitization & <= 70-byte limit matching crates/xdive-hands/real-hand.
@@ -1606,6 +1763,133 @@ extension PlacedWindow {
         #expect(nav.isOpen && nav.activeSubViewID == nil)
         #expect(nav.handleEscape() == .closed, "Second Esc at root closes palette")
         #expect(!nav.isOpen)
+    }
+
+    @Test func wallPaletteOffersOnlyWallCommandsAndGatesRoomSharing() {
+        let expected = [
+            "clip_last_30s", "cursor_look", "circle_and_speak", "handoff_device",
+            "search_memory", "spoken_words", "ai_teams",
+        ]
+        let wall = SurfaceCapabilityContract.resolveForWall()
+        #expect(wall.schemaVersion == SurfaceCapabilityContract.currentSchemaVersion)
+        #expect(wall.actions.isEmpty)
+        #expect(!wall.supportsDirectControl)
+        #expect(wall.paletteCommands.map(\.id) == expected)
+
+        let sharing = SurfaceCapabilityContract.resolveForWall(isRoomShareActive: true)
+        #expect(sharing.paletteCommands.map(\.id) == [expected[0], "hide_from_room"] + Array(expected.dropFirst()))
+    }
+
+    @Test func paletteGatesSlideQuestionAndRenameByTile() {
+        let actor = ai("Kai")
+        let noScreen = SurfaceTile.fromLocal(actor: actor, feedState: nil, frame: nil, attachment: nil)
+        let attached = SurfaceTile.fromLocal(
+            actor: actor, feedState: nil, frame: nil,
+            attachment: ActorSurfaceAttachment(
+                actorID: actor.id, providerID: "desktop_independent_window",
+                windowID: 777, label: "Fixture editor", isolatesUserDesktop: false
+            )
+        )
+        let computer = SurfaceTile.fromComputer(ComputerNow(
+            entry: OwnComputer(name: "Studio Mac", ssh: ["ssh", "fixture"], screen: true),
+            state: .answers, last: ComputerAnswer()
+        ))
+        let shared = SurfaceTile.fromShared(friend("Sam’s Mac", "Sam"))
+        let friendWithoutScreen = SurfaceTile.fromFriend(RoomFriend(id: "sam", name: "Sam", watches: true))
+
+        for (tile, hasScreen, canRename) in [
+            (noScreen, false, true), (attached, true, true), (computer, true, false),
+            (shared, true, false), (friendWithoutScreen, false, false),
+        ] {
+            let contract = SurfaceCapabilityContract.resolve(for: tile, targetName: tile.title, hasPeople: true)
+            let slide = contract.paletteCommands.first { $0.id == "layer_to_slide" }
+            let ask = contract.paletteCommands.first { $0.id == "ask_screen" }
+            let rename = contract.paletteCommands.first { $0.id == "rename_actor" }
+            #expect((slide != nil) == hasScreen)
+            #expect((ask != nil) == hasScreen)
+            #expect((rename != nil) == canRename)
+            if let slide { #expect(slide.group == "Share and capture" && slide.title == "Save as slide") }
+            if let ask { #expect(ask.group == "Screen and devices" && ask.opensSubView) }
+            if let rename { #expect(rename.group == "Screen and devices" && rename.opensSubView) }
+        }
+    }
+
+    @Test func surfacePaletteSavesTheServiceSlideToTheChosenFile() async throws {
+        let layerPath = "/surfaces/present:fixture"
+        let service = SurfacePaletteService { method, path, query, body in
+            #expect(method == "POST" && path == "api/layers/to-slide")
+            #expect(query.isEmpty)
+            #expect(body?["layer_path"] as? String == layerPath)
+            #expect(body?["title"] as? String == "Fixture window")
+            return ["ok": true, "slide": [
+                "id": "slide_fixture", "title": "Fixture window", "layer_path": layerPath,
+                "items": [["title": "Release checklist"]], "marks": [],
+            ]]
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-slide-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(await service.saveLayerAsSlide(layerPath: layerPath, title: "Fixture window", to: file))
+        let slide = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(slide["id"] as? String == "slide_fixture")
+        #expect(slide["layer_path"] as? String == layerPath)
+        #expect((slide["items"] as? [[String: String]])?.first?["title"] == "Release checklist")
+    }
+
+    @Test func surfacePaletteAsksThisMacThroughDecideAndDoesNotSendOtherScreens() async throws {
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.palette-ask")
+        var calls = 0
+        state.controlSocketSend = { path, payload, timeout in
+            calls += 1
+            #expect(path == state.controlSocketPath)
+            #expect(timeout > 5)
+            #expect(payload["op"] as? String == "decide")
+            let questions = try #require(payload["questions"] as? [[String: String]])
+            #expect(questions.count == 1 && questions.first?["kind"] == "predicate")
+            #expect(questions.first?["instructions"]?.hasSuffix("Question: What app is open?") == true)
+            let name = try #require(questions.first?["name"])
+            return ["value": [["name": name, "kind": "predicate", "value": true, "reason": "  Notes is open.  "]]]
+        }
+        defer { state.controlSocketSend = { _, _, _ in throw URLError(.cannotConnectToHost) } }
+        let service = SurfacePaletteService(appState: state)
+        let local = SurfaceTile.fromComputer(ComputerNow(
+            entry: OwnComputer(name: "This Mac", screen: true), state: .answers, last: ComputerAnswer()
+        ))
+        #expect(await service.askScreen("  What app is open? ", on: local) == "Notes is open.")
+        let shared = SurfaceTile.fromShared(friend("Sam’s Mac", "Sam"))
+        #expect(await service.askScreen("What app is open?", on: shared) == nil)
+        #expect(calls == 1)
+        state.controlSocketSend = { _, _, _ in ["value": [["name": "different_question", "reason": "Wrong answer."]]] }
+        #expect(await service.askScreen("What app is open?", on: local) == nil)
+        #expect(service.statusIsError)
+    }
+
+    @Test func surfacePaletteRenamesThroughPeerIdentityAndWaitsForSuccess() async throws {
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.palette-rename")
+        var actor = ai("Kai")
+        actor.canonicalKey = "fixture:kai"
+        state.actors = [actor]
+        var status = 503
+        var calls = 0
+        state.peerTransport = { request in
+            calls += 1
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "POST" && url.path == "/api/peers/fixture:kai/identity")
+            let data = try #require(request.httpBody)
+            let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["call_name"] as? String == "Scout")
+            #expect(body["name"] as? String == "Scout")
+            #expect(body["name_locked"] as? Bool == true)
+            return (Data(), try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+        }
+        let service = SurfacePaletteService(appState: state)
+        #expect(!(await service.renameActor(actor, to: "  ")))
+        #expect(calls == 0)
+        #expect(!(await service.renameActor(actor, to: "Scout")))
+        #expect(state.actors.first?.name == "Kai")
+        status = 200
+        #expect(await service.renameActor(actor, to: " Scout "))
+        #expect(state.actors.first?.name == "Scout")
+        #expect(calls == 2)
     }
 
     @Test func surfacePaletteServiceCallsRealServiceHTTPPathsForMemoryLexiconTeamsAndLayers() async {

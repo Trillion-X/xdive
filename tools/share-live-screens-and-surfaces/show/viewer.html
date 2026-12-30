@@ -19,6 +19,8 @@
       --backdrop-scrim: rgba(0, 0, 0, 0.56);
       --space-1: 4px;
       --space-3: 12px;
+      --draw-gold: #FFC629;
+      --control-cobalt: #2D6BE4;
     }
 
     @media (prefers-color-scheme: light) {
@@ -82,6 +84,39 @@
     }
 
     #fallbackImg { display: none; }
+
+    .is-controlling .stage-wrap::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow: inset 0 0 0 1.5px var(--control-cobalt);
+      pointer-events: none;
+    }
+
+    .control-cue {
+      position: fixed;
+      z-index: 60;
+      left: 50%;
+      bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: calc(100% - 2 * var(--space-3));
+      padding: var(--space-1) var(--space-3);
+      border-radius: var(--radius-pill);
+      background: var(--surface-panel);
+      color: var(--text-primary);
+      font-size: 12px;
+      text-align: center;
+      overflow-wrap: anywhere;
+      pointer-events: none;
+    }
+
+    .control-cue .cue-mobile { display: none; }
+    @media (hover: none) and (pointer: coarse) {
+      .control-cue .cue-desktop { display: none; }
+      .control-cue .cue-mobile { display: inline; }
+    }
 
     .empty-stage {
       position: absolute;
@@ -166,6 +201,13 @@
     #screen-layer-root .sl-toolbar-shell[data-dock="top"] {
       top: calc(60px + env(safe-area-inset-top, 0px));
     }
+
+    .is-controlling #screen-layer-root,
+    .is-controlling #screen-layer-root * {
+      pointer-events: none;
+    }
+
+    .is-controlling #screen-layer-root .sl-toolbar-shell { visibility: hidden; }
 
     /* Minimal floating top-left room chrome (concentric 12px outer / 8px inner) */
     .room-bar {
@@ -339,10 +381,8 @@
     }
 
     .bar-btn.ai-trigger {
-      background: var(--surface-elevated);
-      border-color: var(--border-subtle);
-      font-weight: 600;
-      padding: 0 10px 0 8px;
+      font-weight: 500;
+      padding: 0 9px;
     }
 
     .bar-btn.primary {
@@ -983,8 +1023,6 @@
 
     .dock-btn.is-primary-pull {
       color: var(--text-primary);
-      background: var(--surface-elevated);
-      border-color: var(--border-subtle);
     }
 
     .dock-btn.is-primary-pull.is-active,
@@ -1004,11 +1042,41 @@
       outline-offset: 2px;
     }
 
+    .control-btn[hidden] { display: none; }
+    .control-btn:disabled { opacity: 0.46; cursor: default; }
+    .control-btn:focus-visible { outline-color: var(--control-cobalt); }
+    .control-btn[data-state="requested"]::before {
+      content: '';
+      flex: 0 0 auto;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--control-cobalt);
+    }
+    .control-btn[data-state="granted"] { border-color: var(--control-cobalt); }
+    .control-btn[data-state="controlling"] {
+      background: var(--control-cobalt);
+      color: #fff;
+      font-weight: 600;
+    }
+    .draw-desktop.is-active,
+    #btnDockDraw.is-active {
+      border-color: var(--draw-gold);
+      background: color-mix(in srgb, var(--draw-gold) 18%, transparent);
+      color: var(--text-primary);
+    }
+    .draw-desktop:disabled { opacity: 0.46; cursor: default; }
+    .is-controlling #btnShareSurface {
+      background: transparent;
+      color: var(--text-primary);
+    }
+
     @media (hover: hover) and (pointer: fine) {
       .surface-btn:hover video { opacity: 0.9; }
       .bar-btn:hover { background: var(--surface-hover); }
       .bar-btn.ai-trigger:hover { background: var(--surface-hover); border-color: var(--border-strong); }
       .bar-btn.primary:hover { background: var(--accent-primary); opacity: 0.9; }
+      .control-btn[data-state="controlling"]:hover { background: var(--control-cobalt); }
       .bar-btn.danger:hover { background: var(--status-danger-bg); }
       .close-btn:hover { color: var(--text-primary); background: var(--surface-hover); }
       .cta-primary:hover { opacity: 0.92; }
@@ -1054,6 +1122,7 @@
 
       .room-bar .bar-btn.ai-trigger,
       .room-bar .bar-btn.draw-desktop,
+      .room-bar .bar-btn.control-desktop,
       .room-bar .bar-btn.pull-cursor-desktop,
       .room-bar .bar-btn.voice-desktop,
       .room-bar .bar-btn.side-by-side-switch {
@@ -1100,6 +1169,25 @@
         display: flex;
       }
 
+      .mobile-dock:has(.control-btn:not([hidden])) .dock-btn {
+        min-width: 44px;
+        padding-inline: var(--space-1);
+        white-space: normal;
+        text-align: center;
+      }
+
+      .mobile-dock:has(.control-btn:not([hidden])) .dock-btn.control-mobile {
+        padding: 6px 8px;
+        font-size: 10.5px;
+        line-height: 1.15;
+        white-space: normal;
+        text-align: center;
+      }
+
+      .control-cue { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+      .control-cue .cue-desktop { display: none; }
+      .control-cue .cue-mobile { display: inline; }
+
       .toast {
         bottom: calc(76px + env(safe-area-inset-bottom, 0px));
       }
@@ -1137,7 +1225,7 @@
   </style>
 </head>
 <body>
-  <main id="stage" class="stage-wrap">
+  <main id="stage" class="stage-wrap" tabindex="-1">
     <video id="remoteVideo" autoplay playsinline webkit-playsinline muted></video>
     <img id="fallbackImg" alt="Shared screen" />
     <div id="emptyState" class="empty-stage">
@@ -1146,6 +1234,7 @@
       <p id="emptySub" class="empty-sub">Live video appears here as soon as sharing starts.</p>
     </div>
   </main>
+  <div id="controlCuePill" class="control-cue" role="status" hidden></div>
 
   <button id="btnFlipCamera" class="flip-camera" type="button" aria-label="Turn the camera around" title="Turn the camera around" hidden>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1173,12 +1262,13 @@
         </svg>
         <span>Draw</span>
       </button>
-      <button id="btnPullCursorDesktop" class="bar-btn pull-cursor-desktop" type="button" title="Pull cursor to this screen">
+      <button id="btnControlDesktop" class="bar-btn control-btn control-desktop" type="button" hidden><span>Request control</span></button>
+      <button id="btnPullCursorDesktop" class="bar-btn pull-cursor-desktop" type="button" title="Move cursor to this screen">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M5 12h12" />
           <path d="m13 6 6 6-6 6" />
         </svg>
-        <span>Pull cursor</span>
+        <span>Move cursor here</span>
       </button>
       <button id="btnVoiceDesktop" class="bar-btn voice-desktop" type="button" aria-pressed="false" style="display:none">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1208,7 +1298,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <path d="M12 5v14M5 12h14" />
         </svg>
-        <span>AI</span>
+        <span>Invite AI</span>
       </button>
     </div>
   </header>
@@ -1257,12 +1347,13 @@
       </svg>
       <span>Draw</span>
     </button>
+    <button id="btnControlMobile" class="dock-btn control-btn control-mobile" type="button" hidden><span>Request control</span></button>
     <button id="btnDockPullCursor" class="dock-btn is-primary-pull" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M4 12h13" />
         <path d="m12 6 6 6-6 6" />
       </svg>
-      <span>Pull Cursor</span>
+      <span>Move cursor here</span>
     </button>
     <button id="btnDockMore" class="dock-btn" type="button" aria-haspopup="dialog" aria-controls="aiModal">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

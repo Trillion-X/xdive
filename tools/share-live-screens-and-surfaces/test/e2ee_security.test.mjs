@@ -533,6 +533,9 @@ test('H8: universal human + AI/MCP actor parity on same invite URL with encrypte
 
 test('H2: viewer.html HUD contains zero networking jargon', () => {
   const html = readFileSync(new URL('../show/viewer.html', import.meta.url), 'utf8');
+  assert.match(html, /<button id="btnControlDesktop"[^>]*hidden><span>Request control<\/span>/);
+  assert.match(html, /<button id="btnControlMobile"[^>]*hidden><span>Request control<\/span>/);
+  assert.match(html, /id="controlCuePill"[^>]*role="status" hidden/);
   // Strip <style> and <script> tags to inspect visible HTML copy only
   const visible = html
     .replace(/<style[\s\S]*?<\/style>/gi, '')
@@ -556,6 +559,21 @@ test('H2: viewer.html HUD contains zero networking jargon', () => {
   for (const re of banned) {
     assert.equal(re.test(visible), false, `viewer.html visible HUD leaked banned jargon matching ${re}`);
   }
+});
+
+test('browser guest control uses sealed host messages and has no action relay', () => {
+  const viewer = readFileSync(new URL('../show/viewer.js', import.meta.url), 'utf8');
+  for (const type of ['request', 'cancel', 'handback']) {
+    assert.ok(viewer.includes(`{ type: 'control.${type}', surface_id: surfaceId }`));
+  }
+  assert.match(viewer, /parsed\?\.type === 'control\.state'/);
+  assert.match(viewer, /dc !== hostControlChannel\(\)/);
+  assert.match(viewer, /const wire = await sealChannelMessage\(message, surfaceId\)/);
+  assert.match(viewer, /type: 'overlay\.event',\s+event: \{ kind, actor_id: selfPeer\.actor_id, surface_id: surfaceId/);
+  for (const kind of ['mouse_down', 'mouse_up', 'mouse_move', 'mouse_drag', 'scroll', 'key_tap', 'text']) {
+    assert.ok(viewer.includes(`'control_${kind}'`), `missing host input kind ${kind}`);
+  }
+  assert.equal(/api\([^\n]*\/input\b|kind:\s*'action'/.test(viewer), false);
 });
 
 test('RFC 8489 ephemeral TURN credential expiry & tamper checks', () => {

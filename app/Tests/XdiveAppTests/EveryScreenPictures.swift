@@ -712,6 +712,9 @@ struct EveryScreenPictures {
         viewer.open(actors: people)
         for _ in 0..<200 where viewer.frames.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
         try await draw("surface-viewer", size: CGSize(width: 980, height: 620), turns: 14) { SurfaceViewerView(state: viewed, controller: viewer) }
+        try await draw("surface-viewer--palette-wall", size: CGSize(width: 980, height: 620), turns: 14) {
+            SurfaceViewerView(state: viewed, controller: viewer, previewPaletteOpen: true)
+        }
         try await draw("surface-viewer--house", size: CGSize(width: 980, height: 620), turns: 14) {
             SurfaceViewerView(state: viewed, controller: viewer)
                 .environment(\.popoverLookOverride, PopoverLookStore.houseID)

@@ -27,6 +27,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mintEphemeralTurnCredentials } from '../do-work/turn_credentials.mjs';
 import { createSignalServer } from '../do-work/signal_server.mjs';
+import { decryptDataEnvelope } from '../do-work/e2ee_crypto.mjs';
 
 const RELAY_HOST = 'relay.xdive.test';
 const LAUNCH_ARGS = [
@@ -4055,6 +4056,219 @@ test('Three peers through relay renewal', {
     await flowing([a, b]);
     assert.ok(!client(c.id) && !await hasCursor(), 'C did not reappear during retries');
   });
+});
+
+test('friend control uses the sealed host channel and stops on handback or revocation', { timeout: 60000, skip: SKIP }, async (t) => {
+  const env = await setupEnv();
+  t.after(() => env.close());
+  const room = await openRoom(env.relay);
+  const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+  const guest = await newPerson(env.browser, env.relay, 'guest', DESKTOP);
+  const signalRequests = [];
+  guest.page.on('request', (request) => {
+    if (request.method() === 'POST') signalRequests.push(new URL(request.url()).pathname);
+  });
+  await host.context.addInitScript(() => {
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1280;
+      canvas.height = 720;
+      const ctx = canvas.getContext('2d');
+      let frame = 0;
+      const draw = () => {
+        const w = canvas.width;
+        const h = canvas.height;
+        // Neutral Studio Mac fixture desktop (zero real user data)
+        ctx.fillStyle = '#1d222b';
+        ctx.fillRect(0, 0, w, h);
+        // Subtle ambient desktop warmth
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, '#272e3a');
+        grad.addColorStop(1, '#191d24');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+        // Top macOS-style menu strip
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.fillRect(0, 0, w, 28);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.fillRect(20, 10, 48, 8);
+        ctx.fillRect(84, 10, 36, 8);
+        ctx.fillRect(w - 86, 10, 62, 8);
+        // Centered studio window frame
+        const wx = 120, wy = 68, ww = 1040, wh = 584;
+        ctx.fillStyle = '#242a34';
+        ctx.beginPath();
+        ctx.roundRect(wx, wy, ww, wh, 14);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        // Window titlebar + traffic dots
+        ctx.fillStyle = '#2d3440';
+        ctx.beginPath();
+        ctx.roundRect(wx, wy, ww, 42, [14, 14, 0, 0]);
+        ctx.fill();
+        for (const [idx, color] of [[0, '#e06c64'], [1, '#e0b354'], [2, '#62b36f']]) {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(wx + 24 + idx * 18, wy + 21, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Left sidebar
+        ctx.fillStyle = '#1f252e';
+        ctx.beginPath();
+        ctx.roundRect(wx, wy + 42, 230, wh - 42, [0, 0, 0, 14]);
+        ctx.fill();
+        const sidebarWidths = [120, 152, 134, 108, 146, 118];
+        sidebarWidths.forEach((bw, i) => {
+          ctx.fillStyle = i === 1 ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.06)';
+          ctx.beginPath();
+          ctx.roundRect(wx + 20, wy + 68 + i * 38, 190, 24, 6);
+          ctx.fill();
+          ctx.fillStyle = i === 1 ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.34)';
+          ctx.fillRect(wx + 32, wy + 76 + i * 38, bw, 8);
+        });
+        // Main synthetic document/code canvas
+        const cx = wx + 266;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+        ctx.fillRect(cx, wy + 78, 280, 16);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.fillRect(cx, wy + 108, 420, 10);
+        const lineWidths = [640, 580, 610, 490, 620, 530, 595, 440, 600, 515];
+        lineWidths.forEach((lw, i) => {
+          ctx.fillStyle = i % 3 === 0 ? 'rgba(130, 178, 255, 0.38)' : 'rgba(255, 255, 255, 0.20)';
+          ctx.fillRect(cx, wy + 150 + i * 34, lw, 12);
+        });
+        // Subtle live frame indicator dot so video decoder stays active
+        ctx.fillStyle = frame++ % 2 ? '#4f8ef7' : '#3a74d8';
+        ctx.beginPath();
+        ctx.arc(wx + ww - 24, wy + 21, 4, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      draw();
+      setInterval(draw, 33);
+      return canvas.captureStream(30);
+    };
+    const send = RTCDataChannel.prototype.send;
+    RTCDataChannel.prototype.send = function (payload) {
+      if (this.label === 'xdive-control' && this !== window.controlTestChannel) {
+        window.controlTestChannel = this;
+        window.controlTestReceived = [];
+        this.addEventListener('message', (e) => window.controlTestReceived.push(JSON.parse(e.data)));
+      }
+      return send.call(this, payload);
+    };
+  });
+  await host.page.goto(room.hostUrl);
+  await shareScreen(host.page);
+  const link = await inviteByHost(host, 'Maya');
+  const actorId = actorOfLink(link);
+  const rootKey = new URLSearchParams(new URL(link).hash.slice(1)).get('k');
+  await guest.page.goto(link);
+  assert.ok(await waitLive(guest.page, 15000), 'the guest is looking at a decoded synthetic screen');
+  await host.page.waitForFunction(() => window.controlTestChannel?.readyState === 'open');
+  assert.ok(await host.page.locator('#btnControlDesktop').isHidden());
+
+  const messages = [];
+  let read = 0;
+  async function received(predicate) {
+    return until(async () => {
+      const wires = await host.page.evaluate((from) => window.controlTestReceived.slice(from), read);
+      for (const wire of wires) {
+        assert.equal(wire.encrypted, true);
+        messages.push(await decryptDataEnvelope({
+          rootKey, roomId: room.roomId, expectedActorId: actorId, envelope: wire.envelope, asJson: true,
+        }));
+        read++;
+      }
+      return messages.find(predicate);
+    }, { timeout: 5000 });
+  }
+
+  const button = guest.page.locator('#btnControlDesktop');
+  const expectState = (state) => guest.page.locator(`#btnControlDesktop[data-state="${state}"]`).waitFor();
+  await button.click();
+  await expectState('requested');
+  assert.equal(await button.getAttribute('title'), 'Waiting for host · Click to cancel');
+  const request = await received((msg) => msg.type === 'control.request');
+  assert.ok(request?.surface_id);
+  assert.ok(signalRequests.includes(`/rooms/${room.roomId}/control-request`));
+  const { surface_id: surfaceId } = request;
+  await button.click();
+  await expectState('requestable');
+  assert.deepEqual(await received((msg) => msg.type === 'control.cancel'), { type: 'control.cancel', surface_id: surfaceId });
+  await button.click();
+
+  let seq = 80_000;
+  const hostState = (approved, surface_id = surfaceId) => host.page.evaluate(async (input) => {
+    const { encryptDataEnvelope } = await import('/assets/e2ee_crypto.mjs');
+    const envelope = await encryptDataEnvelope({
+      rootKey: input.rootKey, roomId: input.roomId, actorId: 'ana-host', surfaceId: '*', seq: input.seq,
+      plaintext: { type: 'control.state', approved: input.approved, surface_id: input.surface_id },
+    });
+    window.controlTestChannel.send(JSON.stringify({ encrypted: true, envelope }));
+  }, { approved, surface_id, rootKey, roomId: room.roomId, seq: seq++ });
+  await hostState(true);
+  await expectState('granted');
+  await button.click();
+  await expectState('controlling');
+  const cue = guest.page.locator('#controlCuePill');
+  assert.equal(await cue.innerText(), 'Controlling Ana Host · Press Esc twice to stop');
+  assert.ok(await guest.page.locator('#btnDrawDesktop').isDisabled());
+  const rim = await guest.page.locator('#stage').evaluate(el => getComputedStyle(el, '::after').boxShadow);
+  assert.match(rim, /rgb\(45, 107, 228\).*1\.5px/);
+  await keepShot(guest.page, 'friend-control-desktop');
+  const { x, y, w, h } = await pictureRect(guest.page);
+  await guest.page.mouse.move(x + w * 0.4, y + h * 0.4);
+  await guest.page.mouse.down();
+  await guest.page.mouse.move(x + w * 0.6, y + h * 0.6, { steps: 8 });
+  await guest.page.mouse.up();
+  await guest.page.mouse.wheel(0, 120);
+  await guest.page.keyboard.press('A');
+  await guest.page.keyboard.press('ArrowDown');
+  for (const kind of ['mouse_move', 'mouse_down', 'mouse_drag', 'mouse_up', 'scroll', 'text', 'key_tap']) {
+    const message = await received((msg) => msg.type === 'overlay.event' && msg.event.kind === `control_${kind}`);
+    assert.ok(message, `host received sealed ${kind}`);
+    assert.equal(message.event.actor_id, actorId);
+    assert.equal(message.event.surface_id, surfaceId);
+    if (kind === 'mouse_down') {
+      assert.ok(Math.abs(message.event.u - 0.4) < 0.01);
+      assert.ok(Math.abs(message.event.v - 0.4) < 0.01);
+    }
+    if (kind === 'text') assert.equal(message.event.text, 'A');
+    if (kind === 'key_tap') assert.equal(message.event.key, 'arrowdown');
+  }
+  await guest.page.keyboard.press('Escape');
+  await guest.page.keyboard.press('Escape');
+  await expectState('requestable');
+  assert.deepEqual(await received((msg) => msg.type === 'control.handback'), { type: 'control.handback', surface_id: surfaceId });
+  assert.ok(await cue.isHidden());
+  assert.ok(await guest.page.locator('#btnDrawDesktop').isEnabled());
+
+  await hostState(true);
+  await expectState('granted');
+  await button.click();
+  await hostState(false);
+  await expectState('requestable');
+  assert.ok(await cue.isHidden());
+
+  const access = (change) => setAccess(env.relay, room.roomId, room.hostToken, { actor_id: actorId, ...change });
+  assert.equal(await access({ acl_mode: 'control', approve_control: true, surface_id: surfaceId }), 200);
+  await expectState('granted');
+  await button.click();
+  await guest.page.setViewportSize(PHONE);
+  const mobileButton = guest.page.locator('#btnControlMobile');
+  assert.equal(await mobileButton.innerText(), 'Hand back');
+  assert.equal(await cue.innerText(), 'Controlling Ana Host · Tap Hand back to stop');
+  assert.ok(await button.isHidden());
+  await keepShot(guest.page, 'friend-control-phone');
+  assert.equal(await access({ acl_mode: 'view', approve_control: false }), 200);
+  await guest.page.locator('#btnControlMobile[data-state="requestable"]').waitFor();
+  assert.equal(await mobileButton.innerText(), 'Request control');
+  assert.ok(await cue.isHidden());
+  assert.ok(await guest.page.locator('#btnDockDraw').isDisabled());
+  assert.ok(!signalRequests.some((url) => url.endsWith('/input')));
+  assertNoPageErrors([host, guest]);
 });
 
 // A synthetic sender uses the Mac's channel format. No microphone, screen or speaker is opened.

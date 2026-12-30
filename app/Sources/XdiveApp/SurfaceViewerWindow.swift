@@ -1474,6 +1474,7 @@ private extension EnvironmentValues {
 struct SurfaceViewerView: View {
     let state: AppState
     @ObservedObject var controller: SurfaceViewerController
+    @ObservedObject private var surfaceShare: LiveSurfaceShareController
     var initialTalk = false
     var initialDrawing: Bool = false
     var initialControlling: Bool = false
@@ -1488,6 +1489,7 @@ struct SurfaceViewerView: View {
 
     @ViewState private var paletteNav = SurfacePaletteNavigationState()
     @StateObject private var paletteService: SurfacePaletteService
+    @Environment(\.colorScheme) private var scheme
 
     init(
         state: AppState,
@@ -1504,6 +1506,7 @@ struct SurfaceViewerView: View {
     ) {
         self.state = state
         self.controller = controller
+        self.surfaceShare = state.surfaceShare
         self.initialTalk = initialTalk
         self.initialDrawing = initialDrawing
         self.initialControlling = initialControlling
@@ -1537,7 +1540,7 @@ struct SurfaceViewerView: View {
             }
         }
         .background { WallStudioSurface() }
-        .environment(\.openSurfacePalette, { paletteNav.open() })
+        .environment(\.openSurfacePalette, openPalette)
         .blur(radius: controller.makingNew ? 12 : 0)
         .overlay(alignment: .top) {
             if let active = previewActiveController {
@@ -1563,43 +1566,40 @@ struct SurfaceViewerView: View {
             }
         }
         .overlay {
-            if previewPaletteOpen || paletteNav.isOpen, let spot = controller.openSpot() {
-                let targetName = spot.tile.computer?.entry.name ?? ActiveActors.shortName(for: spot.tile.actor.name)
-                let contract = SurfaceCapabilityContract.resolve(
-                    for: spot.tile,
-                    targetName: targetName,
-                    hasPeople: !spot.people.isEmpty || !spot.tile.isComputer,
-                    hasPinnedDrawings: !controller.drawings(for: spot.tile).isEmpty,
-                    isRoomShareActive: state.surfaceShare.isSharing
-                )
+            if previewPaletteOpen || paletteNav.isOpen {
+                let contract = open.map { spot in
+                    SurfaceCapabilityContract.resolve(
+                        for: spot.tile,
+                        targetName: spot.tile.computer?.entry.name ?? ActiveActors.shortName(for: spot.tile.actor.name),
+                        hasPeople: !spot.people.isEmpty || !spot.tile.isComputer,
+                        hasPinnedDrawings: !controller.drawings(for: spot.tile).isEmpty,
+                        isRoomShareActive: surfaceShare.isSharing
+                    )
+                } ?? SurfaceCapabilityContract.resolveForWall(isRoomShareActive: surfaceShare.isSharing)
                 let binding = previewPaletteOpen
                     ? Binding.constant(SurfacePaletteNavigationState(isOpen: true, activeSubViewID: previewPaletteSubViewID))
                     : $paletteNav
                 ZStack {
-                    Color.black.opacity(0.24)
-                        .onTapGesture { paletteNav.isOpen = false; paletteNav.activeSubViewID = nil }
+                    (scheme == .dark
+                        ? Color.black.opacity(0.26)
+                        : Color(.sRGB, red: 0.16, green: 0.13, blue: 0.09, opacity: 0.10))
+                        .onTapGesture(perform: closePalette)
                     SurfaceCommandPaletteView(
                         contract: contract,
-                        surfaceKey: spot.tile.surfaceID,
-                        targetID: spot.tile.actor.id,
+                        tile: open?.tile,
                         service: paletteService,
                         nav: binding,
                         activeAttentionDevice: state.activeAttentionDevice,
-                        onClose: { paletteNav.isOpen = false; paletteNav.activeSubViewID = nil }
+                        onClose: closePalette
                     )
                 }
                 .transition(.opacity)
             }
         }
         .background {
-            if controller.openSpot() != nil && !shotStatic {
+            if !shotStatic {
                 Button("") {
-                    if paletteNav.isOpen {
-                        paletteNav.isOpen = false
-                        paletteNav.activeSubViewID = nil
-                    } else {
-                        paletteNav.open()
-                    }
+                    if paletteNav.isOpen { closePalette() } else { openPalette() }
                 }
                 .keyboardShortcut("k", modifiers: .command)
                 .opacity(0.001)
@@ -1705,6 +1705,15 @@ struct SurfaceViewerView: View {
         )
     }
 
+    private func openPalette() {
+        paletteService.statusMessage = nil
+        paletteNav.open()
+    }
+
+    private func closePalette() {
+        paletteNav = SurfacePaletteNavigationState()
+    }
+
     private func header(isOpen: Bool) -> some View {
         HStack(spacing: Theme.Space.s8) {
             Spacer().frame(width: SurfaceViewerChrome.trafficLightLeadingClearance)
@@ -1735,6 +1744,7 @@ struct SurfaceViewerView: View {
                 keptOut
                 ScreenLookSearchField(prompt: "Search", text: $controller.query, isStatic: shotStatic, height: ScreenLookControlMetrics.height)
                     .frame(maxWidth: 200)
+                ScreenLookTactileButton(symbol: "command", variant: .subtle, tooltip: "Actions (⌘K)", accessibilityLabelText: "Actions", action: openPalette)
                 if controller.canOpenDesktops {
                     ScreenLookTactileButton(title: "New", symbol: "plus") { controller.makingNew = true }
                         .keyboardShortcut("n")

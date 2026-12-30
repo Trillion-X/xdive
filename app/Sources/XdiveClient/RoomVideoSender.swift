@@ -512,6 +512,25 @@ struct RoomDataChannel {
 
 // MARK: - Sender
 
+public enum ControlRequestReceiptState: String, Equatable, Sendable {
+    case idle
+    case sending
+    case delivered
+    case declined
+    case expired
+    case cancelled
+    case failed
+
+    fileprivate var isPending: Bool { self == .sending || self == .delivered }
+}
+
+public struct ControlRequestReceipt: Equatable, Sendable {
+    public let surfaceID: String
+    public let state: ControlRequestReceiptState
+    public let reason: String?
+    public let updatedAt: Date
+}
+
 /// This Mac in one room: it opens the room and sends its picture to each person (`start`), or joins someone's room from
 /// their link and receives (`join`). Capture is the existing ScreenCaptureKit backend; the pixel buffer goes to WebRTC as it is.
 @MainActor
@@ -790,6 +809,7 @@ public final class RoomVideoSender {
     /// Joins the room this link opens. Nothing of this Mac is shown; the others' screens arrive in `onScreens`.
     public func join(_ link: RoomFragmentLink, onStopped: @escaping @Sendable (String) -> Void) {
         stop()
+        controlRequestReceipts.removeAll()
         let run = UUID()
         self.run = run
         let target = Target(
@@ -853,6 +873,11 @@ public final class RoomVideoSender {
         hostID = nil
         hostFingerprint = nil
         mayPoint = false
+        controlRequestAttempts.removeAll()
+        setControlApproval(false)
+        for receipt in controlRequestReceipts.values where receipt.state.isPending {
+            updateControlRequestReceipt(on: receipt.surfaceID, to: .failed, reason: "Disconnected from room")
+        }
         iceServers = []
         waysGoodUntil = .distantPast
         askingForWays?.cancel()
@@ -1195,10 +1220,8 @@ public final class RoomVideoSender {
     private func applySelfAcl(_ data: [String: Any]) {
         mayPoint = Self.mayPoint(data)
         let approved = Self.hasActiveControlApproval(data)
-        if approved != mayControl {
-            mayControl = approved
-            onControlApprovalChanged?(approved)
-        }
+        let approval = data["control_approval"] as? [String: Any]
+        setControlApproval(approved, on: approval?["surface_id"] as? String)
         if !mayPoint, isGuest { setTalking(false); stopComputerAudio() }
     }
 
@@ -1776,6 +1799,9 @@ public final class RoomVideoSender {
     public private(set) var mayControl = false
     /// Fires whenever this guest's live control approval changes (approved, expired, or stopped by host).
     public var onControlApprovalChanged: (@MainActor (Bool) -> Void)?
+    public private(set) var controlRequestReceipts: [String: ControlRequestReceipt] = [:]
+    public var onControlRequestReceipt: (@MainActor (ControlRequestReceipt) -> Void)?
+    private var controlRequestAttempts: [String: UUID] = [:]
     /// Host callback: a verified friend requested control of a shared surface.
     public var onControlRequest: (@MainActor (_ roomID: String, _ actorID: String, _ displayName: String, _ peerKey: String?, _ surfaceID: String) -> Void)?
     /// Host callback: a friend cancelled their pending control request.
@@ -1805,27 +1831,116 @@ public final class RoomVideoSender {
 
     /// Guest asks the host for control of `surfaceID` (sealed over checked E2EE control lane + signal relay).
     public func requestControl(on surfaceID: String) {
-        guard isRunning, isGuest, let target else { return }
-        if let text = seal(["type": "control.request", "surface_id": surfaceID], on: surfaceID) {
-            deliverRoomMessage(toActor: nil, fromActor: selfID, lane: "control", payload: text)
+        guard isRunning, isGuest, let target else {
+            updateControlRequestReceipt(on: surfaceID, to: .failed, reason: "Not connected to the room")
+            return
         }
+        guard controlRequestReceipts[surfaceID]?.state.isPending != true else { return }
+        let attempt = UUID()
+        controlRequestAttempts[surfaceID] = attempt
+        updateControlRequestReceipt(on: surfaceID, to: .sending)
+        guard controlRequestAttempts[surfaceID] == attempt else { return }
+        guard controlRequestReceipts[surfaceID]?.state == .sending else {
+            controlRequestAttempts[surfaceID] = nil
+            return
+        }
+        let sentViaPeer = hostID.flatMap { links[$0] }.map { sendControlRequest(on: surfaceID, over: $0) } ?? false
         let room = self.room, token = activeToken
-        Task {
-            _ = try? await room.call(
-                origin: target.signalOrigin,
-                method: "POST",
-                path: Self.path(target, "control-request"),
-                token: token,
-                body: ["surface_id": surfaceID]
-            )
+        Task { [weak self] in
+            guard self?.controlRequestAttempts[surfaceID] == attempt else { return }
+            guard self?.controlRequestReceipts[surfaceID]?.state == .sending else {
+                self?.controlRequestAttempts[surfaceID] = nil
+                return
+            }
+            let sentViaRelay: Bool
+            do {
+                let reply = try await room.call(
+                    origin: target.signalOrigin,
+                    method: "POST",
+                    path: Self.path(target, "control-request"),
+                    token: token,
+                    body: ["surface_id": surfaceID]
+                )
+                // A relay can accept the request without having a host event stream to reach.
+                sentViaRelay = reply["ok"] as? Bool != false && (reply["delivered"] as? Int ?? 1) > 0
+            } catch {
+                sentViaRelay = false
+            }
+            guard let self, controlRequestAttempts[surfaceID] == attempt else { return }
+            controlRequestAttempts[surfaceID] = nil
+            switch controlRequestReceipts[surfaceID]?.state {
+            case .sending:
+                if sentViaPeer || sentViaRelay {
+                    updateControlRequestReceipt(on: surfaceID, to: .delivered)
+                } else {
+                    updateControlRequestReceipt(on: surfaceID, to: .failed, reason: "Couldn't reach the host — try again")
+                }
+            case .cancelled where sentViaRelay:
+                // The relay may have reached the host after the first cancellation.
+                sendControlCancellation(on: surfaceID)
+            default:
+                break
+            }
         }
     }
 
     /// Guest cancels a pending control request so a misclick never leaves anyone waiting.
     public func cancelControlRequest(on surfaceID: String) {
-        guard isRunning, isGuest else { return }
-        if let text = seal(["type": "control.cancel", "surface_id": surfaceID], on: surfaceID) {
-            deliverRoomMessage(toActor: nil, fromActor: selfID, lane: "control", payload: text)
+        updateControlRequestReceipt(on: surfaceID, to: .cancelled)
+        sendControlCancellation(on: surfaceID)
+    }
+
+    private func sendControlCancellation(on surfaceID: String) {
+        guard isRunning, isGuest, let hostID,
+              let text = seal(["type": "control.cancel", "surface_id": surfaceID], on: surfaceID) else { return }
+        deliverRoomMessage(toActor: hostID, fromActor: selfID, lane: "control", payload: text)
+    }
+
+    private func sendControlRequest(on surfaceID: String, over link: RoomViewerLink) -> Bool {
+        guard link.checked, let channel = link.lanes["control"], channel.readyState == .open,
+              let text = seal(["type": "control.request", "surface_id": surfaceID], on: surfaceID) else { return false }
+        return channel.sendData(RTCDataBuffer(data: Data(text.utf8), isBinary: false))
+    }
+
+    private func updateControlRequestReceipt(on surfaceID: String, to state: ControlRequestReceiptState, reason: String? = nil) {
+        let receipt = ControlRequestReceipt(surfaceID: surfaceID, state: state, reason: reason, updatedAt: Date())
+        controlRequestReceipts[surfaceID] = receipt
+        onControlRequestReceipt?(receipt)
+    }
+
+    private func setControlApproval(_ approved: Bool, on surfaceID: String? = nil) {
+        let changed = mayControl != approved
+        mayControl = approved
+        if approved {
+            if let surfaceID {
+                if controlRequestReceipts[surfaceID]?.state != .idle {
+                    updateControlRequestReceipt(on: surfaceID, to: .idle)
+                }
+            } else {
+                for receipt in controlRequestReceipts.values where receipt.state.isPending {
+                    updateControlRequestReceipt(on: receipt.surfaceID, to: .idle)
+                }
+            }
+        }
+        if changed { onControlApprovalChanged?(approved) }
+    }
+
+    func receiveControlState(_ message: [String: Any], from actorID: String) {
+        guard isRunning, isGuest, actorID == hostID, let approved = message["approved"] as? Bool else { return }
+        let surfaceID = message["surface_id"] as? String
+        setControlApproval(approved, on: surfaceID)
+        guard !approved, let surfaceID else { return }
+        let state = controlRequestReceipts[surfaceID]?.state
+        guard state != .cancelled else { return }
+        switch message["reason"] as? String {
+        case "expired":
+            updateControlRequestReceipt(on: surfaceID, to: .expired, reason: "Control request expired. Try again.")
+        case "declined":
+            updateControlRequestReceipt(on: surfaceID, to: .declined, reason: "The host declined your control request.")
+        default:
+            if state?.isPending == true {
+                updateControlRequestReceipt(on: surfaceID, to: .declined, reason: "The host declined your control request.")
+            }
         }
     }
 
@@ -1838,7 +1953,7 @@ public final class RoomVideoSender {
     }
 
     /// Host notifies a checked guest immediately over E2EE when control is approved or stopped.
-    public func notifyControlState(to actorID: String, approved: Bool, surfaceID: String, expiresAtMs: Double? = nil) {
+    public func notifyControlState(to actorID: String, approved: Bool, surfaceID: String, expiresAtMs: Double? = nil, reason: String? = nil) {
         guard isRunning, !isGuest else { return }
         var body: [String: Any] = [
             "type": "control.state",
@@ -1846,6 +1961,7 @@ public final class RoomVideoSender {
             "surface_id": surfaceID,
         ]
         if let expiresAtMs { body["expires_at"] = expiresAtMs }
+        if let reason { body["reason"] = reason }
         tell(body, to: actorID, lane: "control")
     }
 
@@ -1965,6 +2081,17 @@ public final class RoomVideoSender {
                     _ = channel.sendData(RTCDataBuffer(data: Data(part.utf8), isBinary: false))
                 }
             }
+            if isGuest, link.remoteID == hostID, link.pc.connectionState == .connected,
+               link.lastControlRequestChannel !== channel {
+                link.lastControlRequestChannel = channel
+                if !mayControl {
+                    for receipt in controlRequestReceipts.values where receipt.state == .delivered {
+                        _ = sendControlRequest(on: receipt.surfaceID, over: link)
+                    }
+                }
+            }
+        } else {
+            link.lastControlRequestChannel = nil
         }
         if let channel = link.lanes["cursor"], channel.readyState == .open, channel.bufferedAmount < Self.cursorBacklogBytes {
             for text in link.cursor.due(now: Self.now()) {
@@ -1996,11 +2123,7 @@ public final class RoomVideoSender {
         } else if let said, said["type"] as? String == "control.handback", !isGuest {
             onControlHandback?(target.roomID, link.remoteID)
         } else if let said, said["type"] as? String == "control.state", isGuest {
-            let approved = said["approved"] as? Bool == true
-            if approved != mayControl {
-                mayControl = approved
-                onControlApprovalChanged?(approved)
-            }
+            receiveControlState(said, from: link.remoteID)
         } else if let said, said["type"] as? String == "not_watching" {
             let before = link.shows
             link.shows = said
@@ -2275,6 +2398,7 @@ public final class RoomVideoSender {
             link.failWatch?.cancel()
             shares.values.forEach { $0.restartStill() }
         case .disconnected:
+            link.lastControlRequestChannel = nil
             link.disconnectWatch?.cancel()
             link.disconnectWatch = Task { @MainActor [weak self, weak link] in
                 try? await Task.sleep(for: .seconds(3))
@@ -2282,6 +2406,7 @@ public final class RoomVideoSender {
                 await self.restart(link)
             }
         case .failed:
+            link.lastControlRequestChannel = nil
             // A failed transport can be replaced. Only a room event can end the visit.
             link.failWatch?.cancel()
             link.failWatch = Task { @MainActor [weak self, weak link] in
@@ -2522,6 +2647,7 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     /// The newest message per person and type on the fast lane of this connection (see RoomCursorLane).
     var cursor = RoomCursorLane()
     var queuedControl: [String] = []
+    weak var lastControlRequestChannel: RTCDataChannel?
     var offerWatch: Task<Void, Never>?
     var restartWatch: Task<Void, Never>?
     var disconnectWatch: Task<Void, Never>?

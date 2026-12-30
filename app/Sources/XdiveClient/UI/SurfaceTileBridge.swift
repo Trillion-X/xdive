@@ -459,6 +459,102 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
         "Memory and voice",
     ]
 
+    /// Commands that act on the Wall without selecting or opening a tile.
+    public static func resolveForWall(isRoomShareActive: Bool = false) -> SurfaceCapabilityContract {
+        var palette = [clipCommand]
+        if isRoomShareActive {
+            palette.append(SurfacePaletteCommand(
+                id: "hide_from_room",
+                group: "Share and capture",
+                title: "Hide from room",
+                subtitle: "Stop sharing your screen with the room",
+                symbol: "eye.slash"
+            ))
+        }
+        palette += commonPalette(canCircleAndSpeak: true)
+        return SurfaceCapabilityContract(
+            schemaVersion: currentSchemaVersion,
+            ownership: "owner",
+            controlState: "unavailable",
+            transportKind: "none",
+            targetDisplayName: "the Wall",
+            actions: [],
+            paletteCommands: palette
+        )
+    }
+
+    private static let clipCommand = SurfacePaletteCommand(
+        id: "clip_last_30s",
+        group: "Share and capture",
+        title: "Clip last 30 seconds",
+        subtitle: "",
+        symbol: "film"
+    )
+
+    private static func commonPalette(
+        canCircleAndSpeak: Bool,
+        surfaceCommands: [SurfacePaletteCommand] = []
+    ) -> [SurfacePaletteCommand] {
+        var palette: [SurfacePaletteCommand] = []
+        // Group 2: Screen and devices
+        palette.append(SurfacePaletteCommand(
+            id: "cursor_look",
+            group: "Screen and devices",
+            title: "Cursor look",
+            subtitle: "Cursor size and highlight",
+            symbol: "cursorarrow.motionlines",
+            opensSubView: true
+        ))
+        if canCircleAndSpeak {
+            palette.append(SurfacePaletteCommand(
+                id: "circle_and_speak",
+                group: "Screen and devices",
+                title: "Circle and speak",
+                subtitle: "Hold to circle anything on screen while talking",
+                symbol: "lasso.badge.sparkles",
+                shortcut: "⌃⌥"
+            ))
+        }
+        palette.append(SurfacePaletteCommand(
+            id: "handoff_device",
+            group: "Screen and devices",
+            title: "Hand off to iPhone or Watch",
+            subtitle: "Send voice to iPhone or Apple Watch",
+            symbol: "iphone.and.arrow.forward",
+            opensSubView: true
+        ))
+
+        palette += surfaceCommands
+
+        // Group 3: Memory and voice
+        palette.append(SurfacePaletteCommand(
+            id: "search_memory",
+            group: "Memory and voice",
+            title: "Search screen memory",
+            subtitle: "Find facts remembered from your screens",
+            symbol: "magnifyingglass",
+            opensSubView: true
+        ))
+        palette.append(SurfacePaletteCommand(
+            id: "spoken_words",
+            group: "Memory and voice",
+            title: "Spoken words",
+            subtitle: "Help voice catch names like “ethös”",
+            symbol: "waveform",
+            opensSubView: true
+        ))
+        palette.append(SurfacePaletteCommand(
+            id: "ai_teams",
+            group: "Memory and voice",
+            title: "AI teams",
+            subtitle: "Join a saved team or switch AI presets",
+            symbol: "person.2",
+            opensSubView: true
+        ))
+
+        return palette
+    }
+
     public static func resolve(
         for tile: SurfaceTile,
         targetName: String,
@@ -482,7 +578,7 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
         let controlState: String = {
             if let shared = tile.shared {
                 if shared.controlState == "granted" || tile.supportsInputRouting { return "granted" }
-                if shared.controlState == "requested" { return "requested" }
+                if shared.controlState == "requested" || shared.controlState == "sending" { return shared.controlState }
                 return "requestable"
             }
             if tile.supportsInputRouting { return "granted" }
@@ -504,14 +600,15 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
                     tier: "primary",
                     tooltip: "Click and type on \(targetName)'s screen"
                 ))
-            case "requested":
+            case "sending", "requested":
+                let sending = controlState == "sending"
                 actions.append(SurfaceCapabilityAction(
                     id: "cancel_control_request",
-                    label: "Requested…",
+                    label: sending ? "Sending…" : "Requested…",
                     symbol: "cursorarrow",
                     tier: "primary",
                     requiresApproval: true,
-                    tooltip: "Waiting for \(targetName) · Click to cancel"
+                    tooltip: sending ? "Sending request to \(targetName) · Click to cancel" : "Waiting for \(targetName) · Click to cancel"
                 ))
             default:
                 actions.append(SurfaceCapabilityAction(
@@ -610,17 +707,11 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
             id: "drop_file",
             group: "Share and capture",
             title: "Drop a file…",
-            subtitle: "Send any file or link to \(targetName)",
+            subtitle: "",
             symbol: "paperclip"
         ))
         if !isFriendShared && tile.hasScreen {
-            palette.append(SurfacePaletteCommand(
-                id: "clip_last_30s",
-                group: "Share and capture",
-                title: "Clip last 30 seconds",
-                subtitle: "Save an instant replay of what just happened",
-                symbol: "film"
-            ))
+            palette.append(clipCommand)
         }
         if tile.hasScreen {
             palette.append(SurfacePaletteCommand(
@@ -633,9 +724,16 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
             palette.append(SurfacePaletteCommand(
                 id: "export_overlay",
                 group: "Share and capture",
-                title: "Export overlay",
-                subtitle: "Save current screen drawings and marks",
+                title: "Export drawings",
+                subtitle: "",
                 symbol: "square.and.arrow.up"
+            ))
+            palette.append(SurfacePaletteCommand(
+                id: "layer_to_slide",
+                group: "Share and capture",
+                title: "Save as slide",
+                subtitle: "",
+                symbol: "rectangle.on.rectangle"
             ))
         }
         if isRoomShareActive || isFriendShared {
@@ -648,59 +746,28 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
             ))
         }
 
-        // Group 2: Screen and devices
-        palette.append(SurfacePaletteCommand(
-            id: "cursor_look",
-            group: "Screen and devices",
-            title: "Cursor look",
-            subtitle: "Adjust cursor size or wave on screen",
-            symbol: "cursorarrow.motionlines",
-            opensSubView: true
-        ))
+        var surfaceCommands: [SurfacePaletteCommand] = []
         if tile.hasScreen {
-            palette.append(SurfacePaletteCommand(
-                id: "circle_and_speak",
+            surfaceCommands.append(SurfacePaletteCommand(
+                id: "ask_screen",
                 group: "Screen and devices",
-                title: "Circle and speak",
-                subtitle: "Hold to circle anything on screen while talking",
-                symbol: "lasso.badge.sparkles",
-                shortcut: "⌃⌥"
+                title: "Ask about this screen",
+                subtitle: "Ask a question about what’s visible",
+                symbol: "questionmark.bubble",
+                opensSubView: true
             ))
         }
-        palette.append(SurfacePaletteCommand(
-            id: "handoff_device",
-            group: "Screen and devices",
-            title: "Hand off to iPhone or Watch",
-            subtitle: "Move voice answers, mirror iPhone, or tap Watch",
-            symbol: "iphone.and.arrow.forward",
-            opensSubView: true
-        ))
-
-        // Group 3: Memory and voice
-        palette.append(SurfacePaletteCommand(
-            id: "search_memory",
-            group: "Memory and voice",
-            title: "Search screen memory",
-            subtitle: "Find facts remembered from your screens",
-            symbol: "magnifyingglass",
-            opensSubView: true
-        ))
-        palette.append(SurfacePaletteCommand(
-            id: "spoken_words",
-            group: "Memory and voice",
-            title: "Spoken words",
-            subtitle: "Help voice catch names like “ethös”",
-            symbol: "waveform",
-            opensSubView: true
-        ))
-        palette.append(SurfacePaletteCommand(
-            id: "ai_teams",
-            group: "Memory and voice",
-            title: "AI teams",
-            subtitle: "Join a saved team or switch AI presets",
-            symbol: "person.2",
-            opensSubView: true
-        ))
+        if !tile.isComputer && !isFriendShared && !tile.isFriendWithoutScreen {
+            surfaceCommands.append(SurfacePaletteCommand(
+                id: "rename_actor",
+                group: "Screen and devices",
+                title: "Rename actor",
+                subtitle: "Change the name you use to reach this actor",
+                symbol: "pencil",
+                opensSubView: true
+            ))
+        }
+        palette += commonPalette(canCircleAndSpeak: tile.hasScreen, surfaceCommands: surfaceCommands)
 
         return SurfaceCapabilityContract(
             schemaVersion: currentSchemaVersion,

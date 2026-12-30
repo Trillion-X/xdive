@@ -11,8 +11,8 @@
 //   sends no media in a room without a key. Media gets the RFC 9605 SFrame lock (`sframe_worker.mjs`)
 //   unless both sides say the connection is direct ("p2p"); AES-256-GCM (`k_data`) covers DataChannels,
 //   encrypted fallback frames, and relayed `screen-layer-host` events.
-// - Syncs `screen-layer-host` events bidirectionally over encrypted DataChannels +
-//   `POST /rooms/:id/draw` + `GET /rooms/:id/events` SSE + `POST /rooms/:id/input`.
+// - Syncs `screen-layer-host` events over encrypted DataChannels and accepts room overlay events over SSE.
+// - Sends guest control input only over the checked, sealed lane to the host.
 // - Stops immediately on `room.revoked` / HTTP `410 Gone` and shows "This share has ended" (Gate H7).
 
 import {
@@ -434,6 +434,8 @@ function initViewer() {
   const voiceButtons = [btnDockVoice, btnVoiceDesktop].filter(Boolean);
   const btnDockDraw = document.getElementById('btnDockDraw');
   const drawButtons = [document.getElementById('btnDrawDesktop'), btnDockDraw].filter(Boolean);
+  const controlButtons = [document.getElementById('btnControlDesktop'), document.getElementById('btnControlMobile')];
+  const controlCuePill = document.getElementById('controlCuePill');
   const onPhone = window.matchMedia('(max-width: 640px)');
   const btnDockPullCursor = document.getElementById('btnDockPullCursor');
   const btnDockMore = document.getElementById('btnDockMore');
@@ -479,6 +481,16 @@ function initViewer() {
   let ended = false;
   let surfaces = new Map();
   let activeSurfaceId = null;
+  let controlApprovalState = 'requestable';
+  let controlExpiryTimer;
+  let controlExpiresAt = Infinity;
+  let isControlling = false;
+  let controlRun = 0;
+  let controlSendQueue = Promise.resolve();
+  let controlRequestRelay = null;
+  let heldControlPointer = null;
+  let lastControlMove = -Infinity;
+  let lastControlEscape = -Infinity;
   let followed = null; // the person this page goes along with
   let pickedByHand = false;
   let iceServers = [];
@@ -1266,6 +1278,7 @@ function initViewer() {
   ) {
     if (ended) return;
     ended = true;
+    setControlApproval('requestable');
     roomRequests.abort();
     if (bridgeUnsub) {
       try { bridgeUnsub(); } catch {}
@@ -1347,13 +1360,13 @@ function initViewer() {
     return json;
   }
 
-  async function sealChannelMessage(obj) {
+  async function sealChannelMessage(obj, surfaceId = activeSurfaceId || '*') {
     if (!roomKeys) return JSON.stringify(obj);
     dataSeq += 1;
     const env = await encryptDataEnvelope({
       keys: roomKeys,
       roomId,
-      surfaceId: activeSurfaceId || '*',
+      surfaceId,
       actorId: selfPeer?.actor_id || 'peer',
       seq: dataSeq,
       plaintext: obj,
@@ -1362,19 +1375,197 @@ function initViewer() {
   }
 
   // A message on a DataChannel that is not sealed is dropped in a room with a key (null).
-  async function openChannelMessage(rawData) {
+  async function openChannelMessage(rawData, expectedActorId) {
     const parsed = JSON.parse(rawData);
     if (!overlayWireAccepted({ keyed: Boolean(e2eeKey), sealed: Boolean(parsed.encrypted && parsed.envelope) })) return null;
     if (parsed.encrypted && parsed.envelope) {
       if (!roomKeys) throw new Error('Missing encryption key');
-      return decryptDataEnvelope({
+      const message = await decryptDataEnvelope({
         keys: roomKeys,
         roomId,
         envelope: parsed.envelope,
         asJson: true,
       });
+      if (message?.type === 'control.state' && parsed.envelope.actor_id !== expectedActorId) return null;
+      return message;
     }
     return parsed;
+  }
+
+  function watchingHostScreen() {
+    const surface = surfaces.get(activeSurfaceId);
+    return !ended && selfPeer && !selfPeer.is_host && !removedPeople.has(selfId) &&
+      surface && surface.owner_actor === hostId && surface.kind !== 'camera';
+  }
+
+  function hasControlPicture() {
+    const track = videoEl.srcObject?.getVideoTracks()[0];
+    return track && sends(track) && !videoEl.paused && videoEl.readyState >= 2 && (
+      pictures.get(track) === activeSurfaceId ||
+      (!surfaces.has(pictures.get(track)) &&
+        [...surfaces.values()].filter((surface) => surface.owner_actor === hostId).length === 1)
+    );
+  }
+
+  function hostControlChannel() {
+    const entry = peerConnections.get(hostId);
+    if (roomKeys && entry && linked(entry) && entry.sframe !== null &&
+        entry.pc.remoteDescription && entry.controlDc?.readyState === 'open') return entry.controlDc;
+    return null;
+  }
+
+  function paintControl() {
+    const visible = Boolean(watchingHostScreen());
+    const state = isControlling ? 'controlling' : controlApprovalState;
+    const label = {
+      requestable: 'Request control', requested: 'Requested…', granted: 'Control', controlling: 'Hand back',
+    }[state];
+    for (const button of controlButtons) {
+      button.hidden = !visible;
+      button.disabled = !isControlling && (!hostControlChannel() || (state === 'granted' && !hasControlPicture()));
+      button.dataset.state = state;
+      button.querySelector('span').textContent = label;
+      if (state === 'requested') button.title = 'Waiting for host · Click to cancel';
+      else button.removeAttribute('title');
+    }
+    controlCuePill.hidden = !isControlling;
+    const hostName = roomPeers.get(hostId)?.display_name || 'the host';
+    const cueKey = isControlling ? hostName : '';
+    if (controlCuePill.dataset.host !== cueKey) {
+      controlCuePill.dataset.host = cueKey;
+      controlCuePill.replaceChildren();
+      if (isControlling) {
+        const d = document.createElement('span');
+        d.className = 'cue-desktop';
+        d.textContent = 'Press Esc twice to stop';
+        const m = document.createElement('span');
+        m.className = 'cue-mobile';
+        m.textContent = 'Tap Hand back to stop';
+        controlCuePill.append(document.createTextNode(`Controlling ${hostName} · `), d, m);
+      }
+    }
+  }
+
+  function setControlling(on) {
+    if (isControlling === on) return;
+    if (on) cursorLeftPicture();
+    isControlling = on;
+    controlRun++;
+    lastControlMove = lastControlEscape = -Infinity;
+    document.body.classList.toggle('is-controlling', on);
+    if (heldControlPointer) {
+      const { pointerId } = heldControlPointer;
+      heldControlPointer = null;
+      if (stage.hasPointerCapture(pointerId)) stage.releasePointerCapture(pointerId);
+    }
+    if (!ended) updateDrawingInteractivity();
+    if (on) {
+      showPenBar(false);
+      stage.focus({ preventScroll: true });
+    } else if (document.activeElement === stage && watchingHostScreen()) {
+      controlButtons[onPhone.matches ? 1 : 0].focus({ preventScroll: true });
+    }
+  }
+
+  function setControlApproval(state, expiresAt = Infinity) {
+    clearTimeout(controlExpiryTimer);
+    controlApprovalState = state;
+    controlExpiresAt = expiresAt;
+    if (state !== 'granted') setControlling(false);
+    if (state === 'granted' && Number.isFinite(expiresAt)) {
+      controlExpiryTimer = setTimeout(
+        () => setControlApproval('requestable'),
+        Math.min(2_147_483_647, Math.max(0, expiresAt - Date.now())),
+      );
+    }
+    paintControl();
+  }
+
+  // Keep down, drag, up and handback in order across asynchronous sealing.
+  // A stopped run discards any input that hasn't reached the checked channel yet.
+  function sendControlMessage(message, surfaceId, stillCurrent = () => true) {
+    const channel = hostControlChannel();
+    if (!channel) return Promise.resolve(false);
+    controlSendQueue = controlSendQueue.then(async () => {
+      if (channel !== hostControlChannel() || !stillCurrent()) return false;
+      const wire = await sealChannelMessage(message, surfaceId);
+      if (channel !== hostControlChannel() || !stillCurrent()) return false;
+      sendOn(channel, wire);
+      return true;
+    }).catch(() => false);
+    return controlSendQueue;
+  }
+
+  function sendControlEvent(kind, fields) {
+    const run = controlRun;
+    const surfaceId = activeSurfaceId;
+    const stillCurrent = () => isControlling && run === controlRun && Date.now() < controlExpiresAt;
+    if (!stillCurrent() || (kind !== 'control_mouse_up' && !hasControlPicture())) return;
+    sendControlMessage({
+      type: 'overlay.event',
+      event: { kind, actor_id: selfPeer.actor_id, surface_id: surfaceId, ...fields },
+    }, surfaceId, stillCurrent);
+  }
+
+  function handBackControl() {
+    const surfaceId = activeSurfaceId;
+    setControlApproval('requestable');
+    return sendControlMessage({ type: 'control.handback', surface_id: surfaceId }, surfaceId);
+  }
+
+  function cancelControlRequest() {
+    const surfaceId = activeSurfaceId;
+    const relay = controlRequestRelay;
+    const message = { type: 'control.cancel', surface_id: surfaceId };
+    setControlApproval('requestable');
+    const sent = sendControlMessage(message, surfaceId);
+    // A late relay response can put the request back in the host's queue after the first cancel.
+    if (relay?.pending) relay.result.then((delivered) => {
+      if (delivered) sendControlMessage(message, surfaceId,
+        () => controlRequestRelay === relay && controlApprovalState === 'requestable');
+    });
+    return sent;
+  }
+
+  async function toggleControl() {
+    if (!watchingHostScreen()) return;
+    if (isControlling) return handBackControl();
+    if (!hostControlChannel()) return;
+    if (controlApprovalState === 'requested') return cancelControlRequest();
+    if (controlApprovalState === 'granted') {
+      if (Date.now() >= controlExpiresAt) setControlApproval('requestable');
+      else if (hasControlPicture()) {
+        setControlling(true);
+        paintControl();
+      }
+      return;
+    }
+    const surfaceId = activeSurfaceId;
+    setControlApproval('requested');
+    const relay = { pending: true };
+    controlRequestRelay = relay;
+    relay.result = api(`/rooms/${encodeURIComponent(roomId)}/control-request`, { surface_id: surfaceId })
+      .then(() => true, () => false).finally(() => { relay.pending = false; });
+    const sent = await sendControlMessage({ type: 'control.request', surface_id: surfaceId }, surfaceId);
+    if (!sent && !(await relay.result) && controlRequestRelay === relay && controlApprovalState === 'requested') {
+      setControlApproval('requestable');
+      toast("Couldn't ask for control. Try again.");
+    }
+  }
+
+  function applyControlAcl(data) {
+    if (data.revoked || data.acl_mode !== 'control') {
+      setControlApproval('requestable');
+      return;
+    }
+    const approval = data.control_approval;
+    if (watchingHostScreen() && approval?.actor_id === selfPeer.actor_id &&
+        (!approval.surface_id || approval.surface_id === activeSurfaceId) && approval.revoked !== true &&
+        Number.isFinite(approval.expires_at) && approval.expires_at > Date.now()) {
+      setControlApproval('granted', approval.expires_at);
+    } else {
+      setControlApproval('requestable');
+    }
   }
 
   async function sendScreenLayerEvent(eventType, payload) {
@@ -1652,21 +1843,15 @@ function initViewer() {
 
     bridgeUnsub = bridge.onEvent((ev) => {
       if (!ev || applyingRemote > 0 || ended) return;
-      if (SYNC_BRIDGE_EVENTS.has(ev.type)) {
+      if (SYNC_BRIDGE_EVENTS.has(ev.type) && !isControlling) {
         sendScreenLayerEvent(ev.type, ev.payload || {}).catch(() => {});
-      } else if (ev.type === 'screen:action' && selfPeer?.acl_mode === 'control') {
-        api(`/rooms/${encodeURIComponent(roomId)}/input`, {
-          surface_id: activeSurfaceId,
-          kind: 'action',
-          payload: ev.payload || {},
-        }).catch(() => {});
       } else if (ev.type === 'mode:interactive') {
         const on = ev.payload?.interactive === true;
         if (!on || !onPhone.matches) showPenBar(on);
       }
     });
 
-    bridge.setInteractive(selfPeer?.acl_mode !== 'view');
+    updateDrawingInteractivity();
     syncBridgeMakers();
     settleInk();
     flushPendingRemote();
@@ -1679,13 +1864,18 @@ function initViewer() {
   // The one screen this page looks at: its picture, its lines and its cursors. The cursors come back with their next move.
   function lookAt(surfaceId) {
     const isOther = surfaceId !== activeSurfaceId;
-    if (isOther) cursorLeftPicture();
+    if (isOther) {
+      cursorLeftPicture();
+      if (controlApprovalState === 'granted') handBackControl();
+      else if (controlApprovalState === 'requested') cancelControlRequest();
+    }
     activeSurfaceId = surfaceId;
     if (isOther) bridge?.setState({ target: markTargetOf(surfaceId), cursors: {} });
     renderSurfaceSwitcher();
     refreshPicture();
     settleInk();
     paintCamera();
+    paintControl();
     tellWhatIsSmall().catch(() => {});
     if (aiModal && !aiModal.hidden) renderAiPanel();
   }
@@ -2077,6 +2267,7 @@ function initViewer() {
   }
 
   function onControlOpen(dc, entry) {
+    if (entry.remoteId === hostId) paintControl();
     reconcileComputerSound(entry);
     replayOwnSl(dc);
     tellWhatIsSmall([dc]).catch(() => {});
@@ -2091,10 +2282,28 @@ function initViewer() {
       };
       if (dc.readyState === 'open') open();
       else dc.addEventListener('open', open);
+      dc.addEventListener('close', () => {
+        if (peerId === hostId && peerConnections.get(peerId) === entry && entry.controlDc === dc) {
+          setControlApproval('requestable');
+        }
+      });
     }
+    let received = 0;
+    let lastControlState = 0;
     const joiner = makeRoomJoiner((whole) => {
-      openChannelMessage(whole).then((parsed) => {
+      const messageNumber = ++received;
+      openChannelMessage(whole, peerId).then((parsed) => {
         if (peerConnections.get(peerId) !== entry) return;
+        if (parsed?.type === 'control.state') {
+          if (peerId !== hostId || dc !== hostControlChannel() || !watchingHostScreen() ||
+              parsed.surface_id !== activeSurfaceId || messageNumber <= lastControlState) return;
+          lastControlState = messageNumber;
+          const expiresAt = parsed.expires_at ?? Infinity;
+          if (parsed.approved === true && typeof expiresAt === 'number' && expiresAt > Date.now()) {
+            setControlApproval('granted', expiresAt);
+          } else setControlApproval('requestable');
+          return;
+        }
         // These messages never pass the server, so each page checks the sender itself. Someone who may only watch, or
         // who is not in the room, puts nothing on this screen, whatever their own page lets them send.
         // What they do not look at is theirs to say, also when they may only watch.
@@ -2198,7 +2407,10 @@ function initViewer() {
   }
 
   function closeEntry(entry) {
-    if (peerConnections.get(entry.remoteId) === entry) peerConnections.delete(entry.remoteId);
+    if (peerConnections.get(entry.remoteId) === entry) {
+      peerConnections.delete(entry.remoteId);
+      if (entry.remoteId === hostId && !ended) setControlApproval('requestable');
+    }
     entry.stopComputerSound?.();
     clearTimeout(entry.disconnectTimer);
     clearTimeout(entry.failedTimer);
@@ -3039,7 +3251,7 @@ function initViewer() {
 
   // Broadcast throttled pointer presence across the room (normalized to active stream)
   window.addEventListener('pointermove', (e) => {
-    if (ended || !activeSurfaceId || !selfPeer || selfPeer.acl_mode === 'view') return;
+    if (ended || isControlling || !activeSurfaceId || !selfPeer || selfPeer.acl_mode === 'view') return;
     const pos = viewportToNormalized(e.clientX, e.clientY);
     // Leaving the shared picture is sent once, before the throttle below, so it is never dropped.
     if (!pos.inside) {
@@ -3060,11 +3272,113 @@ function initViewer() {
     sendCursorEvent(pos.u, pos.v).catch(() => {});
   }, { passive: true });
 
+  function controlModifiers(e) {
+    return [
+      e.metaKey && 'cmd', e.shiftKey && 'shift', e.altKey && 'option', e.ctrlKey && 'control',
+    ].filter(Boolean);
+  }
+
+  stage.addEventListener('pointerdown', (e) => {
+    if (!isControlling || heldControlPointer || !hasControlPicture()) return;
+    const button = ['left', 'middle', 'right'][e.button];
+    const { u, v, inside } = viewportToNormalized(e.clientX, e.clientY);
+    if (!inside || !button) return;
+    e.preventDefault();
+    stage.focus({ preventScroll: true });
+    stage.setPointerCapture(e.pointerId);
+    lastControlMove = -Infinity;
+    const modifiers = controlModifiers(e);
+    heldControlPointer = { pointerId: e.pointerId, button, u, v, modifiers };
+    sendControlEvent('control_mouse_down', { button, u, v, modifiers });
+  });
+
+  stage.addEventListener('pointermove', (e) => {
+    if (!isControlling) return;
+    const held = heldControlPointer;
+    if (held && held.pointerId !== e.pointerId) return;
+    const { u, v, inside } = viewportToNormalized(e.clientX, e.clientY);
+    if (!inside && !held) return;
+    const now = performance.now();
+    if (now - lastControlMove < 1000 / 30) return;
+    lastControlMove = now;
+    const modifiers = controlModifiers(e);
+    if (held) Object.assign(held, { u, v, modifiers });
+    sendControlEvent(held ? 'control_mouse_drag' : 'control_mouse_move',
+      { u, v, modifiers, ...(held && { button: held.button }) });
+  });
+
+  function releaseControlPointer(e) {
+    const held = heldControlPointer;
+    if (!held || held.pointerId !== e.pointerId) return;
+    heldControlPointer = null;
+    const atPointer = e.type === 'pointerup';
+    const { u, v } = atPointer ? viewportToNormalized(e.clientX, e.clientY) : held;
+    const modifiers = atPointer ? controlModifiers(e) : held.modifiers;
+    sendControlEvent('control_mouse_up', { u, v, button: held.button, modifiers });
+    if (!atPointer && stage.hasPointerCapture(held.pointerId)) stage.releasePointerCapture(held.pointerId);
+  }
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    stage.addEventListener(type, releaseControlPointer);
+  }
+  window.addEventListener('blur', () => {
+    if (heldControlPointer) releaseControlPointer(heldControlPointer);
+  });
+
+  stage.addEventListener('contextmenu', (e) => {
+    if (isControlling) e.preventDefault();
+  });
+  stage.addEventListener('wheel', (e) => {
+    if (!isControlling) return;
+    const { u, v, inside } = viewportToNormalized(e.clientX, e.clientY);
+    if (!inside) return;
+    e.preventDefault();
+    const scale = [1, 16, stage.clientHeight][e.deltaMode] ?? 1;
+    sendControlEvent('control_scroll', {
+      u, v, dx: Math.round(-e.deltaX * scale), dy: Math.round(-e.deltaY * scale), modifiers: controlModifiers(e),
+    });
+  }, { passive: false });
+
+  window.addEventListener('keydown', (e) => {
+    if (!isControlling) return;
+    if (e.key === 'Escape') {
+      if (e.repeat) return;
+      const now = performance.now();
+      if (now - lastControlEscape <= 450) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        handBackControl();
+        return;
+      }
+      lastControlEscape = now;
+      if (e.target === stage) {
+        e.preventDefault();
+        sendControlEvent('control_key_tap', { key: 'escape' });
+      }
+      return;
+    }
+    if (e.target !== stage || e.isComposing) return;
+    const modifiers = controlModifiers(e);
+    const key = e.key.toLowerCase();
+    if (['alt', 'control', 'meta', 'shift', 'dead', 'unidentified'].includes(key)) return;
+    e.preventDefault();
+    if ([...e.key].length === 1 && !e.metaKey && ((!e.ctrlKey && !e.altKey) || e.getModifierState('AltGraph'))) {
+      sendControlEvent('control_text', { text: e.key });
+    } else {
+      const physical = e.code.match(/^(?:Key|Digit)([A-Z0-9])$/)?.[1]?.toLowerCase();
+      sendControlEvent('control_key_tap', {
+        key: (key === ' ' ? 'space' : key === 'delete' ? 'forwarddelete' : physical || key), modifiers,
+      });
+    }
+  }, true);
+
+  for (const button of controlButtons) button.onclick = () => toggleControl();
+
   if (btnPlayVideo) {
     btnPlayVideo.onclick = () => ensureVideoPlaying();
   }
   videoEl.addEventListener('playing', () => {
     if (btnPlayVideo) btnPlayVideo.hidden = true;
+    paintControl();
   });
 
   // Bring your AI sheet wiring
@@ -3080,6 +3394,7 @@ function initViewer() {
   }
   for (const button of drawButtons) {
     button.onclick = () => {
+      if (isControlling) return;
       showPenBar(!penBarOpen);
       bridge?.setInteractive(penBarOpen);
     };
@@ -3435,6 +3750,9 @@ function initViewer() {
     if (meInSnap) {
       selfPeer = meInSnap;
       applySelfAcl(meInSnap.acl_mode);
+      if (meInSnap.acl_mode !== 'control' && controlApprovalState === 'granted') {
+        setControlApproval('requestable');
+      }
     }
     renderPeerPresenceStrip();
     surfaces.clear();
@@ -3559,10 +3877,16 @@ function initViewer() {
     showWhatIMayDo();
   }
 
+  function updateDrawingInteractivity() {
+    const mayDraw = !isControlling && selfPeer?.acl_mode !== 'view';
+    bridge?.setInteractive(mayDraw);
+    for (const button of drawButtons) button.disabled = !mayDraw;
+  }
+
   function showWhatIMayDo() {
     const mayDraw = selfPeer.acl_mode !== 'view';
-    bridge?.setInteractive(mayDraw);
-    for (const button of [...drawButtons, btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
+    updateDrawingInteractivity();
+    for (const button of [btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
     btnShareSurface.style.display = mayDraw && canShareScreen ? '' : 'none';
     for (const button of cameraButtons) button.disabled = !mayDraw;
     aclBadge.textContent = `${selfPeer.display_name || selfPeer.actor_id} · ${selfPeer.acl_mode}`;
@@ -3599,8 +3923,10 @@ function initViewer() {
       if (data?.actor_id && data.actor_id !== selfId) personLeft(data);
     } else if (eventName === 'acl.updated') {
       if (data?.actor_id) {
+        if (data.actor_id === selfPeer?.actor_id) applyControlAcl(data);
         if (data.revoked) {
           dropRemovedPerson(data.actor_id);
+          if (data.actor_id === selfId) paintControl();
         } else if (roomPeers.has(data.actor_id) && data.acl_mode) {
           roomPeers.set(data.actor_id, { ...roomPeers.get(data.actor_id), acl_mode: data.acl_mode });
           reconcileComputerSound(peerConnections.get(data.actor_id));

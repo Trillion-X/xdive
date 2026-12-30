@@ -154,8 +154,7 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published var pendingControlRequest: HostControlRequest?
     /// Active friend currently approved to control this host's screen through ONE Door (H4/H6).
     @Published var activeGuestController: ActiveGuestController?
-    /// Guest-side pending/granted control state per friend `surfaceID`.
-    @Published private(set) var guestControlStates: [String: String] = [:]
+    /// Screens to republish when the guest's room changes a control receipt or approval.
     private var latestGuestScreens: [RoomScreen] = []
     private let biometricGate: BiometricGate
     private let controlDoor: HostControlDoor
@@ -1128,7 +1127,7 @@ final class LiveSurfaceShareController: ObservableObject {
     func declinePendingControlRequest() {
         guard let request = pendingControlRequest else { return }
         pendingControlRequest = nil
-        videoSender.notifyControlState(to: request.actorID, approved: false, surfaceID: request.surfaceID, expiresAtMs: nil)
+        videoSender.notifyControlState(to: request.actorID, approved: false, surfaceID: request.surfaceID, reason: "declined")
     }
 
     /// Instant stop (`Esc×2` / Stop button): synchronously bumps `HostControlDoor` stop generation, releases held keys/buttons,
@@ -1152,23 +1151,21 @@ final class LiveSurfaceShareController: ObservableObject {
             let surfaceID = screen.surfaceID
             let resolvedControlState: String = {
                 if guestRoom.mayControl { return "granted" }
-                return guestControlStates[surfaceID] ?? "requestable"
+                switch guestRoom.controlRequestReceipts[surfaceID]?.state {
+                case .sending: return "sending"
+                case .delivered: return "requested"
+                default: return "requestable"
+                }
             }()
             let view = { [guestRoom = self.guestRoom] in
                 RoomPointerView(RoomScreenView(screen), others: guestRoom.others, surfaceID: surfaceID,
                                 mayPoint: { guestRoom.mayPoint }, show: { guestRoom.show($0, on: screen) })
             }
             let onRequest: @MainActor () -> Void = { [weak self] in
-                guard let self else { return }
-                self.guestControlStates[surfaceID] = "requested"
-                self.guestRoom.requestControl(on: surfaceID)
-                self.publishGuestScreens(self.latestGuestScreens)
+                self?.guestRoom.requestControl(on: surfaceID)
             }
             let onCancel: @MainActor () -> Void = { [weak self] in
-                guard let self else { return }
-                self.guestControlStates[surfaceID] = "requestable"
-                self.guestRoom.cancelControlRequest(on: surfaceID)
-                self.publishGuestScreens(self.latestGuestScreens)
+                self?.guestRoom.cancelControlRequest(on: surfaceID)
             }
             let onHandBack: @MainActor () -> Void = { [weak self] in
                 guard let self else { return }
@@ -1196,11 +1193,20 @@ final class LiveSurfaceShareController: ObservableObject {
 
     private func joinRoom(_ link: RoomFragmentLink) {
         var hasShown = false
-        guestControlStates = [:]
         guestRoom.onControlApprovalChanged = { [weak self] approved in
             guard let self else { return }
-            if !approved {
-                self.guestControlStates = self.guestControlStates.mapValues { _ in "requestable" }
+            if approved { self.joinError = nil }
+            self.publishGuestScreens(self.latestGuestScreens)
+        }
+        guestRoom.onControlRequestReceipt = { [weak self] receipt in
+            guard let self else { return }
+            switch receipt.state {
+            case .sending:
+                self.joinError = nil
+            case .failed, .declined, .expired:
+                if let reason = receipt.reason { self.joinError = reason }
+            default:
+                break
             }
             self.publishGuestScreens(self.latestGuestScreens)
         }

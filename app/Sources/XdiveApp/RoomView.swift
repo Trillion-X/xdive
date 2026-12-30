@@ -11,6 +11,8 @@ struct RoomView: View {
     @ObservedObject private var desktops: SurfaceViewerController
     @ObservedObject private var screens: OwnScreens
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.popoverLookOverride) private var lookOverride
+    @ObservedObject private var lookStore = PopoverLookStore.shared
 
     init(_ step: StepBack) { (self.step, desktops, screens) = (step, step.desktops, step.screens) }
 
@@ -87,11 +89,19 @@ struct RoomView: View {
 
     /// With somebody: their picture is as sharp as it gets and takes your hands. Under it who it is, and the way back.
     @ViewBuilder private func with(_ there: RoomNow.Other, seen: CGRect, in room: RoomNow) -> some View {
-        Group {
+        ZStack {
             if there.tile.shared != nil {
-                DesktopPicture(tile: there.tile)  // a friend's own view takes your hands itself, at its real size
-            } else if there.tile.supportsInputRouting {
-                StepInOverlay { step.touch($0, at: $1, $2, on: there.tile) }
+                DesktopPicture(tile: there.tile)
+            }
+            if there.tile.supportsInputRouting {
+                StepInOverlay(send: { step.touch($0, at: $1, $2, on: there.tile) })
+                if there.tile.shared != nil {
+                    DesktopPicture.shape.strokeBorder(
+                        SurfaceCanvasRim.controlRim(dark: scheme == .dark, isHouse: (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID),
+                        lineWidth: 1.5
+                    )
+                    .allowsHitTesting(false)
+                }
             }
         }
         .frame(width: seen.width, height: seen.height)
