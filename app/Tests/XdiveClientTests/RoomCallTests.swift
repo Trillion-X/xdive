@@ -645,6 +645,33 @@ extension RoomCallTests {
         #expect(cursors.friend("guest") != nil)
     }
 
+    @Test func controlLossIsReportedOnDisconnectAndDepartureAndNeedsANewRequest() async throws {
+        let room = MemoryRoom(), host = await host(MadeUpScreen(), room), guest = try Friend("guest", room)
+        defer { host.stop(); guest.sender.stop() }
+        try #require(await comes { host.links["guest"]?.pc.connectionState == .connected && guest.sender.hasCompany })
+        let hostLink = try #require(host.links["guest"])
+        let guestLink = try #require(guest.sender.links["host"])
+        var losses: [String] = []
+        host.onControlPeerLost = { roomID, actorID in losses.append("\(roomID)/\(actorID)") }
+
+        let approval: [String: Any] = ["approved": true, "surface_id": "surf-1"]
+        guest.sender.requestControl(on: "surf-1")
+        guest.sender.receiveControlState(approval, from: "host")
+        #expect(guest.sender.mayControl)
+
+        host.linkStateChanged(hostLink, .disconnected)
+        #expect(losses == ["room-1/guest"])
+        guest.sender.linkStateChanged(guestLink, .disconnected)
+        #expect(!guest.sender.mayControl)
+
+        host.linkStateChanged(hostLink, .connected)
+        guest.sender.linkStateChanged(guestLink, .connected)
+        guest.sender.receiveControlState(approval, from: "host")
+        #expect(!guest.sender.mayControl)
+        host.personLeft("guest", session: hostLink.session)
+        #expect(losses == ["room-1/guest", "room-1/guest"])
+    }
+
     @Test func failedTransportThenLeaveClearsPresenceAndNotifiesTheRoom() async throws {
         let room = MemoryRoom(), first = try Friend("host", room), second = try Friend("guest", room)
         let sender = first.sender

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Combine
 import CoreGraphics
 import Foundation
@@ -1228,69 +1229,71 @@ public enum HostControlExecutionResult: Equatable, Sendable {
 public final class HostControlDoor: @unchecked Sendable {
     public static let shared = HostControlDoor()
 
+    public enum Surface: Equatable, Sendable {
+        case window(CGWindowID, of: pid_t)
+        case display(CGDirectDisplayID)
+    }
+
+    public struct Window: Sendable {
+        let id: CGWindowID
+        let pid: pid_t
+        let bounds: CGRect
+        let title: String?
+        var layer = 0
+
+        var target: PostTarget { .window(id, of: pid, at: bounds) }
+    }
+
     public let stopGate: HostControlStopGate
     private let poster: any EventPoster
-    private let refusalAtPoint: @Sendable (CGPoint) -> String?
-    private let refusalForKeys: @Sendable () -> String?
+    private let windows: @Sendable () -> [Window]?
+    private let frontPID: @Sendable () -> pid_t?
+    private let focusedWindow: @Sendable (pid_t) -> CGWindowID?
+    private let displayBounds: @Sendable (CGDirectDisplayID) -> CGRect?
+    private let refusal: @Sendable (pid_t, String?, CGWindowID?) -> String?
     private let lock = NSLock()
-    private var activeController: ActiveGuestController?
-    private var heldKeys: [String] = []
-    private var heldButton: MouseButton?
-    private var lastPoint: CGPoint?
+    // A service room has its own generation. The local stop gate also applies across room changes.
+    private var approval: (controller: ActiveGuestController, surface: Surface, localGeneration: UInt64)?
+    private var heldKeys: [(key: String, target: PostTarget)] = []
+    private var heldButtons: [MouseButton: (point: CGPoint, target: PostTarget)] = [:]
 
     public init(
         stopGate: HostControlStopGate = HostControlStopGate(),
         poster: any EventPoster = CGEventPoster(),
-        refusalAtPoint: @escaping @Sendable (CGPoint) -> String? = HostControlDoor.defaultRefusalAtPoint,
-        refusalForKeys: @escaping @Sendable () -> String? = HostControlDoor.defaultRefusalForKeys
+        windows: @escaping @Sendable () -> [Window]? = HostControlDoor.liveWindows,
+        frontPID: @escaping @Sendable () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        focusedWindow: @escaping @Sendable (pid_t) -> CGWindowID? = HostControlDoor.liveFocusedWindow,
+        displayBounds: @escaping @Sendable (CGDirectDisplayID) -> CGRect? = { CGDisplayIsActive($0) != 0 ? CGDisplayBounds($0) : nil },
+        refusal: @escaping @Sendable (pid_t, String?, CGWindowID?) -> String? = HostControlDoor.guestRefusal
     ) {
         self.stopGate = stopGate
         self.poster = poster
-        self.refusalAtPoint = refusalAtPoint
-        self.refusalForKeys = refusalForKeys
+        self.windows = windows
+        self.frontPID = frontPID
+        self.focusedWindow = focusedWindow
+        self.displayBounds = displayBounds
+        self.refusal = refusal
     }
 
-    public func activate(_ controller: ActiveGuestController) {
-        lock.withLock { activeController = controller }
+    public func activate(_ controller: ActiveGuestController, on surface: Surface) {
+        lock.withLock {
+            releaseHeld()
+            approval = (controller, surface, stopGate.currentGeneration)
+        }
     }
 
-    /// Emergency stop (`Esc×2` / Stop button): bumps stop generation synchronously and releases any held keys/mouse button (H6).
     @discardableResult
     public func stopAll() -> UInt64 {
-        let gen = stopGate.stopAll()
-        let (keys, button, pt) = lock.withLock { () -> ([String], MouseButton?, CGPoint?) in
-            activeController = nil
-            let k = heldKeys
-            let b = heldButton
-            let p = lastPoint
-            heldKeys.removeAll()
-            heldButton = nil
-            return (k, b, p)
+        lock.withLock {
+            approval = nil
+            let generation = stopGate.stopAll()
+            releaseHeld()
+            return generation
         }
-        if let button {
-            let x = pt.map { Double($0.x) }
-            let y = pt.map { Double($0.y) }
-            try? poster.post(OSEvent(.mouseUp, x: x, y: y, button: button), to: .system)
-        }
-        for key in keys.reversed() {
-            try? poster.post(OSEvent(.keyUp, key: key), to: .system)
-        }
-        return gen
     }
 
     @discardableResult
-    public func execute(_ frame: RoomControlInputFrame, now: Date = Date()) -> HostControlExecutionResult {
-        guard !stopGate.isStale(frame.stop_generation) else {
-            return .ignoredStaleStopGeneration
-        }
-        let active = lock.withLock { activeController }
-        guard let active,
-              active.roomID == frame.room_id,
-              active.actorID == frame.from_actor,
-              !active.isExpired(at: now) else {
-            return .ignoredNotApproved
-        }
-
+    public func execute(_ frame: RoomControlInputFrame, now: Date? = nil) -> HostControlExecutionResult {
         let events: [OSEvent]
         switch buildEvents(for: frame) {
         case .success(let built):
@@ -1301,29 +1304,114 @@ public final class HostControlDoor: @unchecked Sendable {
 
         var posted = 0
         for event in events {
-            if stopGate.isStale(frame.stop_generation) {
-                _ = stopAll()
-                return .ignoredStaleStopGeneration
-            }
-            if let x = event.x, let y = event.y {
-                if let why = refusalAtPoint(CGPoint(x: x, y: y)) {
-                    return .refusedProtectedTarget(why)
+            let result: HostControlExecutionResult = lock.withLock {
+                guard let approval else {
+                    return stopGate.isStale(frame.stop_generation) ? .ignoredStaleStopGeneration : .ignoredNotApproved
                 }
-            }
-            if event.kind == .keyDown || event.kind == .unicode {
-                if let why = refusalForKeys() {
-                    return .refusedProtectedTarget(why)
+                let active = approval.controller
+                guard frame.stop_generation >= active.stopGeneration, !stopGate.isStale(approval.localGeneration) else {
+                    return .ignoredStaleStopGeneration
                 }
+                guard active.roomID == frame.room_id, active.actorID == frame.from_actor, active.surfaceID == frame.surface_id else {
+                    return .ignoredNotApproved
+                }
+                if active.isExpired(at: now ?? Date()) {
+                    self.approval = nil
+                    releaseHeld()
+                    return .ignoredNotApproved
+                }
+                return post(event, on: approval.surface, combined: events.count > 1)
             }
-            do {
-                try poster.post(event, to: .system)
-                posted += 1
-                trackHeld(event)
-            } catch {
-                return .invalidEvent(error.localizedDescription)
-            }
+            guard case .executed(let count) = result else { return result }
+            posted += count
         }
         return .executed(events: posted)
+    }
+
+    private func post(_ event: OSEvent, on surface: Surface, combined: Bool) -> HostControlExecutionResult {
+        do {
+            if let x = event.x, let y = event.y {
+                let point = CGPoint(x: x, y: y)
+                let held = heldButtons[event.button]
+                let target: PostTarget
+                let caught: String?
+                if let windows = windows() {
+                    let hit = windows.first { $0.bounds.contains(point) }
+                    let why = hit.flatMap { refusal($0.pid, $0.title, $0.id) }
+                    switch surface {
+                    case .window(let id, let pid):
+                        let ordinary = windows.first { (0..<20).contains($0.layer) && $0.bounds.contains(point) }
+                        target = ordinary?.target ?? .system
+                        caught = why ?? (ordinary?.id == id && ordinary?.pid == pid
+                            ? refusal(pid, ordinary?.title, id) : "outside_shared_window")
+                        if caught != nil, event.kind == .mouseUp, let held,
+                           windows.first(where: { $0.id == id && $0.pid == pid })?.bounds.contains(point) == false {
+                            try releaseButton(event.button, held)
+                            return .executed(events: 1)
+                        }
+                    case .display(let id):
+                        target = .system
+                        caught = why ?? (displayBounds(id)?.contains(point) == true ? nil : "outside_shared_display")
+                    }
+                } else {
+                    return .refusedProtectedTarget("unknown_window")
+                }
+                if let caught {
+                    if combined, event.kind == .mouseDrag || event.kind == .mouseUp, let held {
+                        try releaseButton(event.button, held)
+                    }
+                    return .refusedProtectedTarget(caught)
+                }
+                if event.kind == .mouseDrag || event.kind == .mouseUp {
+                    guard held != nil else { return .invalidEvent("Mouse button is not held") }
+                }
+                if event.kind == .mouseDown, held != nil { return .invalidEvent("Mouse button is already held") }
+                try poster.post(event, to: target)
+                switch event.kind {
+                case .mouseDown, .mouseDrag:
+                    heldButtons[event.button] = (point, target)
+                case .mouseUp:
+                    heldButtons[event.button] = nil
+                default:
+                    break
+                }
+            } else {
+                guard let pid = frontPID() else { return .refusedProtectedTarget("unknown_front_app") }
+                if let why = refusal(pid, nil, nil) { return .refusedProtectedTarget(why) }
+                let target: PostTarget
+                switch surface {
+                case .display:
+                    target = .system
+                case .window(let id, let owner):
+                    guard pid == owner, focusedWindow(pid) == id, let window = windows()?.first(where: { $0.id == id && $0.pid == pid }),
+                          frontPID() == pid else { return .refusedProtectedTarget("shared_window_not_focused") }
+                    if let why = refusal(pid, window.title, id) { return .refusedProtectedTarget(why) }
+                    target = window.target
+                }
+                try poster.post(event, to: target)
+                if let key = event.key {
+                    if event.kind == .keyDown, !heldKeys.contains(where: { $0.key == key }) {
+                        heldKeys.append((key, target))
+                    } else if event.kind == .keyUp {
+                        heldKeys.removeAll { $0.key == key }
+                    }
+                }
+            }
+            return .executed(events: 1)
+        } catch {
+            return .invalidEvent(error.localizedDescription)
+        }
+    }
+
+    private func releaseButton(_ button: MouseButton, _ held: (point: CGPoint, target: PostTarget)) throws {
+        heldButtons[button] = nil
+        try poster.post(OSEvent(.mouseUp, x: held.point.x, y: held.point.y, button: button), to: held.target)
+    }
+
+    private func releaseHeld() {
+        for (button, held) in heldButtons { try? releaseButton(button, held) }
+        for (key, target) in heldKeys.reversed() { try? poster.post(OSEvent(.keyUp, key: key), to: target) }
+        heldKeys.removeAll()
     }
 
     private struct BuildError: Error { let reason: String }
@@ -1396,56 +1484,32 @@ public final class HostControlDoor: @unchecked Sendable {
         }
     }
 
-    private func trackHeld(_ event: OSEvent) {
-        lock.withLock {
-            if let x = event.x, let y = event.y { lastPoint = CGPoint(x: x, y: y) }
-            switch event.kind {
-            case .keyDown:
-                if let key = event.key, !heldKeys.contains(key) { heldKeys.append(key) }
-            case .keyUp:
-                heldKeys.removeAll { $0 == event.key }
-            case .mouseDown:
-                heldButton = event.button
-            case .mouseUp:
-                heldButton = nil
-            default:
-                break
-            }
-        }
-    }
-
-    /// Default target guard: evaluates the generic DATA-driven `WindowPolicyStore` (`~/.xdive/window-policy.json`)
-    /// under `actorScope: "guest"` (zero hardcoded xDive-only or duplicate password-manager lists).
-    public static func defaultRefusalAtPoint(_ point: CGPoint) -> String? {
+    public static func liveWindows() -> [Window]? {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        for w in rows {
-            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat],
-                  let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { continue }
-            let frame = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-            guard frame.contains(point) else { continue }
-            let title = w[kCGWindowName as String] as? String
-            let wid = (w[kCGWindowNumber as String] as? NSNumber)?.uint64Value
-            let target = WindowPolicyTarget.forProcess(pid, windowTitle: title, windowID: wid)
-            let decision = WindowPolicyStore.shared.evaluate(target: target, actorScope: "guest")
-            guard decision.act == .allow else { return decision.ruleID ?? "protected_window" }
-            return nil
+        return rows.compactMap { row in
+            guard let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  (row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { return nil }
+            let layer = (row[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            return Window(id: id, pid: pid, bounds: frame, title: row[kCGWindowName as String] as? String, layer: layer)
         }
-        return nil
     }
 
-    /// Default keyboard guard: evaluates the generic DATA-driven `WindowPolicyStore` under `actorScope: "guest"`.
-    public static func defaultRefusalForKeys() -> String? {
-        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
-        let target = WindowPolicyTarget.forProcess(front.processIdentifier)
+    public static func liveFocusedWindow(_ pid: pid_t) -> CGWindowID? {
+        let app = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(app.element, 0.1)
+        guard let window = app.focused?.node(kAXWindowAttribute) ?? app.node(kAXFocusedWindowAttribute),
+              window.pid == pid, let identified = Executor.identify(window), identified.isInView else { return nil }
+        return identified.window.wid
+    }
+
+    public static func guestRefusal(_ pid: pid_t, _ title: String?, _ id: CGWindowID?) -> String? {
+        let target = WindowPolicyTarget.forProcess(pid, windowTitle: title, windowID: id.map { UInt64($0) })
         let decision = WindowPolicyStore.shared.evaluate(target: target, actorScope: "guest")
-        guard decision.act == .allow else { return decision.ruleID ?? "protected_window" }
-        return nil
+        return decision.act == .allow ? nil : decision.ruleID ?? "protected_window"
     }
-
-    private static let passwordManagerBundleMarkers = [
-        "1password", "bitwarden", "keepass", "keychain", "lastpass", "dashlane", "proton.pass", "com.apple.passwords"
-    ]
 }

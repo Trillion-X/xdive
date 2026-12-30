@@ -2352,7 +2352,7 @@ private struct HostControlActiveOverlay: View {
     var body: some View {
         if let active = share.activeGuestController {
             HostActiveControlBanner(controller: active) {
-                Task { @MainActor in await share.stopGuestControl() }
+                share.stopGuestControl()
             }
             .transition(.opacity.combined(with: .move(edge: .top)))
         }

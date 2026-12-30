@@ -1621,19 +1621,26 @@ extension PlacedWindow {
         #expect(known.canApprove(at: t0))
     }
 
-    @Test func hostControlDoorEnforcesStopGenerationProtectedTargetsAndReleaseAll() {
-        final class RecordingPoster: EventPoster, @unchecked Sendable {
-            var posted: [OSEvent] = []
-            func post(_ event: OSEvent, to target: PostTarget) throws { posted.append(event) }
-        }
+    private struct TestControlBiometric: BiometricVerifier {
+        let answer: @Sendable () async -> Bool
+        func verify(reason: String) async -> Bool { await answer() }
+    }
 
+    private static func controlApprovalReply() -> [String: Any] {
+        ["ok": true, "stop_generation": 1,
+         "control_approval": ["expires_at": Date().addingTimeInterval(900).timeIntervalSince1970 * 1000]]
+    }
+
+    @Test func hostControlDoorEnforcesStopGenerationProtectedTargetsAndReleaseAll() {
         let poster = RecordingPoster()
         let gate = HostControlStopGate(initialGeneration: 1)
         let door = HostControlDoor(
             stopGate: gate,
             poster: poster,
-            refusalAtPoint: { pt in pt.x < 100 ? "xdive_own_window" : nil },
-            refusalForKeys: { nil }
+            windows: { [.init(id: 20, pid: 90, bounds: CGRect(x: 0, y: 0, width: 100, height: 500), title: nil)] },
+            frontPID: { 91 },
+            displayBounds: { _ in CGRect(x: 0, y: 0, width: 500, height: 500) },
+            refusal: { pid, _, _ in pid == 90 ? "xdive_own_window" : nil }
         )
 
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
@@ -1641,10 +1648,10 @@ extension PlacedWindow {
 
         // Fail-closed before host activates approval.
         #expect(door.execute(click, now: t0) == .ignoredNotApproved)
-        #expect(poster.posted.isEmpty)
+        #expect(poster.log.isEmpty)
 
         // Activate approval.
-        door.activate(ActiveGuestController(roomID: "r1", actorID: "actor:sam", displayName: "Sam", surfaceID: "s1", expiresAt: t0.addingTimeInterval(600), stopGeneration: 1))
+        door.activate(ActiveGuestController(roomID: "r1", actorID: "actor:sam", displayName: "Sam", surfaceID: "s1", expiresAt: t0.addingTimeInterval(600), stopGeneration: 1), on: .display(7))
         #expect(door.execute(click, now: t0) == .executed(events: 3))
 
         // Protected xDive window refused fail-closed.
@@ -1652,39 +1659,35 @@ extension PlacedWindow {
         #expect(door.execute(ownClick, now: t0) == .refusedProtectedTarget("xdive_own_window"))
 
         // Chunked typing <= 16 UTF-16 units (36 chars -> 3 chunks).
-        let beforeType = poster.posted.count
+        let beforeType = poster.log.count
         let textFrame = RoomControlInputFrame(room_id: "r1", surface_id: "s1", from_actor: "actor:sam", stop_generation: 1, kind: "text", text: "0123456789abcdef0123456789abcdef1234")
         #expect(door.execute(textFrame, now: t0) == .executed(events: 3))
-        #expect(poster.posted.count == beforeType + 3)
+        #expect(poster.log.count == beforeType + 3)
 
         // Held mouse button & key are released synchronously on stopAll() (Esc×2, H6) and stale generation is ignored.
         _ = door.execute(RoomControlInputFrame(room_id: "r1", surface_id: "s1", from_actor: "actor:sam", stop_generation: 1, kind: "mouse_down", screen_x: 200, screen_y: 200), now: t0)
         _ = door.execute(RoomControlInputFrame(room_id: "r1", surface_id: "s1", from_actor: "actor:sam", stop_generation: 1, kind: "key_down", key: "shift"), now: t0)
         let newGen = door.stopAll()
         #expect(newGen == 2)
-        let tail = poster.posted.suffix(2)
-        #expect(tail.contains { $0.kind == .mouseUp } && tail.contains { $0.kind == .keyUp && $0.key == "shift" })
+        let tail = poster.log.suffix(2)
+        #expect(tail.contains { $0.0.kind == .mouseUp } && tail.contains { $0.0.kind == .keyUp && $0.0.key == "shift" })
         #expect(door.execute(click, now: t0) == .ignoredStaleStopGeneration)
     }
 
     @Test func liveSurfaceShareControllerEnforcesBiometricGateStrangerCooldownAndStop() async {
-        struct StubBiometric: BiometricVerifier {
-            let allow: Bool
-            func verify(reason: String) async -> Bool { allow }
-        }
-
         let suite = "xdive-wave2-test-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
         var sentOps: [[String: Any]] = []
-        let door = HostControlDoor(stopGate: HostControlStopGate(initialGeneration: 1), poster: CGEventPoster(), refusalAtPoint: { _ in nil }, refusalForKeys: { nil })
+        let door = HostControlDoor(poster: RecordingPoster())
 
         // 1. Denied BiometricGate must fail closed even after cooldown.
         let deniedCtrl = LiveSurfaceShareController(
-            biometricGate: BiometricGate(verifier: StubBiometric(allow: false)),
+            biometricGate: BiometricGate(verifier: TestControlBiometric { false }),
             controlDoor: door,
-            transport: { payload in sentOps.append(payload); return ["ok": true] },
+            controlSurface: { _, _ in .display(7) },
+            transport: { payload in sentOps.append(payload); return Self.controlApprovalReply() },
             defaults: defaults
         )
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
@@ -1696,9 +1699,10 @@ extension PlacedWindow {
 
         // 2. Approved BiometricGate after 30s stranger cooldown activates ONE Door & remembers peer key.
         let okCtrl = LiveSurfaceShareController(
-            biometricGate: BiometricGate(verifier: StubBiometric(allow: true)),
+            biometricGate: BiometricGate(verifier: TestControlBiometric { true }),
             controlDoor: door,
-            transport: { payload in sentOps.append(payload); return ["ok": true] },
+            controlSurface: { _, _ in .display(7) },
+            transport: { payload in sentOps.append(payload); return Self.controlApprovalReply() },
             defaults: defaults
         )
         okCtrl.receiveControlRequest(roomID: "r1", actorID: "actor:devon", displayName: "Devon", peerKey: "key-devon", surfaceID: "surf-1", now: t0)
@@ -1710,7 +1714,7 @@ extension PlacedWindow {
 
         // 3. Emergency stop revokes immediately & bumps stop generation.
         let genBefore = door.stopGate.currentGeneration
-        await okCtrl.stopGuestControl()
+        await okCtrl.stopGuestControl()?.value
         #expect(okCtrl.activeGuestController == nil)
         #expect(door.stopGate.currentGeneration == genBefore + 1)
         #expect(sentOps.last?["op"] as? String == "surface_control_stop")
@@ -1719,6 +1723,188 @@ extension PlacedWindow {
         okCtrl.receiveControlRequest(roomID: "r1", actorID: "actor:devon", displayName: "Devon", peerKey: "key-devon", surfaceID: "surf-1", now: t0.addingTimeInterval(100))
         #expect(okCtrl.pendingControlRequest?.isStranger == false)
         #expect(okCtrl.pendingControlRequest?.canApprove(at: t0.addingTimeInterval(100)) == true)
+    }
+
+    @Test func windowControlRefusesOcclusionAndWrongFocusAndOnlyReleasesOutside() {
+        let poster = RecordingPoster()
+        let shared = HostControlDoor.Window(id: 11, pid: 100, bounds: CGRect(x: 0, y: 0, width: 100, height: 100), title: nil)
+        let above = HostControlDoor.Window(id: 12, pid: 100, bounds: CGRect(x: 50, y: 0, width: 100, height: 100), title: nil)
+        let door = HostControlDoor(poster: poster, windows: { [above, shared] }, frontPID: { 100 },
+                                   focusedWindow: { _ in 12 }, refusal: { _, _, _ in nil })
+        let active = ActiveGuestController(roomID: "room", actorID: "guest", displayName: "Guest", surfaceID: "shared",
+                                           expiresAt: Date().addingTimeInterval(900), stopGeneration: 1)
+        door.activate(active, on: .window(11, of: 100))
+        func input(_ kind: String, x: Double? = nil, surface: String = "shared", key: String? = nil) -> HostControlExecutionResult {
+            door.execute(.init(room_id: "room", surface_id: surface, from_actor: "guest", stop_generation: 1,
+                               kind: kind, screen_x: x, screen_y: x.map { _ in 10 }, key: key))
+        }
+
+        #expect(input("click", x: 70) == .refusedProtectedTarget("outside_shared_window"))
+        #expect(input("click", x: 10, surface: "different") == .ignoredNotApproved)
+        #expect(input("key_tap", key: "a") == .refusedProtectedTarget("shared_window_not_focused"))
+        #expect(input("key_up", key: "a") == .refusedProtectedTarget("shared_window_not_focused"))
+        #expect(poster.log.isEmpty)
+
+        let otherApp = HostControlDoor(poster: poster, windows: { [shared] }, frontPID: { 101 },
+                                       focusedWindow: { _ in 11 }, refusal: { _, _, _ in nil })
+        otherApp.activate(active, on: .window(11, of: 100))
+        #expect(otherApp.execute(.init(room_id: "room", surface_id: "shared", from_actor: "guest", stop_generation: 1,
+                                      kind: "text", text: "a")) == .refusedProtectedTarget("shared_window_not_focused"))
+        #expect(poster.log.isEmpty)
+
+        #expect(input("mouse_down", x: 10) == .executed(events: 1))
+        #expect(input("mouse_drag", x: 160) == .refusedProtectedTarget("outside_shared_window"))
+        #expect(input("mouse_up", x: 160) == .executed(events: 1))
+        #expect(poster.log.map { $0.0.kind } == [.mouseDown, .mouseUp])
+        #expect(poster.log.allSatisfy { $0.1 == .window(11, of: 100, at: shared.bounds) && $0.0.x == 10 })
+
+        let focused = HostControlDoor(poster: poster, windows: { [shared] }, frontPID: { 100 },
+                                      focusedWindow: { _ in 11 }, refusal: { _, _, _ in nil })
+        focused.activate(active, on: .window(11, of: 100))
+        #expect(focused.execute(.init(room_id: "room", surface_id: "shared", from_actor: "guest", stop_generation: 1,
+                                     kind: "key_tap", key: "a")) == .executed(events: 2))
+        #expect(poster.log.suffix(2).allSatisfy { $0.1 == .window(11, of: 100, at: shared.bounds) })
+    }
+
+    @Test func displayControlStaysOnTheApprovedDisplay() {
+        let poster = RecordingPoster()
+        let door = HostControlDoor(poster: poster, windows: { [] },
+                                   displayBounds: { _ in CGRect(x: -100, y: 0, width: 100, height: 100) })
+        door.activate(.init(roomID: "room", actorID: "guest", displayName: "Guest", surfaceID: "display",
+                            expiresAt: Date().addingTimeInterval(900), stopGeneration: 1), on: .display(5))
+        func move(_ x: Double) -> HostControlExecutionResult {
+            door.execute(.init(room_id: "room", surface_id: "display", from_actor: "guest", stop_generation: 1,
+                               kind: "mouse_move", screen_x: x, screen_y: 50))
+        }
+        #expect(move(10) == .refusedProtectedTarget("outside_shared_display"))
+        #expect(poster.log.isEmpty)
+        #expect(move(-50) == .executed(events: 1))
+        #expect(poster.log.last?.1 == .system)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aNewRequestInvalidatesApprovalWhileBiometricsWait() async {
+        let (entered, enteredSink) = AsyncStream<Void>.makeStream()
+        let (answers, answerSink) = AsyncStream<Bool>.makeStream()
+        let gate = BiometricGate(verifier: TestControlBiometric {
+            enteredSink.yield(())
+            var answer = answers.makeAsyncIterator()
+            return await answer.next() == true
+        })
+        var sent = false
+        let controller = LiveSurfaceShareController(biometricGate: gate,
+                                                    controlDoor: HostControlDoor(poster: RecordingPoster()),
+                                                    controlSurface: { _, _ in .display(1) },
+                                                    transport: { _ in sent = true; return Self.controlApprovalReply() })
+        let now = Date()
+        controller.receiveControlRequest(roomID: "room", actorID: "guest", displayName: "Guest", peerKey: nil,
+                                         surfaceID: "first", now: now)
+        let approving = Task { await controller.approvePendingControlRequest(now: now.addingTimeInterval(31)) }
+        var events = entered.makeAsyncIterator()
+        _ = await events.next()
+        controller.receiveControlRequest(roomID: "room", actorID: "guest", displayName: "Guest", peerKey: nil,
+                                         surfaceID: "second", now: now)
+        answerSink.yield(true)
+        #expect(await approving.value == false)
+        #expect(!sent && controller.activeGuestController == nil)
+        #expect(controller.pendingControlRequest?.surfaceID == "second")
+    }
+
+    enum ApprovalInterruption: CaseIterable, Equatable {
+        case stop, decline, endShare, lock, replacement
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ApprovalInterruption.allCases)
+    func interruptedServiceApprovalIsTakenBack(_ interruption: ApprovalInterruption) async throws {
+        let suite = "ControlApproval-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(store: defaults)
+        let (started, startedSink) = AsyncStream<Void>.makeStream()
+        let (replies, replySink) = AsyncStream<Void>.makeStream()
+        var revoked: [String] = []
+        let controller = LiveSurfaceShareController(appState: state, biometricGate: BiometricGate(verifier: TestControlBiometric { true }),
+            controlDoor: HostControlDoor(poster: RecordingPoster()), controlSurface: { _, _ in .display(1) },
+            transport: { payload in
+                if payload["op"] as? String == "surface_acl" {
+                    startedSink.yield(())
+                    var reply = replies.makeAsyncIterator()
+                    _ = await reply.next()
+                    return Self.controlApprovalReply()
+                }
+                if let actor = payload["actor_id"] as? String { revoked.append(actor) }
+                return ["ok": true]
+            }, defaults: defaults)
+        state.surfaceShare = controller
+        let now = Date()
+        controller.receiveControlRequest(roomID: "room", actorID: "guest", displayName: "Guest", peerKey: nil,
+                                         surfaceID: "screen", now: now)
+        let approving = Task { await controller.approvePendingControlRequest(now: now.addingTimeInterval(31)) }
+        var entries = started.makeAsyncIterator()
+        _ = await entries.next()
+        switch interruption {
+        case .stop: controller.stopGuestControl()
+        case .decline: controller.declinePendingControlRequest()
+        case .endShare: _ = await controller.stopSharing()
+        case .lock: state.screenLocked(true)
+        case .replacement:
+            controller.receiveControlRequest(roomID: "room", actorID: "other", displayName: "Other", peerKey: nil,
+                                             surfaceID: "screen", now: now)
+        }
+        replySink.yield(())
+        #expect(await approving.value == false)
+        #expect(revoked == ["guest"])
+        #expect(controller.activeGuestController == nil)
+        #expect(controller.pendingControlRequest?.actorID == (interruption == .replacement ? "other" : nil))
+    }
+
+    enum ControlEnd: CaseIterable, Equatable {
+        case lock, peerLoss, expiry
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ControlEnd.allCases)
+    func endingGuestControlReleasesHeldInputAndRevokesTheService(_ ending: ControlEnd) async throws {
+        let suite = "ControlEnd-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(store: defaults)
+        let sender = RoomVideoSender()
+        let (expiry, expire) = AsyncStream<Void>.makeStream()
+        let (stops, stopped) = AsyncStream<String>.makeStream()
+        let poster = RecordingPoster()
+        let door = HostControlDoor(poster: poster, windows: { [] }, frontPID: { 100 },
+                                   displayBounds: { _ in CGRect(x: 0, y: 0, width: 100, height: 100) }, refusal: { _, _, _ in nil })
+        let controller = LiveSurfaceShareController(appState: state, videoSender: sender,
+            biometricGate: BiometricGate(verifier: TestControlBiometric { true }),
+            controlDoor: door, controlSurface: { _, _ in .display(1) }, waitForControlExpiry: { _ in
+                var events = expiry.makeAsyncIterator()
+                _ = await events.next()
+            }, transport: { payload in
+                if payload["op"] as? String == "surface_control_stop", let actor = payload["actor_id"] as? String {
+                    stopped.yield(actor)
+                }
+                return Self.controlApprovalReply()
+            }, defaults: defaults)
+        state.surfaceShare = controller
+        let now = Date()
+        controller.receiveControlRequest(roomID: "room", actorID: "guest", displayName: "Guest", peerKey: nil,
+                                         surfaceID: "screen", now: now)
+        try #require(await controller.approvePendingControlRequest(now: now.addingTimeInterval(31)))
+        let keyDown = RoomControlInputFrame(room_id: "room", surface_id: "screen", from_actor: "guest", stop_generation: 1,
+                                            kind: "key_down", key: "shift")
+        #expect(door.execute(keyDown) == .executed(events: 1))
+        #expect(door.execute(.init(room_id: "room", surface_id: "screen", from_actor: "guest", stop_generation: 1,
+                                   kind: "mouse_down", screen_x: 50, screen_y: 50)) == .executed(events: 1))
+        switch ending {
+        case .lock: state.screenLocked(true)
+        case .peerLoss: sender.onControlPeerLost?("room", "guest")
+        case .expiry: expire.yield(())
+        }
+        if ending != .expiry { #expect(controller.activeGuestController == nil) }
+        var revoked = stops.makeAsyncIterator()
+        #expect(await revoked.next() == "guest")
+        #expect(controller.activeGuestController == nil)
+        #expect(poster.log.map { $0.0.kind } == [.keyDown, .mouseDown, .mouseUp, .keyUp])
+        #expect(door.execute(keyDown) == .ignoredStaleStopGeneration)
     }
 
     // MARK: - Wave 3: Contextual `⌘K` Surface Command Palette (`surface.capabilities.v1`)

@@ -151,13 +151,21 @@ final class LiveSurfaceShareController: ObservableObject {
     /// The room of this Mac, and the friend's room it is in.
     var engines: [RoomVideoSender] { [videoSender, guestRoom] }
     /// Incoming friend control request awaiting host decision (H12 BiometricGate + H13 30s stranger cooldown).
-    @Published var pendingControlRequest: HostControlRequest?
+    @Published private(set) var pendingControlRequest: HostControlRequest? { didSet { approvalRevision &+= 1 } }
     /// Active friend currently approved to control this host's screen through ONE Door (H4/H6).
-    @Published var activeGuestController: ActiveGuestController?
+    @Published private(set) var activeGuestController: ActiveGuestController?
     /// Screens to republish when the guest's room changes a control receipt or approval.
     private var latestGuestScreens: [RoomScreen] = []
     private let biometricGate: BiometricGate
     private let controlDoor: HostControlDoor
+    private let controlSurface: @MainActor (String, String) -> HostControlDoor.Surface?
+    private let waitForControlExpiry: @MainActor (Duration) async -> Void
+    private var approvalRevision: UInt64 = 0
+    private var approvingControl = false
+    private var controlScreenLocked = false
+    private var isControlLocked: Bool { controlScreenLocked || appState?.isBehindTheLock == true }
+    private var controlExpiry: Task<Void, Never>?
+    private var controlRevocation: Task<Void, Never>?
     private static let knownControlPeerKeysKey = "xdive.knownControlPeerKeys.v1"
     private let mayHearMe: @MainActor () async -> Bool
     private let openWindows: @MainActor () async -> [ActorSurfaceWindowCandidate]
@@ -201,6 +209,8 @@ final class LiveSurfaceShareController: ObservableObject {
         guestRoom: RoomVideoSender? = nil,
         biometricGate: BiometricGate? = nil,
         controlDoor: HostControlDoor = .shared,
+        controlSurface: (@MainActor (String, String) -> HostControlDoor.Surface?)? = nil,
+        waitForControlExpiry: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         mayHearMe: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
         openWindows: @escaping @MainActor () async -> [ActorSurfaceWindowCandidate] = { await ScreenCaptureKitSurfaceBackend.shared.listWindowCandidates() },
         openApps: @escaping @MainActor () async -> ScreenKeepOutSnapshot = { await ScreenCaptureKitSurfaceBackend.shared.keepOutCatalog() },
@@ -212,6 +222,7 @@ final class LiveSurfaceShareController: ObservableObject {
         self.defaults = defaults
         self.biometricGate = biometricGate ?? appState?.biometricGate ?? BiometricGate()
         self.controlDoor = controlDoor
+        self.waitForControlExpiry = waitForControlExpiry
         self.ethosAuth = ethosAuth ?? appState?.ethosAuth ?? EthosAuthController(defaults: defaults)
         self.ownServer = defaults.string(forKey: Self.ownServerKey) ?? ""
         self.policyRegistry = policyRegistry
@@ -221,6 +232,8 @@ final class LiveSurfaceShareController: ObservableObject {
         (self.openWindows, self.openApps) = (openWindows, openApps)
         self.videoSender = videoSender ?? RoomVideoSender(
             personKeyFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-person-key.json"))
+        let sender = self.videoSender
+        self.controlSurface = controlSurface ?? { roomID, surfaceID in sender.controlSurface(in: roomID, surfaceID: surfaceID) }
         // Every sender gets the room's bitrate ceiling, so nothing runs at WebRTC's default.
         self.videoSender.maxBitrateBps = policyRegistry.videoMaxBitrateBps
         self.customTransport = transport
@@ -255,12 +268,14 @@ final class LiveSurfaceShareController: ObservableObject {
         // Host-approved friend control input arrives strictly through ONE Door (`room.control.input`, H4/H6).
         ClientSession.roomControlInput = { [weak self] frame in
             guard let self, frame.room_id == self.roomID else { return }
+            if self.isControlLocked { self.stopGuestControl(); return }
+            if self.activeGuestController?.isExpired() == true { self.stopGuestControl(reason: "expired"); return }
             _ = self.controlDoor.execute(frame)
         }
         // Global `Esc×2` (`KillSwitch.killAll`) revokes active guest control instantaneously (H6).
         ClientSession.onGlobalControlStop = { [weak self] in
             guard let self, self.activeGuestController != nil || self.pendingControlRequest != nil else { return }
-            Task { @MainActor in await self.stopGuestControl() }
+            self.stopGuestControl()
         }
         self.videoSender.onControlRequest = { [weak self] roomID, actorID, displayName, peerKey, surfaceID in
             self?.receiveControlRequest(roomID: roomID, actorID: actorID, displayName: displayName, peerKey: peerKey, surfaceID: surfaceID)
@@ -270,8 +285,16 @@ final class LiveSurfaceShareController: ObservableObject {
             self.pendingControlRequest = nil
         }
         self.videoSender.onControlHandback = { [weak self] roomID, actorID in
-            guard let self, self.activeGuestController?.roomID == roomID, self.activeGuestController?.actorID == actorID else { return }
-            Task { @MainActor in await self.stopGuestControl() }
+            self?.controlInterrupted(in: roomID, actorID: actorID)
+        }
+        self.videoSender.onControlPeerLost = { [weak self] roomID, actorID in
+            self?.controlInterrupted(in: roomID, actorID: actorID)
+        }
+        self.videoSender.onControlSurfaceEnded = { [weak self] roomID, surfaceID in
+            self?.controlInterrupted(in: roomID, surfaceID: surfaceID)
+        }
+        self.videoSender.onControlRoomInterrupted = { [weak self] roomID in
+            self?.controlInterrupted(in: roomID)
         }
         self.ethosAuth.onSignedIn = { [weak self] actor, pass in
             guard let self, !self.isBusy, !self.isSharing, self.roomID == nil, self.canStart else { return }
@@ -777,6 +800,7 @@ final class LiveSurfaceShareController: ObservableObject {
     func stopSharing() async -> Bool {
         isStopping = true  // from here on nothing begins to be sent, whatever is still on its way
         defer { isStopping = false }
+        stopGuestControl()
         videoSender.stop()
         while isBusy { try? await Task.sleep(for: .milliseconds(20)) }
         isBusy = true
@@ -950,6 +974,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     /// The person took back their yes to being seen: this screen ends here and in a friend's room. The friend's screen stays.
     func stopShowingThisScreen() async {
+        stopGuestControl()
         videoSender.stop()  // at once, also while a share is still starting
         guestRoom.stopSharing()
         sharedInRoom = nil
@@ -1064,6 +1089,7 @@ final class LiveSurfaceShareController: ObservableObject {
         surfaceID: String,
         now: Date = Date()
     ) {
+        guard !isStopping, !isControlLocked, controlSurface(roomID, surfaceID) != nil else { return }
         let isKnown = peerKey.map { !$0.isEmpty && knownControlPeerKeys().contains($0) } ?? false
         pendingControlRequest = HostControlRequest(
             roomID: roomID,
@@ -1076,15 +1102,28 @@ final class LiveSurfaceShareController: ObservableObject {
         )
     }
 
-    /// Approves the pending friend control request ONLY after H13 stranger cooldown elapses AND H12 BiometricGate succeeds.
     @discardableResult
     func approvePendingControlRequest(now: Date = Date()) async -> Bool {
-        guard let request = pendingControlRequest, request.canApprove(at: now) else { return false }
-        let reason = HostControlSafety.biometricReason(for: request.displayName)
-        let verified = await biometricGate.verify(reason: reason)
-        guard verified else { return false }
+        guard !approvingControl, let request = pendingControlRequest, request.canApprove(at: now),
+              let surface = controlSurface(request.roomID, request.surfaceID) else { return false }
+        let revision = approvalRevision
+        func stillCurrent() -> Bool {
+            revision == approvalRevision && !Task.isCancelled && !isStopping && !isControlLocked
+                && controlSurface(request.roomID, request.surfaceID) == surface
+        }
+        guard stillCurrent() else { return false }
+        approvingControl = true
+        defer { approvingControl = false }
 
-        let ttlSeconds: UInt64 = 900
+        let verified = await biometricGate.verify(reason: HostControlSafety.biometricReason(for: request.displayName))
+        guard stillCurrent(), verified else { return false }
+
+        endActiveGuestControl()
+        if let controlRevocation {
+            await controlRevocation.value
+            guard stillCurrent() else { return false }
+        }
+
         let reply = try? await send([
             "op": "surface_acl",
             "room_id": request.roomID,
@@ -1092,25 +1131,31 @@ final class LiveSurfaceShareController: ObservableObject {
             "acl_mode": "control",
             "approve_control": true,
             "biometric_verified": true,
-            "approval_ttl_seconds": Int(ttlSeconds),
+            "approval_ttl_seconds": 900,
             "surface_id": request.surfaceID,
         ])
-        guard reply?["ok"] as? Bool == true else {
-            accessNote = "Couldn't allow control right now. Try again."
+        let current = stillCurrent()
+        let expiresAt = ((reply?["control_approval"] as? [String: Any])?["expires_at"] as? NSNumber)
+            .map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        guard current, reply?["ok"] as? Bool == true,
+              let generation = (reply?["stop_generation"] as? NSNumber)?.uint64Value,
+              let expiresAt, expiresAt > Date() else {
+            if current { accessNote = "Couldn't allow control right now. Try again." }
+            // A lost reply can also mean the approval was recorded.
+            await revokeControl(in: request.roomID, actorID: request.actorID).value
             return false
         }
 
         rememberControlPeerKey(request.peerKey)
-        let expiresAt = now.addingTimeInterval(TimeInterval(ttlSeconds))
         let controller = ActiveGuestController(
             roomID: request.roomID,
             actorID: request.actorID,
             displayName: request.displayName,
             surfaceID: request.surfaceID,
             expiresAt: expiresAt,
-            stopGeneration: controlDoor.stopGate.currentGeneration
+            stopGeneration: generation
         )
-        controlDoor.activate(controller)
+        controlDoor.activate(controller, on: surface)
         activeGuestController = controller
         pendingControlRequest = nil
         accessNote = nil
@@ -1120,27 +1165,72 @@ final class LiveSurfaceShareController: ObservableObject {
             surfaceID: request.surfaceID,
             expiresAtMs: expiresAt.timeIntervalSince1970 * 1000
         )
+        controlExpiry = Task { [weak self, waitForControlExpiry] in
+            await waitForControlExpiry(.seconds(max(0, expiresAt.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self, self.activeGuestController == controller else { return }
+            self.endActiveGuestControl(reason: "expired")
+        }
         return true
     }
 
-    /// Declines a pending control request immediately (always clickable, including during H13 stranger cooldown).
     func declinePendingControlRequest() {
-        guard let request = pendingControlRequest else { return }
-        pendingControlRequest = nil
-        videoSender.notifyControlState(to: request.actorID, approved: false, surfaceID: request.surfaceID, reason: "declined")
+        denyPendingControl(reason: "declined")
     }
 
-    /// Instant stop (`Esc×2` / Stop button): synchronously bumps `HostControlDoor` stop generation, releases held keys/buttons,
-    /// and revokes the room approval in service + relay (H6).
-    func stopGuestControl() async {
-        _ = controlDoor.stopAll()
-        let active = activeGuestController
-        activeGuestController = nil
+    private func denyPendingControl(reason: String? = nil) {
+        guard let request = pendingControlRequest else { return }
         pendingControlRequest = nil
-        if let active {
-            videoSender.notifyControlState(to: active.actorID, approved: false, surfaceID: active.surfaceID, expiresAtMs: nil)
-            _ = try? await send(["op": "surface_control_stop", "room_id": active.roomID])
+        videoSender.notifyControlState(to: request.actorID, approved: false, surfaceID: request.surfaceID, reason: reason)
+    }
+
+    func guestControlScreenLocked(_ locked: Bool) {
+        controlScreenLocked = locked
+        if locked { stopGuestControl() }
+    }
+
+    @discardableResult
+    func stopGuestControl(reason: String? = nil) -> Task<Void, Never>? {
+        if pendingControlRequest != nil, activeGuestController == nil { controlDoor.stopAll() }
+        denyPendingControl(reason: reason)
+        return endActiveGuestControl(reason: reason)
+    }
+
+    private func controlInterrupted(in roomID: String, actorID: String? = nil, surfaceID: String? = nil) {
+        if let pending = pendingControlRequest, pending.roomID == roomID,
+           actorID == nil || actorID == pending.actorID, surfaceID == nil || surfaceID == pending.surfaceID {
+            denyPendingControl()
         }
+        if let active = activeGuestController, active.roomID == roomID,
+           actorID == nil || actorID == active.actorID, surfaceID == nil || surfaceID == active.surfaceID {
+            endActiveGuestControl()
+        }
+    }
+
+    @discardableResult
+    private func endActiveGuestControl(reason: String? = nil) -> Task<Void, Never>? {
+        guard let active = activeGuestController else { return nil }
+        controlDoor.stopAll()
+        activeGuestController = nil
+        controlExpiry?.cancel()
+        controlExpiry = nil
+        videoSender.notifyControlState(to: active.actorID, approved: false, surfaceID: active.surfaceID, reason: reason)
+        return revokeControl(in: active.roomID, actorID: active.actorID)
+    }
+
+    private func revokeControl(in roomID: String, actorID: String) -> Task<Void, Never> {
+        let previous = controlRevocation
+        let task = Task { [weak self] in
+            await previous?.value
+            // Give a transient service or relay failure another chance to clear the guest's approval.
+            for attempt in 0..<3 {
+                guard let self else { return }
+                if attempt > 0 { try? await Task.sleep(for: .seconds(attempt)) }
+                let reply = try? await self.send(["op": "surface_control_stop", "room_id": roomID, "actor_id": actorID])
+                if reply?["ok"] as? Bool == true { return }
+            }
+        }
+        controlRevocation = task
+        return task
     }
 
     private func publishGuestScreens(_ screens: [RoomScreen]) {
@@ -1150,7 +1240,7 @@ final class LiveSurfaceShareController: ObservableObject {
             let name = screen.name ?? "Your friend"
             let surfaceID = screen.surfaceID
             let resolvedControlState: String = {
-                if guestRoom.mayControl { return "granted" }
+                if guestRoom.approvedControlSurface == surfaceID { return "granted" }
                 switch guestRoom.controlRequestReceipts[surfaceID]?.state {
                 case .sending: return "sending"
                 case .delivered: return "requested"

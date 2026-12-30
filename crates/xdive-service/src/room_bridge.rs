@@ -126,7 +126,7 @@ impl RoomBridge {
     }
 
     /// Host-approved, biometric-gated control grant stored only in memory (H4/H12).
-    pub fn approve_control(&self, actor: &str, approved_by: &str, surface_id: Option<&str>, ttl_seconds: u64) -> ControlApproval {
+    pub fn approve_control(&self, actor: &str, approved_by: &str, surface_id: Option<&str>, ttl_seconds: u64) -> (ControlApproval, u64) {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as f64)
@@ -150,14 +150,17 @@ impl RoomBridge {
                 }
             }
         }
-        lock(&self.shared.control_approvals).insert(actor.to_string(), approval.clone());
-        approval
+        let mut approvals = lock(&self.shared.control_approvals);
+        // Every grant starts a fresh generation, even if the same person asks again.
+        let generation = self.shared.stop_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        approvals.insert(actor.to_string(), approval.clone());
+        (approval, generation)
     }
 
     /// Revokes one guest's active control approval and bumps the stop generation immediately (H6).
     pub fn revoke_control(&self, actor: &str) -> u64 {
-        let removed = lock(&self.shared.control_approvals).remove(actor).is_some();
-        if removed {
+        let mut approvals = lock(&self.shared.control_approvals);
+        if approvals.remove(actor).is_some() {
             self.shared.stop_generation.fetch_add(1, Ordering::SeqCst) + 1
         } else {
             self.stop_generation()
@@ -166,12 +169,9 @@ impl RoomBridge {
 
     /// Emergency stop (`Esc×2` / Stop button): revokes ALL guest control approvals and returns affected actor IDs (H6).
     pub fn revoke_all_control(&self) -> (Vec<String>, u64) {
-        let actors: Vec<String> = {
-            let mut map = lock(&self.shared.control_approvals);
-            let ids: Vec<String> = map.keys().cloned().collect();
-            map.clear();
-            ids
-        };
+        let mut approvals = lock(&self.shared.control_approvals);
+        let actors = approvals.keys().cloned().collect();
+        approvals.clear();
         let gen = self.shared.stop_generation.fetch_add(1, Ordering::SeqCst) + 1;
         (actors, gen)
     }
@@ -779,7 +779,7 @@ mod tests {
         assert!(bridge.receive(&state, "actor:friend", &unapproved).is_err());
 
         // 2. Host approves control in memory -> control_input_frames emits pixel-locked room.control.input.
-        let _ = bridge.approve_control("actor:friend", "actor:host", Some("surf-main"), 300);
+        let (_, approved_gen) = bridge.approve_control("actor:friend", "actor:host", Some("surf-main"), 300);
         let approved_wire = seal_click(&mut friend_sealer);
         let shown = bridge.receive(&state, "actor:friend", &approved_wire).unwrap();
         let frames = control_input_frames("room-ctl-1", "actor:friend", bridge.stop_generation(), &shown);
@@ -788,14 +788,18 @@ mod tests {
         assert_eq!(frames[0]["kind"], "click");
         assert_eq!(frames[0]["screen_x"], 500.0);
         assert_eq!(frames[0]["screen_y"], 125.0);
-        assert_eq!(frames[0]["stop_generation"], 1);
+        assert_eq!(frames[0]["stop_generation"], approved_gen);
 
         // 3. Emergency stop revokes all approvals & bumps stop_generation -> next click is refused fail-closed.
         let (revoked, gen) = bridge.revoke_all_control();
         assert_eq!(revoked, vec!["actor:friend".to_string()]);
-        assert_eq!(gen, 2);
+        assert!(gen > approved_gen);
         let after_stop = seal_click(&mut friend_sealer);
         assert!(bridge.receive(&state, "actor:friend", &after_stop).is_err());
+
+        let (_, fresh_gen) = bridge.approve_control("actor:friend", "actor:host", Some("surf-main"), 300);
+        assert!(fresh_gen > gen);
+        assert_eq!(bridge.stop_generation(), fresh_gen);
     }
 
     #[test]

@@ -877,6 +877,7 @@ struct AppLink {
 
 pub struct SurfacesPartyStore {
     inner: Mutex<SurfacesPartyInner>,
+    control_change: Mutex<()>,
     /// The service itself, so room items can be shown on the owner's screen. Set once at start.
     owner: OnceLock<Weak<ServiceState>>,
     app_link: Mutex<Option<AppLink>>,
@@ -966,6 +967,7 @@ impl SurfacesPartyStore {
         let from_actor = data.get("from_actor").and_then(Value::as_str).unwrap_or("");
         let payload = data.get("payload").and_then(Value::as_str).unwrap_or("");
         let bridge = self.room_bridge(room_id)?;
+        let stop_gen = bridge.stop_generation();
         let shown = bridge.receive(state, from_actor, payload).map_err(|e| {
             if e.acl_code.starts_with("ACL_") {
                 ServiceError::Forbidden(e.message)
@@ -978,7 +980,6 @@ impl SurfacesPartyStore {
             self.send_to_app("room.cursor.show", frame);
         }
         // Host-approved control inputs go strictly through ONE Door (`room.control.input`), tagged with stop_generation (H4/H6).
-        let stop_gen = bridge.stop_generation();
         let control_frames = crate::room_bridge::control_input_frames(room_id, from_actor, stop_gen, &shown);
         for frame in &control_frames {
             self.send_to_app("room.control.input", frame.clone());
@@ -1100,6 +1101,7 @@ impl SurfacesPartyStore {
                 cursor_handoffs: BTreeMap::new(),
             }),
             owner: OnceLock::new(),
+            control_change: Mutex::new(()),
             app_link: Mutex::new(None),
             person_key_file: data_dir.join("room-person-key.json"),
         }
@@ -2400,6 +2402,15 @@ impl SurfacesPartyStore {
                 "Granting screen control requires the person's Touch ID or system password confirmation.".to_string(),
             ));
         }
+        if approve_control == Some(true) && (surface_id.is_none() || acl_mode != "control") {
+            return Err(ServiceError::BadRequest("Control approval requires a shared surface".to_string()));
+        }
+        // A stop sent after a lost reply must wait for the approval, including its relay update.
+        let _change = if approve_control.is_some() {
+            Some(self.control_change.lock().unwrap_or_else(|e| e.into_inner()))
+        } else {
+            None
+        };
         let lock = || self.inner.lock().map_err(|_| ServiceError::Internal("surfaces_party lock poisoned".to_string()));
         let (room_id, host_actor) = {
             let g = lock()?;
@@ -2418,14 +2429,17 @@ impl SurfacesPartyStore {
             relay_body["approve_control"] = json!(approve);
             if approve {
                 relay_body["approval_ttl_seconds"] = json!(approval_ttl_seconds);
+                relay_body["surface_id"] = json!(surface_id);
             }
         }
         self.tell_relay(&room_id, relay_body)?;
         let mut g = lock()?;
         let mut approval_out: Option<Value> = None;
+        let mut stop_generation = None;
         if let Some(bridge) = g.rooms.get(&room_id).and_then(|r| r.bridge.clone()) {
             if approve_control == Some(true) && acl_mode == "control" {
-                let approved = bridge.approve_control(actor_id, &host_actor, surface_id.as_deref(), approval_ttl_seconds);
+                let (approved, generation) = bridge.approve_control(actor_id, &host_actor, surface_id.as_deref(), approval_ttl_seconds);
+                stop_generation = Some(generation);
                 approval_out = serde_json::to_value(approved).ok();
             } else {
                 bridge.set_peer_acl(actor_id, acl_mode);
@@ -2449,12 +2463,15 @@ impl SurfacesPartyStore {
             "actor_id": actor_id,
             "acl_mode": acl_mode,
             "control_approval": approval_out,
+            "stop_generation": stop_generation,
             "join_url": join_url,
         }))
     }
 
-    /// Emergency stop (`Esc×2` / Stop button): immediately revokes all guest control approvals in memory (H6).
+    /// Revokes guest control in memory and at the relay. An actor id limits the stop to that guest.
     fn op_surface_control_stop(&self, req: &Map<String, Value>) -> Result<Value, ServiceError> {
+        let _change = self.control_change.lock().unwrap_or_else(|e| e.into_inner());
+        let actor = req.get("actor_id").and_then(Value::as_str).filter(|id| !id.is_empty());
         let lock = || self.inner.lock().map_err(|_| ServiceError::Internal("surfaces_party lock poisoned".to_string()));
         let bridges: Vec<(String, RoomBridge)> = {
             let g = lock()?;
@@ -2474,10 +2491,18 @@ impl SurfacesPartyStore {
         let mut revoked_actors: Vec<String> = Vec::new();
         let mut latest_gen: u64 = 0;
         for (room_id, bridge) in bridges {
-            let (actors, gen) = bridge.revoke_all_control();
+            let (actors, gen) = if let Some(actor) = actor {
+                (vec![actor.to_string()], bridge.revoke_control(actor))
+            } else {
+                bridge.revoke_all_control()
+            };
             latest_gen = latest_gen.max(gen);
             for actor_id in actors {
-                let _ = self.tell_relay(&room_id, json!({ "actor_id": actor_id, "approve_control": false }));
+                let reply = self.tell_relay(&room_id, json!({ "actor_id": actor_id, "approve_control": false }));
+                // A stop for one person can retry the relay even after the local approval is gone.
+                if actor.is_some() {
+                    reply?;
+                }
                 revoked_actors.push(actor_id);
             }
         }

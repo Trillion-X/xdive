@@ -20,6 +20,12 @@ final class RoomSharedScreen {
     private let retryGap: Double
     private var windowID: CGWindowID?
     private var displayID: CGDirectDisplayID?
+    var controlSurface: HostControlDoor.Surface? {
+        guard !isStopped, token != nil else { return nil }
+        if let windowID, let windowOwner { return .window(windowID, of: windowOwner) }
+        return displayID.map { .display($0) }
+    }
+    private var windowOwner: pid_t?
     private var isStopped = false
     /// The keep-out choice in force, and the watch that looks again when apps change.
     private var keepOutNow: ScreenKeepOutInputs
@@ -28,9 +34,12 @@ final class RoomSharedScreen {
     private(set) var bounds: RoomSurfaceBounds?
     /// The window closed, macOS gives no picture of the display, or a keep-out choice could not be applied. Said once, after it stopped.
     private let onEnded: @MainActor (String) -> Void
+    private let onCaptureInterrupted: @MainActor () -> Void
 
     init(surfaceID: String, keepOut: ScreenKeepOutInputs, factory: RTCPeerConnectionFactory,
-         backend: any ActorSurfaceBufferCaptureBackend, mask: SecureFieldMask, retryGap: Double, onEnded: @escaping @MainActor (String) -> Void) {
+         backend: any ActorSurfaceBufferCaptureBackend, mask: SecureFieldMask, retryGap: Double,
+         onCaptureInterrupted: @escaping @MainActor () -> Void, onEnded: @escaping @MainActor (String) -> Void) {
+        self.onCaptureInterrupted = onCaptureInterrupted
         (self.surfaceID, self.backend, self.mask, self.retryGap, self.onEnded, keepOutNow) = (surfaceID, backend, mask, retryGap, onEnded, keepOut)
         // The shared encoder knows itself how a screen is sent best. WebRTC's own ones have to be told that it is one.
         let sources = RoomPictureWay.allCases.map { way in (way, factory.videoSource(forScreenCast: way == .own)) }
@@ -75,6 +84,8 @@ final class RoomSharedScreen {
             // The window the owner picked, by its id. A window that is gone shares nothing; it never moves to another.
             if let window = RoomWindowChoice.pick(chosen, in: windows, excludingBundleID: Bundle.main.bundleIdentifier) {
                 windowID = window.windowID
+                let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.windowID) as? [[String: Any]]
+                windowOwner = (rows?.first?[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
                 token = await backend.startWindowBufferStream(
                     actorID: actorID, candidate: window, maxEdgePx: RoomVideoSender.maxEdgePx, maxFPS: RoomVideoSender.maxFPS,
                     onBuffer: onBuffer, onEnded: { [weak self] why in Task { @MainActor in self?.end(why) } }
@@ -112,6 +123,7 @@ final class RoomSharedScreen {
     private func recordAgain(_ actorID: String, _ scopeID: String, _ scopeTarget: String?) {
         guard !isStopped else { return }
         (token, kept) = (nil, sink.latestPicture())
+        onCaptureInterrupted()
         again = Task { [weak self, retryGap] in
             for _ in 0..<30 {
                 try? await Task.sleep(for: .seconds(retryGap))

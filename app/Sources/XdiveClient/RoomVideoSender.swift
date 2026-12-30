@@ -790,6 +790,7 @@ public final class RoomVideoSender {
     public func stopSharing(_ surfaceID: String) {
         guard let share = shares.removeValue(forKey: surfaceID) else { return }
         share.stop()
+        controlSurfaceEnded(surfaceID)
         if shares.isEmpty { stopComputerAudio() }
         if isGuest { others.mine = Set(shares.keys) }
         for link in links.values {
@@ -806,7 +807,8 @@ public final class RoomVideoSender {
     /// Kept in `shares` from the start, so a stop or a keep-out choice made while the capture starts reaches it.
     private func capture(_ id: String, scopeID: String, scopeTarget: String?, keepOut: ScreenKeepOutInputs,
                          onEnded: @escaping @MainActor (String) -> Void) async -> Bool {
-        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, mask: mask, retryGap: retryGap, onEnded: onEnded)
+        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, mask: mask, retryGap: retryGap,
+                                     onCaptureInterrupted: { [weak self] in self?.controlSurfaceEnded(id) }, onEnded: onEnded)
         shares[id] = share
         let started = await share.start(actorID: isGuest ? selfID : target?.actorID ?? "", scopeID: scopeID, scopeTarget: scopeTarget)
         if !started, shares[id] === share { shares[id] = nil }
@@ -843,6 +845,7 @@ public final class RoomVideoSender {
 
     /// Ends capture, the room connection and every connection. Nothing is sent after this.
     public func stop() {
+        if !isGuest, let roomID = target?.roomID { onControlRoomInterrupted?(roomID) }
         stopComputerAudio()
         others.clear()
         (isTalking, voice, drawn) = (false, nil, [])
@@ -1048,6 +1051,7 @@ public final class RoomVideoSender {
     }
 
     private func invalidateEventStream() {
+        if !isGuest, let roomID = target?.roomID { onControlRoomInterrupted?(roomID) }
         eventStream = nil
         membershipConfirmed = false
         for link in links.values {
@@ -1213,7 +1217,8 @@ public final class RoomVideoSender {
                 if let link = links[id] { applySoundPermission(link) }
             }
         case "control.request":
-            guard !isGuest, let id = data["actor_id"] as? String, id != selfID, !refused.contains(id) else { break }
+            guard !isGuest, let id = data["actor_id"] as? String, roster[id] != nil, !refused.contains(id) else { break }
+            if let link = links[id], [.disconnected, .failed, .closed].contains(link.pc.connectionState) { break }
             let name = names[id] ?? (data["display_name"] as? String) ?? "Your friend"
             let surface = data["surface_id"] as? String ?? target?.surfaceID ?? ""
             let peerKey = others.people[id]?.key
@@ -1226,9 +1231,8 @@ public final class RoomVideoSender {
     /// Applies what this Mac may do now, whether learned live from `acl.updated` or from `room.snapshot` after a break.
     private func applySelfAcl(_ data: [String: Any]) {
         mayPoint = Self.mayPoint(data)
-        let approved = Self.hasActiveControlApproval(data)
         let approval = data["control_approval"] as? [String: Any]
-        setControlApproval(approved, on: approval?["surface_id"] as? String)
+        setControlApproval(Self.hasActiveControlApproval(data), on: approval?["surface_id"] as? String)
         if !mayPoint, isGuest { setTalking(false); stopComputerAudio() }
     }
 
@@ -1386,7 +1390,10 @@ public final class RoomVideoSender {
            connectionID == nil || current.connectionID == connectionID {
             return current
         }
-        if let old = links[id] { offers.close(old.connectionID) }
+        if let old = links[id] {
+            controlPeerLost(id)
+            offers.close(old.connectionID)
+        }
         let link = RoomViewerLink(
             remoteID: id, session: session, joinedAt: roster[id]?.joinedAt,
             connectionID: connectionID ?? RoomViewerLink.randomID(),
@@ -1730,6 +1737,7 @@ public final class RoomVideoSender {
     }
 
     private func retireTransport(_ id: String) {
+        controlPeerLost(id)
         guard let link = links[id] else { return }
         offers.close(link.connectionID)
         links.remove(id)
@@ -1803,7 +1811,8 @@ public final class RoomVideoSender {
     /// The host let this person point and draw. False for somebody who may only watch, and until the room answers.
     public private(set) var mayPoint = false
     /// The host explicitly approved live screen control for this guest session (`BiometricGate` + unexpired approval).
-    public private(set) var mayControl = false
+    public var mayControl: Bool { approvedControlSurface != nil }
+    public private(set) var approvedControlSurface: String?
     /// Fires whenever this guest's live control approval changes (approved, expired, or stopped by host).
     public var onControlApprovalChanged: (@MainActor (Bool) -> Void)?
     public private(set) var controlRequestReceipts: [String: ControlRequestReceipt] = [:]
@@ -1815,6 +1824,34 @@ public final class RoomVideoSender {
     public var onControlCancel: (@MainActor (_ roomID: String, _ actorID: String) -> Void)?
     /// Host callback: a friend voluntarily handed back control.
     public var onControlHandback: (@MainActor (_ roomID: String, _ actorID: String) -> Void)?
+    public var onControlPeerLost: (@MainActor (_ roomID: String, _ actorID: String) -> Void)?
+    public var onControlSurfaceEnded: (@MainActor (_ roomID: String, _ surfaceID: String) -> Void)?
+    public var onControlRoomInterrupted: (@MainActor (_ roomID: String) -> Void)?
+
+    public func controlSurface(in roomID: String, surfaceID: String) -> HostControlDoor.Surface? {
+        guard !isGuest, isRunning, target?.roomID == roomID else { return nil }
+        return shares[surfaceID]?.controlSurface
+    }
+
+    private func controlSurfaceEnded(_ surfaceID: String) {
+        if !isGuest, let roomID = target?.roomID { onControlSurfaceEnded?(roomID, surfaceID) }
+    }
+
+    private func controlPeerLost(_ id: String) {
+        guard let target else { return }
+        if isGuest {
+            guard id == hostID else { return }
+            setControlApproval(false)
+            links[id]?.cursor.remove(actor: selfID)
+            controlRequestAttempts.removeAll()
+            for receipt in controlRequestReceipts.values where receipt.state.isPending {
+                updateControlRequestReceipt(on: receipt.surfaceID, to: .failed, reason: "Disconnected from the host")
+            }
+        } else {
+            onControlPeerLost?(target.roomID, id)
+        }
+    }
+
     /// This guest's own lines that are still there, sealed: whoever comes later gets them too.
     private var drawn: [(id: String, text: String)] = []
     /// Counts up for as long as this sender lives, so no sealed message reuses a number.
@@ -1916,20 +1953,18 @@ public final class RoomVideoSender {
     }
 
     private func setControlApproval(_ approved: Bool, on surfaceID: String? = nil) {
-        let changed = mayControl != approved
-        mayControl = approved
+        let previous = approvedControlSurface
         if approved {
-            if let surfaceID {
-                if controlRequestReceipts[surfaceID]?.state != .idle {
-                    updateControlRequestReceipt(on: surfaceID, to: .idle)
-                }
-            } else {
-                for receipt in controlRequestReceipts.values where receipt.state.isPending {
-                    updateControlRequestReceipt(on: receipt.surfaceID, to: .idle)
-                }
+            // A snapshot or queued message from before a break cannot restore control.
+            guard let surfaceID, previous == surfaceID || controlRequestReceipts[surfaceID]?.state.isPending == true else { return }
+            approvedControlSurface = surfaceID
+            if controlRequestReceipts[surfaceID]?.state != .idle {
+                updateControlRequestReceipt(on: surfaceID, to: .idle)
             }
+        } else if surfaceID == nil || surfaceID == previous {
+            approvedControlSurface = nil
         }
-        if changed { onControlApprovalChanged?(approved) }
+        if previous != approvedControlSurface { onControlApprovalChanged?(mayControl) }
     }
 
     func receiveControlState(_ message: [String: Any], from actorID: String) {
@@ -1976,7 +2011,10 @@ public final class RoomVideoSender {
     /// Fails closed unless `mayControl == true`.
     @discardableResult
     public func sendControlInput(_ event: SurfaceInputEvent, on surfaceID: String) -> Bool {
-        guard isRunning, isGuest, mayControl else { return false }
+        let lane = event.kind == .mouseMove ? "cursor" : "control"
+        guard isRunning, isGuest, approvedControlSurface == surfaceID,
+              let hostID, let link = links[hostID], link.checked,
+              link.pc.connectionState == .connected, link.lanes[lane]?.readyState == .open else { return false }
         var payload: [String: Any] = [
             "kind": "control_\(event.kind.rawValue)",
             "actor_id": selfID,
@@ -1994,8 +2032,7 @@ public final class RoomVideoSender {
         if let text = event.text { payload["text"] = text }
         if !event.modifiers.isEmpty { payload["modifiers"] = event.modifiers }
         guard let wire = seal(["type": "overlay.event", "event": payload], on: surfaceID) else { return false }
-        let lane = event.kind == .mouseMove ? "cursor" : "control"
-        deliverRoomMessage(toActor: nil, fromActor: selfID, lane: lane, type: "control_input", payload: wire)
+        deliverRoomMessage(toActor: hostID, fromActor: selfID, lane: lane, type: "control_input", payload: wire)
         return true
     }
 
@@ -2121,6 +2158,7 @@ public final class RoomVideoSender {
         } else if let said, said["type"] as? String == "moment" {
             if others.people[link.remoteID]?.mayPoint == true { onMoment?(target.roomID, link.remoteID, said) }
         } else if let said, said["type"] as? String == "control.request", !isGuest {
+            guard isCurrentPeer(link.remoteID, session: link.session), link.pc.connectionState == .connected else { return }
             let name = names[link.remoteID] ?? "Your friend"
             let surface = said["surface_id"] as? String ?? target.surfaceID
             let peerKey = others.people[link.remoteID]?.key
@@ -2130,6 +2168,7 @@ public final class RoomVideoSender {
         } else if let said, said["type"] as? String == "control.handback", !isGuest {
             onControlHandback?(target.roomID, link.remoteID)
         } else if let said, said["type"] as? String == "control.state", isGuest {
+            guard link.pc.connectionState == .connected else { return }
             receiveControlState(said, from: link.remoteID)
         } else if let said, said["type"] as? String == "not_watching" {
             let before = link.shows
@@ -2383,7 +2422,9 @@ public final class RoomVideoSender {
         attach(channel, to: link)
     }
 
-    func channelStateChanged(_ link: RoomViewerLink) {
+    func channelStateChanged(_ link: RoomViewerLink, channel: RTCDataChannel) {
+        guard links[link.remoteID] === link else { return }
+        if link.lanes["control"] === channel, channel.readyState == .closed { controlPeerLost(link.remoteID) }
         updateComputerSound()
         flushLanes(link)
     }
@@ -2394,9 +2435,12 @@ public final class RoomVideoSender {
 
     func linkStateChanged(_ link: RoomViewerLink, _ state: RTCPeerConnectionState) {
         guard isRunning, links[link.remoteID] === link else { return }
-        if !isCurrentPeer(link.remoteID, session: link.session), state == .disconnected || state == .failed {
-            dropLink(link.remoteID, removed: false)
-            return
+        if state == .disconnected || state == .failed || state == .closed {
+            guard isCurrentPeer(link.remoteID, session: link.session) else {
+                dropLink(link.remoteID, removed: false)
+                return
+            }
+            controlPeerLost(link.remoteID)
         }
         switch state {
         case .connected:
@@ -2446,11 +2490,12 @@ public final class RoomVideoSender {
         earlyAddresses.forget(id)
         personQueues.cancel(id, keepingOrder: links[id]?.pc.connectionState == .connected)
         guard let link = links[id] else {
-            if others.people[id] != nil { dropLink(id, removed: false) }
+            if others.people[id] != nil { dropLink(id, removed: false) } else { controlPeerLost(id) }
             return
         }
         guard link.session == session else { return }
         if link.pc.connectionState == .connected {
+            controlPeerLost(id)
             link.cancelWatches()
             link.pendingIce.removeAll()
             applySoundPermission(link)
@@ -2751,7 +2796,7 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
                     outgoingSound = nil
                 } else if dataChannel.label == ComputerAudioCapture.channel { return }
             }
-            owner?.channelStateChanged(self)
+            owner?.channelStateChanged(self, channel: dataChannel)
         }
     }
 

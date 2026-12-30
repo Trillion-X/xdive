@@ -1391,6 +1391,7 @@ final class AppState: ObservableObject {
     }
     /// Behind a locked screen nobody can see who hears them, so nobody does. What listens all the time goes on with the unlocking.
     func screenLocked(_ isLocked: Bool) {
+        MainActor.assumeIsolated { surfaceShare.guestControlScreenLocked(isLocked) }
         guard isLocked else {
             if lockEndedLive { sayNobodyHears() }
             lockEndedLive = false
