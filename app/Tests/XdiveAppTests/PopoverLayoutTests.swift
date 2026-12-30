@@ -11,8 +11,8 @@ import XdiveCore
 /// - With nobody here it opens and says how an AI comes. With somebody here it stays compact (<= 320 pt) even when 30 historical
 ///   transcripts arrive.
 /// - Step trace is collapsed by default so active tasks stay serene and compact.
-/// - Expanded long-running tasks cap at `PopoverView.maxCompactHeight` (420 pt),
-///   scroll inside the activity area with header/wave/footer pinned, and shrink back.
+/// - Expanded long-running tasks stay under `PopoverView.maxCompactHeight` (420 pt),
+///   their steps scroll inside the card, also beside a list of AIs, and shrink back.
 @MainActor
 @Test func commandBoxGrowsToFitThenScrollsWithinTheScreenAndShrinks() async throws {
     _ = NSApplication.shared
@@ -64,7 +64,7 @@ import XdiveCore
             let size = host.sizeThatFits(in: CGSize(width: 360, height: screenLimit))
             if let scroll = scrollView(in: host.view), let doc = scroll.documentView,
                scroll.contentSize.height > 0, doc.frame.height > scroll.contentSize.height,
-               abs(size.height - compactLimit) <= 1 {
+               size.height <= compactLimit {
                 return size
             }
             try await Task.sleep(for: .milliseconds(10))
@@ -85,12 +85,12 @@ import XdiveCore
     let withHistorical = try await settleCompact(expectedMax: 320)
     #expect(abs(withHistorical.height - idle.height) <= 1, "historical transcripts must not add vertical rows")
 
-    // A 60-step active task with expanded steps caps at compactLimit (420 pt) and scrolls cleanly.
+    // A 60-step active task with expanded steps stays under compactLimit (420 pt), and its steps scroll.
     var task = TaskRecord(id: "1", title: "Test", state: "active", started: Date(), mode: "background")
     task.steps = (1...60).map { Step(id: String($0), line: "test", text: "Step \($0)", status: .done) }
     state.tasks = [task]
     let tall = try await settleOverflow()
-    #expect(abs(tall.height - compactLimit) <= 1, "never taller than the compact 420 pt ceiling (\(tall.height))")
+    #expect(tall.height <= compactLimit, "never taller than the compact 420 pt ceiling (\(tall.height))")
     let scroll = try #require(scrollView(in: host.view))
     let document = try #require(scroll.documentView)
     document.scrollToVisible(CGRect(x: 0, y: document.frame.maxY - 1, width: 1, height: 1))
@@ -98,7 +98,7 @@ import XdiveCore
 
     // Clearing the active task shrinks right back to idle.
     state.tasks = []
-    state.actors = []
+    state.actors = [here]
     var backToIdle = CGSize.zero
     for _ in 0..<120 {
         host.view.layoutSubtreeIfNeeded()

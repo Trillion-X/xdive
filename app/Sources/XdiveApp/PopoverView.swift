@@ -2412,10 +2412,20 @@ struct PopoverView: View {
 
                 // Expandable developer trace: collapsed by default so the card breathes effortlessly.
                 if stepsExpanded && !t.steps.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
+                    let steps = VStack(alignment: .leading, spacing: 3) {
                         ForEach(Array(t.steps.enumerated()), id: \.element.id) { index, s in
                             stepRow(s, time: ctx.date.timeIntervalSinceReferenceDate, countdownSecs: countdownSecs, hasNext: index < t.steps.count - 1)
                                 .transition(.opacity)
+                        }
+                    }
+                    // A long trace scrolls in its card, newest in sight. The list of AIs beside it gives way, the steps can't.
+                    Group {
+                        if t.steps.count > 8 {
+                            ScrollView(.vertical) { steps }
+                                .defaultScrollAnchor(.bottom)
+                                .frame(height: 8.5 * 28)
+                        } else {
+                            steps
                         }
                     }
                     .padding(.top, 12)
