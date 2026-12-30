@@ -1792,7 +1792,7 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, !self.overlay.model.isPenOut, !self.overlay.marks.shown.isEmpty else { return }
-                    self.overlay.marks.clearAll()
+                    self.overlay.marks.clearAll(butCovers: true)
                 }
             }
         }
@@ -1800,7 +1800,7 @@ final class AppState: ObservableObject {
             if event.keyCode == 53 {
                 MainActor.assumeIsolated {
                     guard let self, !self.overlay.model.isPenOut, !self.overlay.marks.shown.isEmpty else { return }
-                    self.overlay.marks.clearAll()
+                    self.overlay.marks.clearAll(butCovers: true)
                 }
             }
             return event

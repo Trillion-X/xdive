@@ -286,6 +286,23 @@ import WebKit
         return ClientSession(config: config, overlay: overlay)
     }
 
+    /// Esc is pressed in every app all day. What a cover hides from friends must not show for it, nor when Esc twice stops an AI.
+    @Test func escapeNeverTakesACoverOff() async throws {
+        let overlay = OverlayController(), session = session(overlay), marks = overlay.marks
+        var now = 0.0
+        marks.show([MarkDay.circle("ring", at: MarkDay.spot(100, 100), seconds: 6),
+                    NewMark(id: "hides", by: "pen", kind: .cover, at: [MarkDay.spot(300, 300)], says: "Hidden")], now: now)
+        for press in [session.escapePressed, session.userStop] {
+            press()
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            for _ in 0..<120 { now += 1.0 / 60; marks.step(now: now) }
+            #expect(marks.shown.map(\.id) == ["hides"])
+        }
+        marks.clearAll()
+        for _ in 0..<120 { now += 1.0 / 60; marks.step(now: now) }
+        #expect(marks.shown.isEmpty)
+    }
+
     /// One Esc leaves drawing and nothing else. The next one takes off what the AIs show you, and Esc twice does both.
     @Test func escapeWipesNothingYouDrew() async throws {
         let overlay = OverlayController(), session = session(overlay), layer = overlay.screenLayer, marks = overlay.marks

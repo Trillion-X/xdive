@@ -645,6 +645,20 @@ describe('Cover lifecycle and sheet marks',{skip:!chromium},() => {
     assert.ok(taken.includes('cov1') && taken.includes('cov2'));
   });
 
+  it('never takes a cover off together with the line beside it, or with everything its AI drew',async t => {
+    const {page,frame,point,x,marks} = await open(t,'light',false,true);
+    await frame(line('stroke',200,200),line('far',500,500),
+      line('cov',0,0,{save:false,lines:[],areas:[[200,206,90,40]],cover:true}));
+    const left = () => marks.evaluateAll(nodes => nodes.map(g => g.dataset.markRef).sort());
+    await point(230,200);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await x.click();
+    assert.deepEqual(await left(),['cov:set:0','far:set:0']);
+    await page.getByRole('button',{name:/^Take off everything/}).click();
+    assert.deepEqual(await left(),['cov:set:0']);
+    assert.ok(!(await page.evaluate(() => told.filter(m => m.type==='ink:taken').flatMap(m => m.payload.ids))).includes('cov'));
+  });
+
   it('refuses moving or grouping a cover',async t => {
     const {page,frame} = await open(t,'light',true);
     await frame(line('cov',0,0,{save:false,lines:[],areas:[[200,200,90,40]],cover:true}),

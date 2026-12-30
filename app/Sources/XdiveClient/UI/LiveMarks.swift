@@ -287,8 +287,9 @@ public final class LiveMarks {
         }
     }
 
-    public func clearAll() {
-        for mark in shown where mark.leavingSince == nil { leave(mark, now: lastNow) }
+    /// Esc leaves covers: only their own X, or whoever laid them, shows friends again what is under them.
+    public func clearAll(butCovers: Bool = false) {
+        for mark in shown where mark.leavingSince == nil && !(butCovers && mark.shape.covers) { leave(mark, now: lastNow) }
         layOutWords()
     }
 

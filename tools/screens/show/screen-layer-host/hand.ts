@@ -44,6 +44,8 @@ function crosses(a: Point, b: Point, c: Point, d: Point) {
 
 function near(first: Line, second: Line, reach: number) {
   const a = first.path, b = second.path;
+  // A cover hides something from friends. Nothing else takes it along.
+  if (a.operation.raw.cover || b.operation.raw.cover) return a.operation.id === b.operation.id;
   if (a.operation.id === b.operation.id || a.group && a.group === b.group) return true;
   if (a.madeBy !== b.madeBy || gap(first.box,second.box) > reach) return false;
   const elapsed = Date.parse(a.operation.createdAt ?? '') - Date.parse(b.operation.createdAt ?? '');
@@ -464,7 +466,7 @@ export class DrawingHand {
     this.offer.replaceChildren();
     if (canRestore) this.offer.append(back);
     const name = this.editor.name(line.path);
-    const rest = () => new Set(this.lines.filter(l => l.path.madeBy === line.path.madeBy).map(l => l.path.ref));
+    const rest = () => new Set(this.lines.filter(l => l.path.madeBy === line.path.madeBy && !l.path.operation.raw.cover).map(l => l.path.ref));
     if (name && rest().size) {
       const all = wordButton('Take off everything '+Array.from(name).slice(0,16).join('')+' drew',() => {
         this.drop();

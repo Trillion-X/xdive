@@ -360,7 +360,7 @@ public final class ClientSession {
         guard let overlay else { return }
         overlay.model.clearInk()
         Task { @MainActor in
-            overlay.marks.clearAll()
+            overlay.marks.clearAll(butCovers: true)
             _ = await overlay.screenLayer.clearInk("", ids: [], area: nil)
         }
     }
