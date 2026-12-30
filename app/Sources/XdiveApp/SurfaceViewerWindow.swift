@@ -1489,6 +1489,7 @@ struct SurfaceViewerView: View {
     init(
         state: AppState,
         controller: SurfaceViewerController,
+        initialTalk: Bool = false,
         initialDrawing: Bool = false,
         initialControlling: Bool = false,
         initialDraftStrokes: [SurfaceDrawingStroke] = [],
@@ -1500,6 +1501,7 @@ struct SurfaceViewerView: View {
     ) {
         self.state = state
         self.controller = controller
+        self.initialTalk = initialTalk
         self.initialDrawing = initialDrawing
         self.initialControlling = initialControlling
         self.initialDraftStrokes = initialDraftStrokes
