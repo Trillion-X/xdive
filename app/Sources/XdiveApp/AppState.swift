@@ -5794,14 +5794,20 @@ final class AppState: ObservableObject {
         return activeAttentionDevice == trimmed
     }
 
-    /// Connects live Vision eye/blink/hand events and AirPods silent-speech matches into `AppState` dispatch.
+    /// Connects live Vision eye/blink/hand events, 60 Hz Hardware-Speed Direct Plane, and AirPods silent-speech matches into `AppState` dispatch.
     @MainActor
     func wireMultimodalBridges() {
+        DirectPlaneRuntime.shared.wire(tracker: VisionMultimodalTracker.shared)
         VisionMultimodalTracker.shared.onGestureDetected = { [weak self] event in
             guard let self else { return }
+            DirectPlaneRuntime.shared.noteGestureRecognized(modality: event.modality)
             self.handleMultimodalGesture(event)
         }
         HeadphoneSilentSpeechBridge.shared.onWordDetected = { [weak self] match in
+            guard let self else { return }
+            self.handleSilentSpeechMatch(match)
+        }
+        CameraSilentSpeechBridge.shared.onWordDetected = { [weak self] match in
             guard let self else { return }
             self.handleSilentSpeechMatch(match)
         }
@@ -5836,10 +5842,13 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Clicks where the person looks. Does nothing until calibration shows the click would land there.
+    /// Clicks where the person looks (or at the live pointer when gaze calibration is absent and double-blink direct binding is enabled).
     @MainActor
     private func clickAtGaze(_ button: MouseButton = .left, count: Int = 1) {
-        guard let at = GazeCursorState.shared.clickPoint else { return }
+        let fallbackPointer = DirectPlaneRuntime.shared.bindings.contains(where: { $0.id == "eye-double-blink-to-click" && $0.enabled })
+            ? DirectPlaneRuntime.currentQuartzPointer()
+            : nil
+        guard let at = GazeCursorState.shared.clickPoint ?? fallbackPointer else { return }
         var events = [OSEvent(.mouseMove, x: at.x, y: at.y)]
         for n in 1...count {
             events.append(OSEvent(.mouseDown, x: at.x, y: at.y, button: button, clickState: n))
@@ -5863,6 +5872,12 @@ final class AppState: ObservableObject {
     @MainActor
     func handleMultimodalGesture(_ event: MultimodalGestureEvent) {
         if GestureWalkthroughEventBus.shared.intercept(modality: event.modality, key: event.id, label: nil) {
+            return
+        }
+        if event.id == "double_blink",
+           DirectPlaneRuntime.shared.directControlEnabled,
+           DirectPlaneRuntime.shared.bindings.contains(where: { $0.id == "eye-double-blink-to-click" && $0.enabled }) {
+            clickAtGaze(.left, count: 1)
             return
         }
         Task { _ = await fireTrigger(modality: event.modality, key: event.id, action: event.action) }

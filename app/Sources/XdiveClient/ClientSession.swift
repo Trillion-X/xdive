@@ -1463,6 +1463,10 @@ public final class ClientSession {
             if let doc = try? env.payload(WindowPolicyDocument.self) {
                 WindowPolicyStore.shared.applyRemote(doc)
             }
+        case EventType.compiledBindingsUpdated:
+            if let doc = try? env.payload(CompiledBindingsDocument.self) {
+                CompiledBindingStore.shared.applyRemote(doc)
+            }
         case "computer.escalated":
             if case .object(let map) = env.data {
                 let reason = map["escalation_reason"]?.string ?? "Needs review"

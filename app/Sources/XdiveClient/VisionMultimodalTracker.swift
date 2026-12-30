@@ -16,6 +16,7 @@ import CoreVideo
 import Foundation
 import SharedCameraBus
 import Vision
+import XdiveCore
 
 // MARK: - Gesture Event & Tracker State
 
@@ -495,10 +496,50 @@ public final class HandGestureClassifier: @unchecked Sendable {
     private var lastWrist: (t: Double, p: CGPoint)?
     private var lastEmitByID: [String: Double] = [:]
 
+    public var isPinchingNow: Bool { isPinching }
+    public var lastPinchDistance: Double { lastPinchDist }
+    public var lastExtendedFingerCount: Int { lastExtendedCount }
+    private var lastPinchDist: Double = 1.0
+    private var lastExtendedCount: Int = 0
+    private var lastIndexSample: (t: Double, p: CGPoint)?
+
+    public func computeHandDynamics(_ hand: HandJointsSnapshot) -> HandDynamics {
+        let indexExt = Self.isExtended(tip: hand.indexTip, pip: hand.indexPIP, mcp: hand.indexMCP, wrist: hand.wrist)
+        let middleExt = Self.isExtended(tip: hand.middleTip, pip: hand.middlePIP, mcp: hand.middleMCP, wrist: hand.wrist)
+        let ringExt = Self.isExtended(tip: hand.ringTip, pip: hand.ringPIP, mcp: hand.ringMCP, wrist: hand.wrist)
+        let littleExt = Self.isExtended(tip: hand.littleTip, pip: hand.littlePIP, mcp: hand.littleMCP, wrist: hand.wrist)
+        let count = [indexExt, middleExt, ringExt, littleExt].filter { $0 }.count
+        let pinchDist = Self.distance(hand.thumbTip, hand.indexTip)
+        var vel = CGPoint.zero
+        if let prev = lastIndexSample {
+            let dt = (hand.timestampMs - prev.t) / 1000.0
+            if dt > 0.004 && dt < 0.5 {
+                vel = CGPoint(x: Double(hand.indexTip.x - prev.p.x) / dt, y: Double(hand.indexTip.y - prev.p.y) / dt)
+            }
+        }
+        lastIndexSample = (hand.timestampMs, hand.indexTip)
+        lastPinchDist = pinchDist
+        lastExtendedCount = count
+        let wristAngle = atan2(Double(hand.middleMCP.y - hand.wrist.y), Double(hand.middleMCP.x - hand.wrist.x))
+        return HandDynamics(
+            indexTip: hand.indexTip,
+            thumbTip: hand.thumbTip,
+            wrist: hand.wrist,
+            velocity: vel,
+            pinchDistance: pinchDist,
+            isPinching: isPinching,
+            extendedFingers: count,
+            wristAngleRad: wristAngle
+        )
+    }
+
     public init() {}
 
     public func reset() {
         isPinching = false
+        lastPinchDist = 1.0
+        lastExtendedCount = 0
+        lastIndexSample = nil
         openPalmFired = false
         pointAnchor = nil
         pointStartMs = nil
@@ -638,6 +679,8 @@ public final class VisionMultimodalTracker: ObservableObject {
     public let handClassifier = HandGestureClassifier()
 
     public var onGestureDetected: ((MultimodalGestureEvent) -> Void)?
+    /// Hardware-speed 60-120 Hz dynamics callback invoked directly on `visionQueue` (zero main-thread hop!).
+    public nonisolated(unsafe) var onDynamicsFrame: (@Sendable (DynamicsFrame) -> Void)?
 
     private final class BackpressureBox: @unchecked Sendable {
         let lock = NSLock()
@@ -650,7 +693,7 @@ public final class VisionMultimodalTracker: ObservableObject {
         var token: CameraSubscriptionToken?
     }
 
-    private let cameraBus: SharedCameraBus
+    public let cameraBus: SharedCameraBus
     private let gazeState: GazeCursorState
     private let visionQueue = DispatchQueue(label: "xdive.vision.multimodal", qos: .userInteractive)
     private let backpressure = BackpressureBox()
@@ -742,10 +785,28 @@ public final class VisionMultimodalTracker: ObservableObject {
             if let last = opened.token { cameraBus.unsubscribe(last) }
             opened.token = nil
         }
-        gazeClassifier.reset()
-        handClassifier.reset()
+        let gaze = gazeClassifier
+        let hand = handClassifier
+        visionQueue.async {
+            gaze.reset()
+            hand.reset()
+        }
         isRunning = false
         status = .idle
+    }
+
+    /// Entry point for ANY discovered `xdive.visual-source.v1` camera or external device frame
+    /// (Mac built-in, Sony/Cam Link, iPhone, iPad, room cameras) into the exact same 60 Hz perception pipeline.
+    public nonisolated func ingestExternalFrame(
+        _ pixelBuffer: CVPixelBuffer,
+        timestampMs: Double,
+        sourceID: String,
+        trackFace: Bool = true,
+        trackHands: Bool = true,
+        screenBounds: CGRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    ) {
+        let packet = CameraFramePacket(sequence: 0, timestampMs: timestampMs, deviceUID: sourceID, pixelBuffer: pixelBuffer)
+        enqueueFrame(packet, trackFace: trackFace, trackHands: trackHands, screenBounds: screenBounds)
     }
 
     /// Bounded drop-if-busy backpressure: never queues frames behind a slow Vision pass.
@@ -806,6 +867,8 @@ public final class VisionMultimodalTracker: ObservableObject {
         let tsMs = packet.timestampMs
         var emitted: [MultimodalGestureEvent] = []
         var gazeSample: (point: CGPoint, blinkLevel: Double)?
+        var faceDynamics: FaceDynamics?
+        var handDynamics: HandDynamics?
 
         if let face = faceRequest?.results?.first, let landmarks = face.landmarks {
             let leftEye = landmarks.leftEye?.normalizedPoints ?? []
@@ -830,6 +893,14 @@ public final class VisionMultimodalTracker: ObservableObject {
             let minEAR = min(leftEAR, rightEAR)
             let blinkLevel = min(1.0, max(0.0, (0.28 - minEAR) / 0.14))
             gazeSample = (screenPt, blinkLevel)
+            faceDynamics = FaceDynamics(
+                gazeScreenPoint: screenPt,
+                leftEAR: leftEAR,
+                rightEAR: rightEAR,
+                headYawRad: yaw,
+                headPitchRad: pitch,
+                blinkLevel: blinkLevel
+            )
 
             let faceEvents = gazeClassifier.ingest(
                 FaceSample(
@@ -846,7 +917,17 @@ public final class VisionMultimodalTracker: ObservableObject {
         if let handObs = handRequest?.results?.first,
            let snapshot = Self.extractHandSnapshot(from: handObs, timestampMs: tsMs) {
             emitted.append(contentsOf: handClassifier.ingest(snapshot))
+            handDynamics = handClassifier.computeHandDynamics(snapshot)
         }
+
+        // Emit domain-agnostic DynamicsFrame immediately on visionQueue (hardware speed, zero LLM, zero main-thread lag).
+        let dynamics = DynamicsFrame(
+            sourceID: packet.deviceUID,
+            timestampMs: tsMs,
+            hand: handDynamics,
+            face: faceDynamics
+        )
+        onDynamicsFrame?(dynamics)
 
         Task { @MainActor [weak self] in
             guard let self else { return }

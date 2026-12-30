@@ -702,6 +702,24 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (400, json!({ "ok": false, "error": e })),
             }
         }
+        ("GET", "/api/settings/compiled-bindings") | ("GET", "/v1/settings/compiled-bindings") => {
+            match crate::compiled_bindings::op_compiled_bindings(state, &serde_json::Map::new()) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", "/api/settings/compiled-bindings") | ("POST", "/v1/settings/compiled-bindings") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "compiled bindings payload must be an object" }));
+            };
+            match crate::compiled_bindings::op_compiled_bindings(state, obj) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
         ("GET", "/api/settings/window-policy") | ("GET", "/v1/settings/window-policy") => {
             match crate::window_policy::op_window_policy(state, &serde_json::Map::new()) {
                 Ok(v) => (200, v),
@@ -1827,6 +1845,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/state")
         | (_, "/api/voice/settings")
         | (_, "/v1/voice/settings")
+        | (_, "/api/settings/compiled-bindings")
+        | (_, "/v1/settings/compiled-bindings")
         | (_, "/api/settings/window-policy")
         | (_, "/v1/settings/window-policy")
         | (_, "/api/settings/action-rules")

@@ -21,7 +21,7 @@
       "height": 480
     },
     "pixel_format": "420v",
-    "fps_active": 30,
+    "fps_active": 60,
     "fps_idle": 15,
     "idle_after_ms": 8000,
     "stop_camera_when_zero_subscribers": true,

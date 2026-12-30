@@ -199,6 +199,7 @@
             "desktop.rest",
             "room.cursor.forget",
             "room.control.input",
+            "compiled_bindings.updated",
             "window_policy.updated",
             "mark.show",
             "mark.clear"
@@ -1260,6 +1261,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/RoomControlInput"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "compiled_bindings.updated"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/CompiledBindingsUpdated"
               }
             }
           }
@@ -4870,6 +4888,123 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        }
+      }
+    },
+    "CompiledBindingsUpdated": {
+      "description": "Full updated direct-plane binding document from ~/.xdive/compiled-bindings.json.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "compiled_bindings.updated"
+      ],
+      "type": "object",
+      "required": [
+        "schema",
+        "bindings"
+      ],
+      "properties": {
+        "schema": {
+          "const": "compiled-binding.v1"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CompiledBinding"
+          }
+        }
+      }
+    },
+    "CompiledBinding": {
+      "type": "object",
+      "description": "Full binding for upsert using the compiled-binding.v1 field names.",
+      "required": [
+        "id",
+        "label",
+        "enabled",
+        "sourceFeature",
+        "targetAction",
+        "transfer",
+        "capabilityLevel"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable identifier used to update or remove this binding."
+        },
+        "label": {
+          "type": "string",
+          "description": "Human-readable name shown for this binding."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the direct plane should evaluate this binding."
+        },
+        "sourceFeature": {
+          "type": "string",
+          "description": "Input feature path such as hand.index_tip."
+        },
+        "targetAction": {
+          "type": "string",
+          "description": "Action identifier such as os.pointer_move."
+        },
+        "windowBundleFilter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional app bundle identifier that limits where the binding is active."
+        },
+        "transfer": {
+          "type": "object",
+          "description": "Parameters that map source motion to the target action.",
+          "required": [
+            "gain",
+            "deadzone",
+            "marginInset",
+            "mirrorX",
+            "minCutoffHz",
+            "beta",
+            "fidelity",
+            "anticipateAbortSafe"
+          ],
+          "properties": {
+            "gain": {
+              "type": "number",
+              "description": "Multiplier for source motion."
+            },
+            "deadzone": {
+              "type": "number",
+              "description": "Movement threshold below which motion is ignored."
+            },
+            "marginInset": {
+              "type": "number",
+              "description": "Fraction of the camera frame inset from each edge."
+            },
+            "mirrorX": {
+              "type": "boolean",
+              "description": "Whether to mirror the horizontal camera coordinate."
+            },
+            "minCutoffHz": {
+              "type": "number",
+              "description": "Minimum smoothing cutoff in hertz."
+            },
+            "beta": {
+              "type": "number",
+              "description": "How strongly smoothing adapts to movement speed."
+            },
+            "fidelity": {
+              "type": "string",
+              "description": "Motion fidelity such as actual, assisted, or intended."
+            },
+            "anticipateAbortSafe": {
+              "type": "boolean",
+              "description": "Whether the binding allows abort-safe anticipation."
+            }
+          }
+        },
+        "capabilityLevel": {
+          "type": "string",
+          "description": "Capability level such as L1_operate, L2_augment, or L3_compose."
         }
       }
     },

@@ -761,6 +761,7 @@ struct PopoverView: View {
             if isCutOff {
                 ScreenOpener.open("screen:xdive/connection-notice") { brainProblem }
             } else {
+                LiveCapabilitiesStripView(state: state)
                 equalPeerRoomMiddleContent
             }
 

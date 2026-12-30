@@ -69,7 +69,7 @@ public struct CameraBusConfig: Codable, Equatable, Sendable {
         excludeDevicePatterns: [String] = CameraBusConfig.defaultExcludePatterns,
         resolution: CameraResolutionConfig = CameraResolutionConfig(width: 640, height: 480),
         pixelFormat: String = "420v",
-        fpsActive: Double = 30.0,
+        fpsActive: Double = 60.0,
         fpsIdle: Double = 15.0,
         idleAfterMs: Double = 8000.0,
         stopCameraWhenZeroSubscribers: Bool = true,

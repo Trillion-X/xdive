@@ -1072,6 +1072,7 @@ fn dispatch_op_inner(
             Ok(json!({ "ok": true }))
         }
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
+        "compiled_bindings" => crate::compiled_bindings::op_compiled_bindings(state, req),
         "window_policy" => crate::window_policy::op_window_policy(state, req),
         "mode" | "set_mode" => state.computer_rpc().op_mode(req),
         "cancel" | "stop" => {
