@@ -702,6 +702,42 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (400, json!({ "ok": false, "error": e })),
             }
         }
+        ("GET", "/api/settings/window-policy") | ("GET", "/v1/settings/window-policy") => {
+            match crate::window_policy::op_window_policy(state, &serde_json::Map::new()) {
+                Ok(v) => (200, v),
+                Err(e) => (400, json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", "/api/settings/window-policy") | ("POST", "/v1/settings/window-policy") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "window policy payload must be an object" }));
+            };
+            match crate::window_policy::op_window_policy(state, obj) {
+                Ok(v) => (200, v),
+                Err(e) => (400, json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("GET", "/api/settings/action-rules") | ("GET", "/v1/settings/action-rules") => {
+            match crate::window_policy::op_action_rules(state, &serde_json::Map::new()) {
+                Ok(v) => (200, v),
+                Err(e) => (400, json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", "/api/settings/action-rules") | ("POST", "/v1/settings/action-rules") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "action rules payload must be an object" }));
+            };
+            match crate::window_policy::op_action_rules(state, obj) {
+                Ok(v) => (200, v),
+                Err(e) => (400, json!({ "ok": false, "error": e.message() })),
+            }
+        }
         ("GET", "/api/voice/lexicon") | ("GET", "/v1/voice/lexicon") => {
             (200, state.voice_runtime().stt_registry().lexicon_get())
         }
@@ -1791,6 +1827,10 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/state")
         | (_, "/api/voice/settings")
         | (_, "/v1/voice/settings")
+        | (_, "/api/settings/window-policy")
+        | (_, "/v1/settings/window-policy")
+        | (_, "/api/settings/action-rules")
+        | (_, "/v1/settings/action-rules")
         | (_, "/api/voice/lexicon")
         | (_, "/v1/voice/lexicon")
         | (_, "/api/app-notes")

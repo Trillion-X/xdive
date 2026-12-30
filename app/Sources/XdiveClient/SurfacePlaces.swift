@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import XdiveCore
 
 /// One window as it stands on the screen now.
 public struct PlacedWindow: Equatable, Sendable {
@@ -49,13 +50,13 @@ public struct ScreenPlaces: SurfacePlaces {
         return Self.placed(listed ?? [], ownPID: ProcessInfo.processInfo.processIdentifier)
     }
 
-    /// An app's own windows, dialogs and menus. The menu bar, the Dock and xDive's own windows are left out.
+    /// An app's own windows, dialogs and menus. The menu bar, the Dock, and policy-hidden windows are left out.
     private static let layers = Set([CGWindowLevelKey.normalWindow, .floatingWindow, .modalPanelWindow, .popUpMenuWindow]
         .map { Int(CGWindowLevelForKey($0)) })
 
-    static func placed(_ listed: [[String: Any]], ownPID: pid_t) -> [PlacedWindow] {
+    static func placed(_ listed: [[String: Any]], ownPID: pid_t, policy: WindowPolicyStore = .shared, actorScope: String = "owner_ai") -> [PlacedWindow] {
         listed.compactMap { row in
-            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t,
                   let layer = row[kCGWindowLayer as String] as? Int, layers.contains(layer),
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let id = row[kCGWindowNumber as String] as? CGWindowID,
@@ -63,10 +64,14 @@ public struct ScreenPlaces: SurfacePlaces {
                   let frame = CGRect(dictionaryRepresentation: bounds),
                   // macOS puts a tiny window of the app's own beside the text cursor. It isn't one the person or an AI has open.
                   layer != Int(CGWindowLevelForKey(.normalWindow)) || max(frame.width, frame.height) >= 64 else { return nil }
+            let appName = row[kCGWindowOwnerName as String] as? String ?? ""
+            let title = row[kCGWindowName as String] as? String ?? ""
+            let target = WindowPolicyTarget.forProcess(pid, appName: appName, windowTitle: title, windowID: UInt64(id), ownPID: ownPID)
+            guard policy.maySee(target: target, actorScope: actorScope) else { return nil }
             return PlacedWindow(
                 windowID: id, pid: pid,
-                appName: row[kCGWindowOwnerName as String] as? String ?? "",
-                title: row[kCGWindowName as String] as? String ?? "",
+                appName: appName,
+                title: title,
                 frame: frame
             )
         }

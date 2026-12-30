@@ -19,6 +19,11 @@ fn data() -> &'static Value {
 }
 
 /// No file means the starter rules. A file that can't be read asks about everything.
+pub fn load_rules(file: &Path) -> Vec<Value> {
+    load(file)
+}
+
+/// No file means the starter rules. A file that can't be read asks about everything.
 fn load(file: &Path) -> Vec<Value> {
     let saved = match std::fs::read_to_string(file) {
         Ok(raw) => serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["rules"].as_array().cloned()),

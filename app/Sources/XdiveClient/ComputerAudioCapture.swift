@@ -52,7 +52,7 @@ import ScreenCaptureKit
         // Keep the bundle excluded even after the original hidden window closes.
         hidden.bundleIDs.formUnion(apps.filter { owners.contains($0.processID) }.compactMap(\.bundleID))
         let known = apps.filter { app in
-            guard let id = app.bundleID, !id.isEmpty, !owners.contains(app.processID),
+            guard app.processID != ownPID, let id = app.bundleID, !id.isEmpty, !owners.contains(app.processID),
                   !PasswordManagers.isOne(id: id) else { return false }
             let name = app.name.lowercased()
             return name != "xdive-voice" && name != "coreaudio_player" && !name.hasPrefix("coreaudio-player")

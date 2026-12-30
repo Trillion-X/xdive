@@ -199,6 +199,7 @@
             "desktop.rest",
             "room.cursor.forget",
             "room.control.input",
+            "window_policy.updated",
             "mark.show",
             "mark.clear"
           ]
@@ -1259,6 +1260,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/RoomControlInput"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "window_policy.updated"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/WindowPolicyUpdated"
               }
             }
           }
@@ -4852,6 +4870,30 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        }
+      }
+    },
+    "WindowPolicyUpdated": {
+      "description": "Updated generic user-configurable protected apps & windows policy (~/.xdive/window-policy.json).",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "window_policy.updated"
+      ],
+      "type": "object",
+      "required": [
+        "version",
+        "rules"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "version": {
+          "type": "integer"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       }
     },

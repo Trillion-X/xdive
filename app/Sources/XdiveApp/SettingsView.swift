@@ -857,8 +857,10 @@ struct SettingsPrivacyPane: View {
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     @StateObject private var appNotes = AppNotesModel()
+    @ObservedObject private var windowPolicy = WindowPolicyStore.shared
     /// The running apps, and what macOS allows. Empty until it has answered.
     @ViewState private var apps: [String] = []
+    @ViewState private var addProtectedApp = ""
     @ViewState private var allowed: InputReadiness.Permissions?
     @ViewState private var cameraAllowed: Bool?
     @ViewState private var askingForMicrophone = false
@@ -904,14 +906,10 @@ struct SettingsPrivacyPane: View {
                             )
                         }
                     }
-
-                    SettingsToggleRow(
-                        title: "They also see xdive",
-                        help: SettingsHelpCatalog.modelSeesXdive,
-                        isOn: $state.letModelSeeXdive
-                    )
                 }
             }
+
+            protectedWindowsSection
 
             if !memoryContents.isEmpty { savedMemory }
             appNotesSection
@@ -950,6 +948,95 @@ struct SettingsPrivacyPane: View {
         }
         .onAppear { memoryContents = state.memory.load() }
         .refreshesWhenSeen(askMacOS)
+    }
+
+    private var protectedWindowsSection: some View {
+        SettingsSection(title: "Protected apps & windows") {
+            ForEach(windowPolicy.document.rules) { rule in
+                SettingsRow(
+                    title: rule.label.isEmpty ? rule.id : rule.label,
+                    subtitle: rule.actorScope == "*" ? "Applies to everyone" : "Applies to \(rule.actorScope)"
+                ) {
+                    HStack(spacing: Theme.Space.s8) {
+                        ScreenLookDropdown(
+                            selection: Binding(
+                                get: { rule.see.rawValue },
+                                set: { next in
+                                    var updated = rule
+                                    updated.see = WindowSeePolicy(rawValue: next) ?? .allow
+                                    windowPolicy.upsert(updated)
+                                    if updated.id == "owner-ai-xdive" {
+                                        state.letModelSeeXdive = updated.see == .allow
+                                    }
+                                }
+                            ),
+                            options: [
+                                ScreenLookDropdownOption(value: "allow", label: "See: Allowed"),
+                                ScreenLookDropdownOption(value: "hide", label: "See: Hidden"),
+                            ],
+                            minWidth: 120,
+                            maxWidth: 140,
+                            accessibilityLabel: "Visibility for \(rule.label)"
+                        )
+                        ScreenLookDropdown(
+                            selection: Binding(
+                                get: { rule.act.rawValue },
+                                set: { next in
+                                    var updated = rule
+                                    updated.act = WindowActPolicy(rawValue: next) ?? .allow
+                                    windowPolicy.upsert(updated)
+                                }
+                            ),
+                            options: [
+                                ScreenLookDropdownOption(value: "allow", label: "Click: Allowed"),
+                                ScreenLookDropdownOption(value: "ask", label: "Click: Ask"),
+                                ScreenLookDropdownOption(value: "block", label: "Click: Blocked"),
+                            ],
+                            minWidth: 124,
+                            maxWidth: 144,
+                            accessibilityLabel: "Input policy for \(rule.label)"
+                        )
+                        ScreenLookTactileButton(symbol: "trash", variant: .subtle, accessibilityLabelText: "Remove \(rule.label)") {
+                            windowPolicy.remove(id: rule.id)
+                        }
+                    }
+                }
+            }
+
+            SettingsRow(title: "Add an app to this list", subtitle: "Hide or block clicks in any app, or allow one explicitly") {
+                HStack(spacing: Theme.Space.s8) {
+                    ScreenLookDropdown(
+                        selection: $addProtectedApp,
+                        options: [ScreenLookDropdownOption(value: "", label: "Pick an app")] + apps.keeping(addProtectedApp).map {
+                            ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
+                        },
+                        placeholder: "Pick an app",
+                        minWidth: 150,
+                        maxWidth: 200,
+                        accessibilityLabel: "App to add"
+                    )
+                    ScreenLookTactileButton(title: "Add", variant: .subtle) {
+                        let name = addProtectedApp.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        let slug = name.lowercased().replacingOccurrences(of: " ", with: "-")
+                        let bid = NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.bundleIdentifier
+                        windowPolicy.upsert(WindowPolicyRule(
+                            id: "app-\(slug)",
+                            label: name,
+                            match: WindowPolicyMatch(bundleID: bid, app: name),
+                            actorScope: "*",
+                            see: .hide,
+                            act: .block
+                        ))
+                        addProtectedApp = ""
+                    }
+                    .disabled(addProtectedApp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    ScreenLookTactileButton(title: "Reset", variant: .subtle) {
+                        windowPolicy.reset()
+                    }
+                }
+            }
+        }
     }
 
     /// The answers take 50 ms and more, so nobody waits for them while the pane draws, nor on the main thread.

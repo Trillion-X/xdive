@@ -9,6 +9,7 @@ import CoreGraphics
 import CoreVideo
 import CryptoKit
 import Foundation
+import XdiveCore
 import WebRTC
 import enum XdiveCore.RoomDataSeal
 import XdiveRoomKit
@@ -255,10 +256,10 @@ struct RoomLinkSnapshot: Equatable {
 
 /// Which window a window share is of. The owner's choice is a window id; a name is never used to pick one.
 public enum RoomWindowChoice {
-    /// The windows the owner can pick: everything except xDive's own windows.
-    public static func isShareable(_ window: ActorSurfaceWindowCandidate, ownBundleID: String?) -> Bool {
-        if let ownBundleID, window.bundleIdentifier == ownBundleID { return false }
-        return true
+    /// The windows the owner can pick: governed generically by `WindowPolicyStore` (zero hardcoded xDive-only exclusion).
+    public static func isShareable(_ window: ActorSurfaceWindowCandidate, ownBundleID: String?, policy: WindowPolicyStore = .shared) -> Bool {
+        let target = WindowPolicyTarget.forApp(bundleID: window.bundleIdentifier, appName: window.appName, windowTitle: window.title, windowID: UInt64(window.windowID))
+        return policy.maySee(target: target, actorScope: "share")
     }
 
     /// The saved choice once the list is read again. Only a window share has window choices: any other scope keeps its
@@ -268,10 +269,10 @@ public enum RoomWindowChoice {
         return windows.contains(where: { String($0.windowID) == chosen }) ? chosen : ""
     }
 
-    /// The picked window, or nil when it is gone or is xDive's own. Never another window.
-    static func pick(_ chosen: String, in windows: [ActorSurfaceWindowCandidate], excludingBundleID own: String?) -> ActorSurfaceWindowCandidate? {
+    /// The picked window, or nil when it is gone or hidden by `WindowPolicyStore`. Never another window.
+    static func pick(_ chosen: String, in windows: [ActorSurfaceWindowCandidate], excludingBundleID own: String?, policy: WindowPolicyStore = .shared) -> ActorSurfaceWindowCandidate? {
         guard let id = CGWindowID(chosen), let window = windows.first(where: { $0.windowID == id }) else { return nil }
-        if let own, window.bundleIdentifier == own { return nil }
+        guard isShareable(window, ownBundleID: own, policy: policy) else { return nil }
         return window
     }
 }

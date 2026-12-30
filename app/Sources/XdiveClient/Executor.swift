@@ -156,36 +156,69 @@ public final class Executor {
         return isOurs ? getpid() : AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid
     }
     static let keepsPasswords = "password_manager"
-    static let ownWindows = "nothing was pressed: this is xDive's own window, and only the person presses something in there. Tell them what to press. You may open xDive's menu"
-    /// xDive's own windows, of another running copy too. Only a test can let itself in, and nothing an AI sends changes it.
+    static let ownWindows = "nothing was pressed: blocked by window policy (change in Settings > Protected apps & windows or xdive_window_policy)"
+    /// User-configurable generic protected apps & windows policy (`~/.xdive/window-policy.json`). Replaceable in tests.
+    var windowPolicy: WindowPolicyStore = .shared
     var isXdive: (pid_t) -> Bool = { Apps.isXdive($0) }
     var isDock: (pid_t) -> Bool = { Apps.isDock($0) }
 
-    /// Why no AI may press or type anything in this app, nil when it may. Every press asks here. In xDive a press would be the
-    /// person's own yes. Its menu may be opened, but what is in it is theirs.
+    /// Evaluates the generic DATA-driven `window-policy.json` for `pid` (zero hardcoded xDive-only blocks).
+    /// Menu bar items (`AXMenuBarItem`) may always be opened. `Keep mouse` (`limit:f7e5bfbab2ad016ae153f413`) is separately enforced on `ModeSegments`.
     func refusal(_ pid: pid_t, role: String? = nil) -> String? {
-        if isXdive(pid), role != "AXMenuBarItem" { return Self.ownWindows }
-        return isClosed(pid) ? Self.keepsPasswords : nil
+        if role == "AXMenuBarItem" { return nil }
+        let target: WindowPolicyTarget = {
+            if isXdive(pid) {
+                return WindowPolicyTarget(bundleID: Bundle.main.bundleIdentifier ?? "ai.xdive.app", app: "xDive", categories: isClosed(pid) ? ["password_managers"] : [])
+            }
+            return WindowPolicyTarget.forProcess(pid, isPasswordManager: isClosed)
+        }()
+        let decision = windowPolicy.evaluate(target: target, actorScope: "owner_ai")
+        switch decision.act {
+        case .allow, .ask:
+            return nil
+        case .block:
+            if decision.ruleID == "password-managers" { return Self.keepsPasswords }
+            let label = decision.ruleLabel ?? decision.ruleID ?? "protected window"
+            return "nothing was pressed: blocked by window policy rule '\(label)' (change in Settings > Protected apps & windows or xdive_window_policy)"
+        }
     }
 
     /// Replaceable in tests.
     var isInItsDockMenu: (AXNode) -> Bool = { isLineOfItsDockMenu($0) }
 
-    /// Whether this is a line in the menu of xDive's own icon in the Dock. The Dock draws it, and it is still xDive's.
-    static func isLineOfItsDockMenu(_ line: AXNode) -> Bool {
+    /// Whether this is a line in the menu of a Dock icon, resolving the target app URL so `window-policy.json` applies generically.
+    static func dockMenuAppURL(_ line: AXNode) -> URL? {
         var node: AXNode? = line, steps = 0
         while let n = node, steps < 8 {
-            if n.role == "AXDockItem" { return steps > 0 && Apps.isXdive(at: n.attr(kAXURLAttribute) as? URL) }
+            if n.role == "AXDockItem" { return steps > 0 ? (n.attr(kAXURLAttribute) as? URL) : nil }
             (node, steps) = (n.parent, steps + 1)
         }
-        return false
+        return nil
+    }
+
+    static func isLineOfItsDockMenu(_ line: AXNode) -> Bool {
+        dockMenuAppURL(line).map { Apps.isXdive(at: $0) } ?? false
+    }
+
+    private func dockMenuRefusal(for url: URL?) -> String? {
+        guard let url else { return nil }
+        let bundle = Bundle(url: url)
+        let bundleID = bundle?.bundleIdentifier
+        let appName = url.deletingPathExtension().lastPathComponent
+        let target = WindowPolicyTarget.forApp(bundleID: bundleID, appName: appName)
+        let decision = windowPolicy.evaluate(target: target, actorScope: "owner_ai")
+        guard decision.act == .block else { return nil }
+        if decision.ruleID == "password-managers" { return Self.keepsPasswords }
+        let label = decision.ruleLabel ?? decision.ruleID ?? appName
+        return "nothing was pressed: blocked by window policy rule '\(label)' (change in Settings > Protected apps & windows or xdive_window_policy)"
     }
 
     /// The same for a real click, which lands in whatever is at that place.
     private func refusal(at point: CGPoint) -> String? {
         guard let pid = whoseWindow(point) else { return nil }
         let it = isXdive(pid) || isDock(pid) ? outsideWindows(point) : nil
-        return it?.isInItsDockMenu == true ? Self.ownWindows : refusal(pid, role: it?.pid == pid ? it?.role : nil)
+        if let it, it.isInItsDockMenu { return refusal(ownPID, role: "AXMenuItem") }
+        return refusal(pid, role: it?.pid == pid ? it?.role : nil)
     }
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
@@ -1214,7 +1247,7 @@ public final class Executor {
         guard desktop == nil, aimed == nil, let it = outsideWindows(point) else { return nil }
         // An AI that may only use one app gets nothing of the others.
         if targetApp != nil, restrictClicksToTarget, keyTarget()?.pid != it.pid { return nil }
-        if let why = it.isInItsDockMenu ? Self.ownWindows : refusal(it.pid, role: it.role) {
+        if let why = it.isInItsDockMenu ? refusal(ownPID, role: "AXMenuItem") : refusal(it.pid, role: it.role) {
             return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: point)
         }
         let front = frontmostPID(), t = clock.now()
@@ -1694,7 +1727,7 @@ public final class Executor {
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         // Showing the person something in xDive presses nothing.
         if !cmd.isShow || isClosed(pid), let why = refusal(pid, role: expected.role) { return fail(why) }
-        if !cmd.isShow, expected.role == "AXMenuItem", isInItsDockMenu(node) { return fail(Self.ownWindows) }
+        if !cmd.isShow, expected.role == "AXMenuItem", let why = dockMenuRefusal(for: Self.dockMenuAppURL(node)) ?? (isInItsDockMenu(node) ? refusal(ownPID, role: "AXMenuItem") : nil) { return fail(why) }
         let now = lookAt(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }

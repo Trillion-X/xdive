@@ -1347,39 +1347,34 @@ public final class HostControlDoor: @unchecked Sendable {
         }
     }
 
-    /// Default target guard: a remote guest can NEVER click xDive's own windows or password managers.
+    /// Default target guard: evaluates the generic DATA-driven `WindowPolicyStore` (`~/.xdive/window-policy.json`)
+    /// under `actorScope: "guest"` (zero hardcoded xDive-only or duplicate password-manager lists).
     public static func defaultRefusalAtPoint(_ point: CGPoint) -> String? {
         guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        let ownPID = ProcessInfo.processInfo.processIdentifier
         for w in rows {
             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat],
                   let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 else { continue }
             let frame = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
             guard frame.contains(point) else { continue }
-            if pid == ownPID || Apps.isXdive(pid) { return "xdive_own_window" }
-            if let app = NSRunningApplication(processIdentifier: pid),
-               let bid = app.bundleIdentifier?.lowercased(),
-               Self.passwordManagerBundleMarkers.contains(where: { bid.contains($0) }) {
-                return "password_manager"
-            }
+            let title = w[kCGWindowName as String] as? String
+            let wid = (w[kCGWindowNumber as String] as? NSNumber)?.uint64Value
+            let target = WindowPolicyTarget.forProcess(pid, windowTitle: title, windowID: wid)
+            let decision = WindowPolicyStore.shared.evaluate(target: target, actorScope: "guest")
+            guard decision.act == .allow else { return decision.ruleID ?? "protected_window" }
             return nil
         }
         return nil
     }
 
-    /// Default keyboard guard: refuses typing while xDive itself or a password manager owns keyboard focus.
+    /// Default keyboard guard: evaluates the generic DATA-driven `WindowPolicyStore` under `actorScope: "guest"`.
     public static func defaultRefusalForKeys() -> String? {
         guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
-        if front.processIdentifier == ProcessInfo.processInfo.processIdentifier || Apps.isXdive(front.processIdentifier) {
-            return "xdive_own_window"
-        }
-        if let bid = front.bundleIdentifier?.lowercased(),
-           Self.passwordManagerBundleMarkers.contains(where: { bid.contains($0) }) {
-            return "password_manager"
-        }
+        let target = WindowPolicyTarget.forProcess(front.processIdentifier)
+        let decision = WindowPolicyStore.shared.evaluate(target: target, actorScope: "guest")
+        guard decision.act == .allow else { return decision.ruleID ?? "protected_window" }
         return nil
     }
 

@@ -25,21 +25,36 @@ extension LiveCursors {
             says.append(who.says("goes where it works again", "go where they work again"))
         }
 
-        if let motion = ask.play {
-            let row = try self.motion(motion), those = shown.filter { who.has(names(of: $0)) && !but.has(names(of: $0)) }
-            guard !those.isEmpty else { throw No(says: "\(who.called) has no cursor on the screen now, so nobody would see it.") }
-            those.forEach { play(motion, on: $0.actor.id) }
-            if says.isEmpty { return "\(who.called): \(row.words.startingSmall)." }
-        }
-        guard !says.isEmpty else { return isNow(who) }
+        // Validate motion BEFORE mutating settings so invalid calls remain atomic.
+        let playRow: (name: String, row: MotionLook)? = try ask.play.map { ($0, try self.motion($0)) }
 
         let isOwn = who.names == actors.first { $0.goes(by: ask.by) }.map { [names(of: $0)] }
         let words = says.count == 1 ? says[0] : who.says("looks different", "look different")
-        change(isOwn ? words : "\(look(of: ask.by).name): \(words)", at: shown.first { goes($0, by: ask.by) }, waits: true) { settings in
-            let others = but.names.map { ($0[0], settings.now(for: $0, usual: usual)) }
-            settings.choose(choice, forget: .init(place: ask.back == true ? .zero : nil), for: who.names.map { $0[0] },
-                            but: Dictionary(others, uniquingKeysWith: { first, _ in first }))
+        if !says.isEmpty {
+            change(isOwn ? words : "\(look(of: ask.by).name): \(words)", at: shown.first { goes($0, by: ask.by) }, waits: true) { settings in
+                let others = but.names.map { ($0[0], settings.now(for: $0, usual: usual)) }
+                settings.choose(choice, forget: .init(place: ask.back == true ? .zero : nil), for: who.names.map { $0[0] },
+                                but: Dictionary(others, uniquingKeysWith: { first, _ in first }))
+            }
         }
+        // Only explicit `show: .all` creates a join hold and materializes quiet MCP AIs synchronously before `play`.
+        // Play-only requests keep existing semantics (refusing when no cursor is visible).
+        if choice.show == .all {
+            materializeForJoin(who.names, but: Set(but.names.compactMap(\.first)), by: ask.by, now: BuddyModel.now)
+        } else if choice.show == CursorSettings.Show.none {
+            unjoinFromScreen(who.names, but: Set(but.names.compactMap(\.first)))
+        }
+        if let playRow {
+            let those = shown.filter { who.has(names(of: $0)) && !but.has(names(of: $0)) }
+            guard !those.isEmpty else {
+                let hint = settings.showsEverybody ? "" : " All cursors are turned off; pass show \"all\" to join on screen."
+                throw No(says: "\(who.called) has no cursor on the screen now, so nobody would see it.\(hint)")
+            }
+            those.forEach { play(playRow.name, on: $0.actor.id) }
+            if says.isEmpty { return "\(who.called): \(playRow.row.words.startingSmall)." }
+            says.append("\(who.called): \(playRow.row.words.startingSmall)")
+        }
+        guard !says.isEmpty else { return isNow(who) }
         return says.joined(separator: ". ") + ". The person can take it back with one click."
     }
 
@@ -146,7 +161,10 @@ extension LiveCursors {
             let called = names == [CursorSettings.everybody] ? "Everyone" : actors.first { CursorSettings.key($0.lastingKey) == names[0] }.map { ActiveActors.shortName(for: $0.name) }
             return told(settings.now(for: names), of: Whose(names: [names], called: called ?? who.called))
         }
-        return "\(says.nonEmpty?.joined(separator: ". ") ?? who.says("looks as usual", "look as usual")).\n\(whens)\n\(motionsAre)"
+        let hiddenHint = !settings.showsEverybody && who.names.allSatisfy { settings.now(for: $0).show == CursorSettings.Show.none }
+            ? "\nAll cursors are currently hidden. Call xdive_cursor with show \"all\" to join on screen without unhiding other cursors."
+            : ""
+        return "\(says.nonEmpty?.joined(separator: ". ") ?? who.says("looks as usual", "look as usual")).\(hiddenHint)\n\(whens)\n\(motionsAre)"
     }
 
     private var whens: String { "when takes \(Self.list((usual.moves ?? [:]).keys.sorted()))." }

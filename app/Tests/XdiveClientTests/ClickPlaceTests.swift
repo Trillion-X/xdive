@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import XdiveClient
 import XdiveCore
@@ -55,9 +56,10 @@ import XdiveCore
 
     /// An icon in the Dock or a sign in the menu bar belongs to no window, so no app has to be chosen first.
     @Test func whatIsInNoWindowIsPressedWithoutChoosingAnApp() {
-        func click(_ pid: pid_t, _ role: String, only target: String? = nil, _ button: MouseButton = .left) -> (ExecOutcome, [String]) {
+        func click(_ pid: pid_t, _ role: String, only target: String? = nil, _ button: MouseButton = .left, policy: WindowPolicyStore? = nil) -> (ExecOutcome, [String]) {
             var done: [String] = []
             let e = Executor(mode: .background, poster: RecordingPoster(), clock: SessionClock())
+            if let policy { e.windowPolicy = policy }
             e.targetApp = target
             e.outsideWindows = { _ in .init(pid: pid, role: role) { done.append($0); return true } }
             e.keepInFront = { _, _ in }
@@ -66,9 +68,22 @@ import XdiveCore
         }
         #expect(click(1, "AXDockItem").0.ok && click(1, "AXDockItem").1 == ["AXPress"])
         #expect(click(1, "AXDockItem", only: nil, .right).1 == ["AXShowMenu"])
-        #expect(click(getpid(), "AXMenuBarItem").1 == ["AXPress"])  // xDive's own menu opens
-        let inside = click(getpid(), "AXMenuItem")  // what is in it is the person's
-        #expect(!inside.0.ok && inside.1.isEmpty)
+        #expect(click(getpid(), "AXMenuBarItem").1 == ["AXPress"])  // menu bar item opens
+        let tmpPolicyURL = FileManager.default.temporaryDirectory.appendingPathComponent("click-place-policy-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpPolicyURL) }
+        let blockingPolicy = WindowPolicyStore(fileURL: tmpPolicyURL)
+        blockingPolicy.upsert(WindowPolicyRule(
+            id: "owner-ai-xdive",
+            label: "xDive",
+            match: WindowPolicyMatch(bundleID: Bundle.main.bundleIdentifier ?? "ai.xdive.app", app: "xDive"),
+            actorScope: "owner_ai",
+            see: .allow,
+            act: .block
+        ))
+        let blockedInside = click(getpid(), "AXMenuItem", policy: blockingPolicy)  // blocked when generic policy sets act: block
+        #expect(!blockedInside.0.ok && blockedInside.1.isEmpty)
+        let allowedInside = click(getpid(), "AXMenuItem", policy: WindowPolicyStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("click-place-allow-\(UUID().uuidString).json")))
+        #expect(allowedInside.0.ok && allowedInside.1 == ["AXPress"])  // allowed by default starter DATA policy
         let other = click(1, "AXDockItem", only: "an app that isn't there")
         #expect(!other.0.ok && other.1.isEmpty)
     }

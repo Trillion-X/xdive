@@ -950,8 +950,17 @@ public enum ActorSurfaceGlanceCapturer {
                     return nil
                 }
                 let me = ProcessInfo.processInfo.processIdentifier
-                let ownWindows = content.windows.filter { $0.owningApplication?.processID == me }
-                let filter = SCContentFilter(display: scDisplay, excludingWindows: ownWindows)
+                let hiddenWindows = content.windows.filter { w in
+                    guard let owner = w.owningApplication else { return false }
+                    let target = WindowPolicyTarget.forApp(
+                        bundleID: owner.bundleIdentifier.isEmpty ? nil : owner.bundleIdentifier,
+                        appName: owner.applicationName.isEmpty ? nil : owner.applicationName,
+                        windowTitle: w.title,
+                        windowID: UInt64(w.windowID)
+                    )
+                    return !WindowPolicyStore.shared.maySee(target: target, actorScope: "owner_ai")
+                }
+                let filter = SCContentFilter(display: scDisplay, excludingWindows: hiddenWindows)
                 let config = SCStreamConfiguration()
                 let srcW = max(1.0, CGFloat(scDisplay.width))
                 let srcH = max(1.0, CGFloat(scDisplay.height))

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "password-managers",
+      "label": "Password managers",
+      "match": {
+        "category": "password_managers"
+      },
+      "actor_scope": "*",
+      "see": "hide",
+      "act": "block"
+    },
+    {
+      "id": "guest-xdive",
+      "label": "xDive (remote guests)",
+      "match": {
+        "bundle_id": "ai.xdive.app",
+        "app": "xDive"
+      },
+      "actor_scope": "guest",
+      "see": "hide",
+      "act": "block"
+    },
+    {
+      "id": "owner-ai-xdive",
+      "label": "xDive",
+      "match": {
+        "bundle_id": "ai.xdive.app",
+        "app": "xDive"
+      },
+      "actor_scope": "owner_ai",
+      "see": "allow",
+      "act": "allow"
+    }
+  ]
+}

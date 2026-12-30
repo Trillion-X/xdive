@@ -45,8 +45,8 @@ public struct CaptureOptions: Sendable {
     public var jpegQuality: Double = 0.7
     /// Send at least one frame this often even when nothing changed (s).
     public var heartbeat: Double = 1.0
-    /// Let the model see xdive's own windows (overlay, popover).
-    public var includeOwnWindows = false
+    /// Let the model see xdive's own windows (governed generically by `WindowPolicyStore`, default `true` via starter DATA).
+    public var includeOwnWindows = true
     /// `screen`: the whole display, every window. `app` (Private mode): only
     /// `targetApp`'s windows, masked; nothing at all without a target app.
     public var mode: CaptureMode = .defaultMode
@@ -751,27 +751,68 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         return shows
     }
 
-    /// The whole display. Left out are the apps that keep the person's passwords, and xdive's own windows except the Screen Layer
-    /// while the model may see it (OwnWindowFilter).
-    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> ShareFilter {
-        let layer = OwnWindows.drawLayer(), managers = PasswordManagers.among(content.applications.map(\.processID))
-        let own = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
+    /// The whole display, filtered generically by `WindowPolicyStore` (`~/.xdive/window-policy.json`).
+    /// Any app/window with `see: "hide"` is excluded; if xDive itself is configured as `see: "hide"`,
+    /// `LiveMarks` overlay and `ScreenLayer` draw windows stay exempted while `drawVisible` is true.
+    static func displayFilter(
+        _ d: SCDisplay,
+        content: SCShareableContent,
+        includeOwn: Bool,
+        me: pid_t,
+        policy: WindowPolicyStore = .shared
+    ) -> ShareFilter {
+        let layer = OwnWindows.drawLayer()
+        var excludedPIDs = Set<pid_t>()
+        for app in content.applications {
+            let pid = app.processID
+            let isPM = !PasswordManagers.among([pid]).isEmpty
+            let target = WindowPolicyTarget(
+                bundleID: app.bundleIdentifier.isEmpty ? (pid == me ? (Bundle.main.bundleIdentifier ?? "ai.xdive.app") : nil) : app.bundleIdentifier,
+                app: app.applicationName.isEmpty ? (pid == me ? "xDive" : nil) : app.applicationName,
+                categories: isPM ? ["password_managers"] : []
+            )
+            let decision = policy.evaluate(target: target, actorScope: "owner_ai")
+            if decision.see == .hide {
+                excludedPIDs.insert(pid)
+            } else if pid == me && !includeOwn && decision.ruleID == nil {
+                excludedPIDs.insert(pid)
+            }
+        }
+        let ownIncluded = !excludedPIDs.contains(me)
+        let own = OwnWindowFilter.choose(includeOwn: ownIncluded, drawVisible: layer.visible, drawWindows: layer.ids)
+        // Window-level `see: "hide"` rules (e.g. matching a specific window_title or window_id on an otherwise allowed app).
+        var hiddenWindowIDs = Set<UInt32>()
+        for window in content.windows {
+            guard let owner = window.owningApplication, !excludedPIDs.contains(owner.processID) else { continue }
+            let target = WindowPolicyTarget(
+                bundleID: owner.bundleIdentifier.isEmpty ? nil : owner.bundleIdentifier,
+                app: owner.applicationName.isEmpty ? nil : owner.applicationName,
+                windowTitle: window.title,
+                windowID: UInt64(window.windowID)
+            )
+            if policy.evaluate(target: target, actorScope: "owner_ai").see == .hide {
+                hiddenWindowIDs.insert(window.windowID)
+            }
+        }
         // An exception is shown when its app is left out, and not shown otherwise (SCStream.h).
-        let (out, except) = switch own {
-        case .excludeApp(let except): (managers.union([me]), except)
-        case .excludeWindows(let ids): (managers, ids)
+        let (out, except): (Set<pid_t>, [UInt32]) = switch own {
+        case .excludeApp(let except): (excludedPIDs.union([me]), except)
+        case .excludeWindows(let ids): (excludedPIDs.subtracting([me]), Array(Set(ids).union(hiddenWindowIDs)).sorted())
         }
         let filter = SCContentFilter(display: d, excludingApplications: content.applications.filter { out.contains($0.processID) },
                                      exceptingWindows: content.windows.filter { except.contains($0.windowID) })
-        return ShareFilter(filter: filter, key: "all but \(managers.sorted()), \(own)") { out.contains($0.pid) }
+        return ShareFilter(filter: filter, key: "all but \(out.sorted()), \(own), hideW:\(hiddenWindowIDs.sorted())") {
+            out.contains($0.pid) || hiddenWindowIDs.contains($0.id)
+        }
     }
 
     /// What the whole display is captured without now. Nil: only one app is captured.
     var leftOut: ShareFilterState?
     var drawObserver: NSObjectProtocol?
+    var policyObserver: NSObjectProtocol?
 
-    /// Keeps the filter of a running full-display capture right: when an app that keeps passwords opens its first window, and when the
-    /// Screen-Layer panels were rebuilt or the user hid or showed them to the model.
+    /// Keeps the filter of a running full-display capture right: when a protected app opens, when `window-policy.json`
+    /// changes (Settings / HTTP / MCP / CLI), and when the Screen-Layer panels change.
     private func follow(_ d: SCDisplay, _ now: ShareFilterState) {
         now.follow = { [weak self, weak now] in
             guard let now else { return }
@@ -788,10 +829,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         if let o = drawObserver { NotificationCenter.default.removeObserver(o) }
         drawObserver = NotificationCenter.default.addObserver(forName: ScreenLayerHostController.windowsChanged, object: nil,
                                                               queue: .main) { _ in Task { await now.follow() } }
+        if let p = policyObserver { NotificationCenter.default.removeObserver(p) }
+        policyObserver = NotificationCenter.default.addObserver(forName: WindowPolicyStore.didChangeNotification, object: nil,
+                                                                queue: .main) { _ in Task { await now.follow() } }
     }
 
     public func stop() {
         if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
+        if let p = policyObserver { NotificationCenter.default.removeObserver(p); policyObserver = nil }
         stopLock.lock()
         _stopped = true
         stopLock.unlock()

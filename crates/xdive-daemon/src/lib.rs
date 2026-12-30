@@ -42,6 +42,7 @@ pub mod memory_store;
 pub mod moments;
 pub mod on_your_screen;
 pub mod owner_rules;
+pub mod window_policy;
 pub mod platform;
 pub mod profiles;
 pub mod programs;

@@ -79,11 +79,19 @@ import Testing
         #expect(!out.ok && out.error?.hasPrefix("bad_command") == true)
     }
 
-    @Test func aThingInXdivesOwnProcessIsRefusedWithoutATargetApp() {
+    @Test func aThingInABlockedPolicyAppIsRefusedWithoutATargetApp() {
         let me = ProcessInfo.processInfo.processIdentifier
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: me)
-        let out = Executor(mode: .background).executeElement(.pressElement(n: 1), node: AXNode.application(pid: me), expected: snap, mapping: nil)
-        #expect(out.error == Executor.ownWindows && out.planned.isEmpty)
+        let blocked = WindowPolicyStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("client-test-\(UUID().uuidString).json"),
+            initial: WindowPolicyDocument(version: 1, rules: [
+                WindowPolicyRule(id: "owner-ai-xdive", label: "xDive", match: WindowPolicyMatch(bundleID: Bundle.main.bundleIdentifier ?? "ai.xdive.app", app: "xDive"), actorScope: "owner_ai", see: .hide, act: .block),
+            ])
+        )
+        let exec = Executor(mode: .background)
+        exec.windowPolicy = blocked
+        let out = exec.executeElement(.pressElement(n: 1), node: AXNode.application(pid: me), expected: snap, mapping: nil)
+        #expect(out.error?.contains("blocked by window policy rule 'xDive'") == true && out.planned.isEmpty)
     }
 
     @Test func driveTypeIntoElementNeverSendsKeysToAnotherApp() {

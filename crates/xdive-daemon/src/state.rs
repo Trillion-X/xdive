@@ -9882,11 +9882,11 @@ impl DaemonState {
             let shown = asked.metadata[ON_A_CARD].as_str().ok_or_else(nothing)?;
             let card = guard.placed_items.iter().find(|item| item["item_id"] == id || item["id"] == id);
             if card.map(what_a_card_shows).as_deref() != Some(shown) {
-                return Err(DaemonError::Forbidden("This card has changed since it asked. The question waits in xDive's own window.".to_string()));
+                return Err(DaemonError::Forbidden("This card has changed since it asked. Answer it directly in the app.".to_string()));
             }
             let picked = asked.choices.iter().find(|c| c.id == choice_id.trim() || c.kind == choice_id.trim());
             if picked.is_some_and(|c| always(&c.id) || always(&c.kind)) {
-                return Err(DaemonError::Forbidden("\"Always\" is only said in xDive's own window, not on a card.".to_string()));
+                return Err(DaemonError::Forbidden("\"Always\" must be chosen directly in the app, not on a card.".to_string()));
             }
         }
         self.decision_respond(id, choice_id, modality, actor, None)

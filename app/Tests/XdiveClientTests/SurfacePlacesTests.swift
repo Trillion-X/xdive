@@ -57,15 +57,25 @@ struct FakePlaces: SurfacePlaces {
         #expect(typed.log.count == 1 && typed.log[0].1 == .process(200))
     }
 
-    @Test func theMenuBarTheDockAndOurOwnWindowsAreNotPlacesToClick() {
-        func row(_ id: Int, pid: Int, layer: Int, alpha: Double = 1) -> [String: Any] {
-            [kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid), kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
+    @Test func theMenuBarTheDockAndPolicyHiddenWindowsAreNotPlacesToClick() {
+        func row(_ id: Int, pid: Int, layer: Int, alpha: Double = 1, app: String = "Notes") -> [String: Any] {
+            [kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid), kCGWindowOwnerName as String: app,
+             kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
              kCGWindowBounds as String: CGRect(x: 0, y: 0, width: 100, height: 100).dictionaryRepresentation]
         }
         let menu = Int(CGWindowLevelForKey(.popUpMenuWindow)), bar = Int(CGWindowLevelForKey(.mainMenuWindow)), dock = Int(CGWindowLevelForKey(.dockWindow))
-        let seen = ScreenPlaces.placed([row(1, pid: 5, layer: menu), row(2, pid: 5, layer: 0), row(3, pid: 6, layer: bar), row(4, pid: 7, layer: dock),
-                                        row(5, pid: 42, layer: 0), row(6, pid: 5, layer: 0, alpha: 0)], ownPID: 42)
-        #expect(seen.map(\.windowID) == [1, 2])
+        let rows = [
+            row(1, pid: 5, layer: menu), row(2, pid: 5, layer: 0), row(3, pid: 6, layer: bar), row(4, pid: 7, layer: dock),
+            row(5, pid: 42, layer: 0, app: "xDive"), row(6, pid: 5, layer: 0, alpha: 0),
+        ]
+        // Default policy hides xDive from guests, while allowing it for owner_ai.
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("surface-places-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = WindowPolicyStore(fileURL: tmp)
+        let forGuest = ScreenPlaces.placed(rows, ownPID: 42, policy: store, actorScope: "guest")
+        #expect(forGuest.map(\.windowID) == [1, 2])
+        let forOwner = ScreenPlaces.placed(rows, ownPID: 42, policy: store, actorScope: "owner_ai")
+        #expect(forOwner.map(\.windowID) == [1, 2, 5])
     }
 
     /// macOS puts a tiny window of the app's own beside the text cursor. Counted as a window, it made one new note look like two.

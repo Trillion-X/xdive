@@ -1,6 +1,8 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import XdiveClient
+import XdiveCore
 
 @Test func aRemovalIsRecognisedAheadOfTheQueue() {
     #expect(RoomVideoSender.isRemoval("acl.updated", ["revoked": true, "actor_id": "owen"]))
@@ -40,8 +42,18 @@ private func window(_ id: CGWindowID, app: String, bundle: String? = nil, title:
     #expect(RoomWindowChoice.choiceAfterRefresh(scopeID: "window", chosen: "77", windows: windows) == "")
 }
 
-@Test func xDivesOwnWindowIsNeverShared() {
-    let windows = [window(5, app: "xDive", bundle: "com.example.xdive")]
-    #expect(RoomWindowChoice.pick("5", in: windows, excludingBundleID: "com.example.xdive") == nil)
-    #expect(RoomWindowChoice.pick("5", in: windows, excludingBundleID: "com.example.other")?.windowID == 5)
+@Test func windowSharingFollowsGenericWindowPolicyNotHardcodedXdiveExclusion() {
+    let windows = [window(5, app: "xDive", bundle: "ai.xdive.app")]
+    let hiddenPolicy = WindowPolicyStore(
+        fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("room-win-\(UUID().uuidString).json"),
+        initial: WindowPolicyDocument(version: 1, rules: [
+            WindowPolicyRule(id: "hide-xdive-share", label: "xDive", match: WindowPolicyMatch(bundleID: "ai.xdive.app", app: "xDive"), actorScope: "share", see: .hide, act: .block),
+        ])
+    )
+    let openPolicy = WindowPolicyStore(
+        fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("room-win-open-\(UUID().uuidString).json"),
+        initial: .starter
+    )
+    #expect(RoomWindowChoice.pick("5", in: windows, excludingBundleID: "ai.xdive.app", policy: hiddenPolicy) == nil)
+    #expect(RoomWindowChoice.pick("5", in: windows, excludingBundleID: "ai.xdive.app", policy: openPolicy)?.windowID == 5)
 }

@@ -1284,6 +1284,8 @@ public final class OverlayController {
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
             return p
         }
+        OwnWindows.setOverlayWindows(panels.compactMap { $0.windowNumber > 0 ? UInt32($0.windowNumber) : nil })
+        NotificationCenter.default.post(name: ScreenLayerHostController.windowsChanged, object: nil)
         MainActor.assumeIsolated { (marks.screens, hand.screens) = (visible, visible) }
     }
 

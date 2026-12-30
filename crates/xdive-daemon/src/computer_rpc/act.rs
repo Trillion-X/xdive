@@ -550,6 +550,31 @@ impl Call<'_> {
             action = if decision == "off" { "deny" } else { "confirm" }.to_string();
             reason = format!("your rule: {rule}");
         }
+        // Generic DATA-driven window policy (`~/.xdive/window-policy.json`) also enforces `act: block | ask`.
+        if action != "deny" {
+            let win_doc = crate::window_policy::load(&crate::window_policy::policy_path_for(self.state));
+            let actor_tag = signs(self.state, self.req);
+            for app_name in &apps {
+                let target = crate::window_policy::WindowTarget {
+                    app: Some(app_name.as_str()),
+                    ..Default::default()
+                };
+                let d_owner = crate::window_policy::evaluate(&win_doc, &target, "owner_ai");
+                let d_named = if actor_tag.is_empty() { None } else { Some(crate::window_policy::evaluate(&win_doc, &target, &actor_tag)) };
+                let chosen = match d_named {
+                    Some(ref dn) if dn.rule_id.is_some() && dn.act != "allow" => dn,
+                    _ => &d_owner,
+                };
+                if chosen.act == "block" {
+                    action = "deny".to_string();
+                    reason = format!("window policy rule: {}", chosen.rule_label.as_deref().unwrap_or(app_name));
+                    break;
+                } else if chosen.act == "ask" && action == "allow" {
+                    action = "confirm".to_string();
+                    reason = format!("window policy rule: {}", chosen.rule_label.as_deref().unwrap_or(app_name));
+                }
+            }
+        }
 
         let finished = |outcome: &str, reason: &str| json!({ "cmd_id": id, "by": by, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && [DECLINED, NOBODY_ANSWERED].contains(&reason) });
         if action == "deny" {

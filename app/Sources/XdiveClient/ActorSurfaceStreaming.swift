@@ -1006,12 +1006,10 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         display: SCDisplay, content: SCShareableContent, keptOut: ScreenKeepOutInputs, ownProcessID: Int32, isForOthers: Bool = true
     ) -> ShareFilter {
         let managers = isForOthers ? PasswordManagers.among(content.applications.map(\.processID), but: keptOut.shownManagers) : []
-        if keptOut.isEmpty {
-            let out = managers.union([ownProcessID]), apps = content.applications.filter { out.contains($0.processID) }
-            return ShareFilter(filter: SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: []), key: plainKey(managers)) { out.contains($0.pid) }
-        }
         var keptOut = keptOut
-        keptOut.bundleIDs.formUnion(content.applications.filter { managers.contains($0.processID) }.map(\.bundleIdentifier))
+        if isForOthers {
+            keptOut.bundleIDs.formUnion(content.applications.filter { managers.contains($0.processID) }.map(\.bundleIdentifier))
+        }
         let apps = content.applications.map {
             ScreenKeepOutApp(processID: $0.processID, bundleID: $0.bundleIdentifier.isEmpty ? nil : $0.bundleIdentifier, name: $0.applicationName)
         }
@@ -1019,7 +1017,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             guard let pid = window.owningApplication?.processID else { return nil }
             return ScreenKeepOutWindow(windowID: window.windowID, processID: pid, title: window.title ?? "")
         }
-        let picture = ScreenKeepOut.picture(apps: apps, windows: windows, keptOut: keptOut, ownProcessID: ownProcessID)
+        let actorScope = isForOthers ? "share" : "owner_ai"
+        let picture = ScreenKeepOut.picture(apps: apps, windows: windows, keptOut: keptOut, ownProcessID: ownProcessID, actorScope: actorScope)
         let (may, out) = (Set(picture.shownProcessIDs), Set(picture.leftOutWindowIDs))
         let shown = content.applications.filter { may.contains($0.processID) }
         // A window in exceptingWindows is SHOWN when its app is not in the included list (SCStream.h), so only windows of

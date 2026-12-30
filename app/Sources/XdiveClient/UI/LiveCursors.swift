@@ -569,6 +569,7 @@ public final class LiveCursors: ObservableObject {
         knows.send()
         connectedNames = connected
         seen = ActiveActors.strip(from: actors, connectedNames: connectedNames).visible
+        joinedOnScreen = joinedOnScreen.filter { id in actors.contains { $0.goes(by: id) } }
         nextArrange = 0
     }
 
@@ -937,7 +938,7 @@ public final class LiveCursors: ObservableObject {
     func isAtWork(_ actor: ActorSeen) -> Bool { everybodyAtWork(now: lastStep).contains { $0.actor.id == actor.id } }
 
     private func everybodyAtWork(now: Double) -> [Working] {
-        guard !seen.isEmpty || !friends.isEmpty else { return [] }
+        guard !seen.isEmpty || !friends.isEmpty || !early.isEmpty else { return [] }
         var taken = Set<String>()
         var out: [Working] = rows.compactMap { row in
             var row = row
@@ -966,8 +967,47 @@ public final class LiveCursors: ObservableObject {
         return out
     }
 
+    /// AIs explicitly invited onto the screen via `xdive_cursor(show: "all")` even when they have no active `AIAtWork` row yet.
+    private var joinedOnScreen: Set<String> = []
     /// It is there for you, though it may have nothing to do.
-    private func isWaitedFor(_ id: String) -> Bool { id == kept || id == withYou?.id || hearing.contains(id) }
+    private func isWaitedFor(_ id: String) -> Bool { id == kept || id == withYou?.id || hearing.contains(id) || joinedOnScreen.contains(id) }
+
+    /// Materializes cursor(s) for actors explicitly joining via `xdive_cursor(show: "all")` (including quiet MCP sessions)
+    /// and initializes screen geometry on cold start so a follow-up `play` ("wave") sees them immediately in the same call.
+    func materializeForJoin(_ targets: [[String]], but excluded: Set<String> = [], by: String, now: Double) {
+        if desk.screens.isEmpty {
+            let screens = CursorDesk.screensNow()
+            desk = see?(screens, []) ?? CursorDesk(screens: screens)
+        }
+        let matched = actors.filter { actor in
+            let candidateNames = names(of: actor)
+            let included = targets.contains { t in candidateNames.contains(t[0]) }
+            let isExcluded = excluded.contains { candidateNames.contains($0) }
+            return included && !isExcluded
+        }
+        let toJoin: [ActorSeen] = matched.isEmpty
+            ? actors.filter { $0.goes(by: by) }
+            : matched
+        for actor in toJoin {
+            if let (cursorID, _) = id(of: actor.id, now: "talk", "") {
+                joinedOnScreen.insert(cursorID)
+            }
+        }
+        arrange(now: now)
+    }
+
+    /// Releases join holds when an actor is explicitly hidden again.
+    func unjoinFromScreen(_ targets: [[String]], but excluded: Set<String> = []) {
+        let matched = actors.filter { actor in
+            let candidateNames = names(of: actor)
+            let included = targets.contains { t in candidateNames.contains(t[0]) }
+            let isExcluded = excluded.contains { candidateNames.contains($0) }
+            return included && !isExcluded
+        }
+        for actor in matched {
+            joinedOnScreen = joinedOnScreen.filter { !$0.isEmpty && !actor.goes(by: $0) }
+        }
+    }
 
     private func arrange(now: Double) {
         targets = targets.filter { now - $0.value.at < look.seconds.target }
@@ -979,7 +1019,7 @@ public final class LiveCursors: ObservableObject {
         let people = working.map { one in
             let target = targets[one.row.id], names = names(one.actor, app: one.row.windows?.first), own = names.prefix { !CursorSettings.isMany($0) }
             var person = CursorPlaces.Someone(
-                id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil || one.row.id == kept || hearing.contains(one.row.id), since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
+                id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil || one.row.id == kept || hearing.contains(one.row.id) || joinedOnScreen.contains(one.row.id), since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
                 pointsAt: one.friend.map { visitor == one.row.id ? cursor(one.row.id)?.place.glide.target ?? $0.tip : $0.tip } ?? (held.contains(one.row.id) ? cursor(one.row.id)?.place.tip : goal(one.row.id)),
                 isHand: one.friend?.isPerson == true,
                 put: settings.value(\.place, for: Array(own)), line: settings.value(\.place, for: names.dropFirst(own.count).dropLast()) ?? line,
@@ -1241,6 +1281,10 @@ public final class LiveCursors: ObservableObject {
     public func takeBack() {
         guard let note else { return }
         settings.keep(note.before)
+        joinedOnScreen = joinedOnScreen.filter { id in
+            guard let actor = actors.first(where: { $0.goes(by: id) }) else { return false }
+            return settings.now(for: names(of: actor)).show != CursorSettings.Show.none
+        }
         self.note = nil
     }
 

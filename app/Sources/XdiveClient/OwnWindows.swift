@@ -55,6 +55,7 @@ public enum OwnWindows {
     /// (Settings > Drawings: "Let AIs see their own drawings"). Read by the
     /// capture filter.
     private static var drawWindows: [UInt32] = []
+    private static var overlayWindows: [UInt32] = []
     private static var drawVisible = true
 
     public static func setDrawWindows(_ ids: [UInt32], visible: Bool) {
@@ -64,9 +65,18 @@ public enum OwnWindows {
         drawVisible = visible
     }
 
+    /// Overlay panels (`LiveMarks` / `LiveCursors`) so `xdive_mark` drawings stay visible to `xdive_observe`
+    /// even when a user sets xDive's own windows to `see: "hide"` in `window-policy.json`.
+    public static func setOverlayWindows(_ ids: [UInt32]) {
+        lock.lock()
+        defer { lock.unlock() }
+        overlayWindows = ids
+    }
+
     public static func drawLayer() -> (ids: [UInt32], visible: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        return (drawWindows, drawVisible)
+        let combined = Array(Set(drawWindows).union(overlayWindows)).sorted()
+        return (combined, drawVisible)
     }
 }

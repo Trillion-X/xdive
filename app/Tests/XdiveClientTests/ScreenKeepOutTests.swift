@@ -3,6 +3,7 @@ import Foundation
 import ScreenCaptureKit
 import Testing
 @testable import XdiveClient
+import XdiveCore
 
 /// What a whole-screen share may show. Pure: no capture, no windows opened.
 @Suite struct ScreenKeepOutTests {
@@ -13,12 +14,13 @@ import Testing
     static let bank = ScreenKeepOutApp(processID: 12, bundleID: "com.example.bank", name: "Bank")
     static let me = ScreenKeepOutApp(processID: xdive, bundleID: "ai.xdive.app", name: "xDive")
 
-    @Test func nothingKeptOutShowsEveryAppButXDive() {
+    @Test func nothingKeptOutShowsEveryAllowedAppIncludingXDive() {
+        let policy = WindowPolicyStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("keepout-\(UUID().uuidString).json"), initial: .starter)
         let picture = ScreenKeepOut.picture(
             apps: [Self.mail, Self.notes, Self.me], windows: [],
-            keptOut: ScreenKeepOutInputs(), ownProcessID: Self.xdive
+            keptOut: ScreenKeepOutInputs(), ownProcessID: Self.xdive, policy: policy
         )
-        #expect(picture.shownProcessIDs == [10, 11])
+        #expect(picture.shownProcessIDs == [10, 11, Self.xdive])
         #expect(picture.leftOutWindowIDs.isEmpty)
     }
 
@@ -78,11 +80,12 @@ import Testing
         #expect(byWindow.leftOutWindowIDs == [555])
     }
 
-    @Test func xDiveIsAlwaysOutEvenWhenNothingElseIs() {
+    @Test func xDiveCanBeHiddenViaGenericKeepOutOrPolicyLikeAnyApp() {
         let myWindow = ScreenKeepOutWindow(windowID: 9, processID: Self.xdive, title: "xDive")
+        let policy = WindowPolicyStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("keepout-\(UUID().uuidString).json"), initial: .starter)
         let picture = ScreenKeepOut.picture(
             apps: [Self.me], windows: [myWindow],
-            keptOut: ScreenKeepOutInputs(), ownProcessID: Self.xdive
+            keptOut: ScreenKeepOutInputs(bundleIDs: ["ai.xdive.app"]), ownProcessID: Self.xdive, policy: policy
         )
         #expect(picture.shownProcessIDs.isEmpty)
         #expect(picture.leftOutWindowIDs.isEmpty)
@@ -132,15 +135,16 @@ import Testing
         #expect(bank?.windows.isEmpty == true)
     }
 
-    @Test func xDiveIsNeverListedAndAnAppWithNoBundleIDIsItsOwnRow() {
+    @Test func xDiveIsListedLikeAnyOtherAppAndAnAppWithNoBundleIDIsItsOwnRow() {
         let nameless = ScreenKeepOutApp(processID: 55, bundleID: nil, name: "Tool")
         let rows = ScreenKeepOut.rows(
             ScreenKeepOutSnapshot(apps: [Self.me, nameless], windows: [ScreenKeepOutWindow(windowID: 555, processID: 55, title: "Tool window")]),
             ownProcessID: Self.xdive, remembered: [:]
         )
-        #expect(rows.map(\.id) == ["process-55"])
-        #expect(rows.first?.bundleID == nil)
-        #expect(rows.first?.windows.map(\.windowID) == [555])
+        #expect(Set(rows.map(\.id)) == ["ai.xdive.app", "process-55"])
+        let tool = rows.first { $0.id == "process-55" }
+        #expect(tool?.bundleID == nil)
+        #expect(tool?.windows.map(\.windowID) == [555])
     }
 
     /// The first update is slow. A newer choice made meanwhile never overlaps it, and is applied after it, so the older

@@ -1459,6 +1459,10 @@ public final class ClientSession {
             if let frame = try? env.payload(RoomControlInputFrame.self) {
                 MainActor.assumeIsolated { ClientSession.roomControlInput?(frame) }
             }
+        case EventType.windowPolicyUpdated:
+            if let doc = try? env.payload(WindowPolicyDocument.self) {
+                WindowPolicyStore.shared.applyRemote(doc)
+            }
         case "computer.escalated":
             if case .object(let map) = env.data {
                 let reason = map["escalation_reason"]?.string ?? "Needs review"
@@ -1973,7 +1977,9 @@ public final class ClientSession {
     static func refusal(_ error: String?) -> String {
         if error == PostError.noPostAccess.description { return "Input is blocked. Allow xDive in Accessibility." }
         if error == Executor.copyGone { return "That window is gone. Open it again." }
-        if error == Executor.ownWindows { return "Only you press what is in xDive." }
+        if error == Executor.ownWindows || error?.hasPrefix("nothing was pressed: blocked by window policy") == true {
+            return "Blocked by your protected apps & windows list."
+        }
         if error == Executor.personIsThere || error == Executor.anotherIsThere { return "The app is busy. Try again in a moment." }
         switch error?.components(separatedBy: ":").first {
         case "covered", "off_target_window": return "Another window is in the way. Bring the target forward."

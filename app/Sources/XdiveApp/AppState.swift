@@ -671,7 +671,27 @@ final class AppState: ObservableObject {
     }
     /// Careful lets a window or page open before the next step; Fast doesn't wait.
     var settleMs: Int { speed < 0.25 ? 800 : speed > 0.75 ? 0 : 150 }
-    @Published var letModelSeeXdive: Bool { didSet { defaults.set(letModelSeeXdive, forKey: "seeXdive") } }
+    @Published var letModelSeeXdive: Bool {
+        didSet {
+            defaults.set(letModelSeeXdive, forKey: "seeXdive")
+            guard syncWindowPolicy else { return }
+            let current = WindowPolicyStore.shared.current.rules.first { $0.id == "owner-ai-xdive" }
+            let wantSee: WindowSeePolicy = letModelSeeXdive ? .allow : .hide
+            if current?.see != wantSee {
+                var rule = current ?? WindowPolicyRule(
+                    id: "owner-ai-xdive",
+                    label: "xDive",
+                    match: WindowPolicyMatch(bundleID: Bundle.main.bundleIdentifier ?? "ai.xdive.app", app: "xDive"),
+                    actorScope: "owner_ai",
+                    see: wantSee,
+                    act: .allow
+                )
+                rule.see = wantSee
+                WindowPolicyStore.shared.upsert(rule)
+            }
+        }
+    }
+    private let syncWindowPolicy: Bool
     /// Screen Layer (Settings > "General and colors"): the model may draw marks on screen, sees
     /// the Screen Layer in full-screen frames (on by default), and the companion glides at this speed.
     @Published var drawingOn: Bool {
@@ -1644,7 +1664,12 @@ final class AppState: ObservableObject {
         showsWhoJoins = d.object(forKey: "showsWhoJoins") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? false
         speed = d.object(forKey: "speed") as? Double ?? 0.5
-        letModelSeeXdive = d.object(forKey: "seeXdive") as? Bool ?? d.bool(forKey: "seeOwnWindows")
+        syncWindowPolicy = (d === UserDefaults.standard)
+        let policySeesXdive = syncWindowPolicy && WindowPolicyStore.shared.maySee(
+            target: WindowPolicyTarget(bundleID: Bundle.main.bundleIdentifier ?? "ai.xdive.app", app: "xDive"),
+            actorScope: "owner_ai"
+        )
+        letModelSeeXdive = d.object(forKey: "seeXdive") as? Bool ?? (syncWindowPolicy ? policySeesXdive : d.bool(forKey: "seeOwnWindows"))
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal

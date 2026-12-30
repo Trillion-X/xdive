@@ -401,6 +401,50 @@ fn main() {
         return;
     }
 
+    // Thin CLI for user-configurable window policy (`xdive-daemon settings window-policy [get|upsert|remove|reset]`).
+    if raw_args.first().map(String::as_str) == Some("settings")
+        && raw_args.get(1).map(String::as_str) == Some("window-policy")
+    {
+        let action = raw_args.get(2).map(String::as_str).unwrap_or("get");
+        let mut req = serde_json::Map::new();
+        req.insert("action".to_string(), serde_json::json!(action));
+        if let Some(arg) = raw_args.get(3) {
+            if action == "remove" || action == "delete" {
+                req.insert("id".to_string(), serde_json::json!(arg));
+            } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(arg) {
+                if action == "replace" {
+                    req.insert("rules".to_string(), val);
+                } else {
+                    req.insert("rule".to_string(), val);
+                }
+            } else {
+                eprintln!("error: expected JSON payload for settings window-policy {action}");
+                std::process::exit(2);
+            }
+        }
+        let path = xdive_daemon::window_policy::default_policy_path();
+        match xdive_daemon::window_policy::apply_mutation(&path, &req) {
+            Ok((doc, changed)) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "changed": changed,
+                        "path": path.display().to_string(),
+                        "version": doc.version,
+                        "rules": doc.rules,
+                    }))
+                    .unwrap_or_default()
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // An AI's tools from its shell: `xdive-daemon say "Hi"`, and `xdive-daemon tools` for all of them.
     if raw_args.first().is_some_and(|command| xdive_daemon::by_hand::knows(command)) {
         std::process::exit(xdive_daemon::by_hand::run(&raw_args));

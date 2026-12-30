@@ -1,5 +1,6 @@
 import Foundation
 import ScreenCaptureKit
+import XdiveCore
 
 /// What the owner keeps out of a whole-screen share. Apps are remembered by bundle id; single windows last for this share.
 public struct ScreenKeepOutInputs: Equatable, Sendable {
@@ -87,24 +88,38 @@ public struct ScreenKeepOutWindowRow: Equatable, Sendable, Identifiable {
 }
 
 public enum ScreenKeepOut {
-    /// What may be shown. Fails safe: an app is shown only when it is in `apps` now, is not xDive, and is not kept out by
-    /// bundle id. Every process with a kept-out bundle id is left out, so one app with two processes goes out whole.
-    /// A window of a shown app that is kept out is left out; everything else of a shown app is shown.
+    /// What may be shown: governed generically by `keptOut` and `WindowPolicyStore` (zero hardcoded xDive-only exclusion).
     public static func picture(
         apps: [ScreenKeepOutApp],
         windows: [ScreenKeepOutWindow],
         keptOut: ScreenKeepOutInputs,
-        ownProcessID: Int32
+        ownProcessID: Int32,
+        policy: WindowPolicyStore = .shared,
+        actorScope: String = "share"
     ) -> ScreenKeepOutPicture {
         let shown = apps.filter { app in
-            if app.processID == ownProcessID { return false }
             if let bundleID = app.bundleID, keptOut.bundleIDs.contains(bundleID) { return false }
+            let target = WindowPolicyTarget.forApp(bundleID: app.bundleID, appName: app.name)
+            let decision = policy.evaluate(target: target, actorScope: actorScope)
+            if decision.see == .hide {
+                if decision.ruleID == "password-managers", let bid = app.bundleID, keptOut.shownManagers.contains(bid) {
+                    return true
+                }
+                return false
+            }
             return true
         }
         let shownIDs = Set(shown.map(\.processID))
+        let shownByPID = Dictionary(shown.map { ($0.processID, $0) }, uniquingKeysWith: { first, _ in first })
         let shownProcesses = shownIDs.sorted()
         let leftOut = windows
-            .filter { shownIDs.contains($0.processID) && keptOut.windowIDs.contains($0.windowID) }
+            .filter { w in
+                guard shownIDs.contains(w.processID) else { return false }
+                if keptOut.windowIDs.contains(w.windowID) { return true }
+                let owner = shownByPID[w.processID]
+                let target = WindowPolicyTarget.forApp(bundleID: owner?.bundleID, appName: owner?.name, windowTitle: w.title, windowID: UInt64(w.windowID))
+                return policy.evaluate(target: target, actorScope: actorScope).see == .hide
+            }
             .map(\.windowID)
             .sorted()
         return ScreenKeepOutPicture(shownProcessIDs: shownProcesses, leftOutWindowIDs: leftOut)
@@ -123,16 +138,14 @@ public struct ScreenKeepOutSnapshot: Equatable, Sendable {
 }
 
 extension ScreenKeepOut {
-    /// One row per bundle id, with every process of that app and all their windows. An app with no bundle id is one row
-    /// per process (it can only be kept out window by window). Remembered apps that are not open are listed too, by their
-    /// saved name. xDive's own process is never listed.
+    /// One row per bundle id, with every process of that app and all their windows (including xDive itself — no special cases).
     public static func rows(
         _ snapshot: ScreenKeepOutSnapshot, ownProcessID: Int32, remembered: [String: String],
         isPasswordManager: (String) -> Bool = { PasswordManagers.isOne(id: $0) }
     ) -> [ScreenKeepOutAppRow] {
         var groups: [String: (bundleID: String?, name: String, pids: Set<Int32>)] = [:]
         var order: [String] = []
-        for app in snapshot.apps where app.processID != ownProcessID {
+        for app in snapshot.apps {
             let key = app.bundleID.map { "bundle:\($0)" } ?? "process:\(app.processID)"
             if groups[key] == nil {
                 groups[key] = (app.bundleID, app.name, [])
@@ -211,9 +224,11 @@ final class ShareFilterState: @unchecked Sendable {
     private var since: UInt64 = 0
     private var isFollowing = false
     private var turn: Task<String?, Never>?
-    /// Only on the queue of the pictures.
+    /// Only on the queue of the pictures. Respects explicit `WindowPolicyStore` `see: allow` overrides so allowed password managers never stall capture.
     lazy var watch = ManagerWatch(isLeftOut: { [unowned self] app in
-        current().isLeftOut(.init(pid: app, rect: .zero)) || PasswordManagers.among([app], but: keptOut.shownManagers).isEmpty
+        current().isLeftOut(.init(pid: app, rect: .zero))
+            || PasswordManagers.among([app], but: keptOut.shownManagers).isEmpty
+            || WindowPolicyStore.shared.maySee(target: WindowPolicyTarget.forProcess(app), actorScope: "owner_ai")
     })
     /// Brings the filter up to date. Set before the first picture comes.
     var follow: @Sendable () async -> Void = {}
