@@ -312,7 +312,7 @@ import Testing
         let both = desk()
         both.takes("live_duplex")
         both.state.talk(with: [])
-        #expect(both.isListening, "in the other mode choosing nobody ends nothing")
+        #expect(!both.state.live && !both.mic.isOpen, "a second click closes it in the other mode too")
     }
 
     @Test func anOldProblemGoesAway() {
