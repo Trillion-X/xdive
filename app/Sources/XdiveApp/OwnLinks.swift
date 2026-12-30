@@ -9,7 +9,7 @@ enum OwnLinks {
 
     /// What this address means. Nil: nothing of xdive's own on this Mac, and nothing happens.
     static func target(_ url: URL) -> Tour.Target? {
-        guard url.scheme?.lowercased() == "xdive", url.query == nil else { return nil }
+        guard url.absoluteString.lowercased().hasPrefix("xdive://"), url.query == nil else { return nil }
         func plain(_ name: String) -> String { name.trimmingCharacters(in: .whitespaces).lowercased() }
         let host = url.host(percentEncoded: false) ?? "", name = plain(String(url.path(percentEncoded: false).drop { $0 == "/" }))
         let screen = host.isEmpty && name.isEmpty ? TourWords.popover : "screen:xdive/\(host.lowercased())"

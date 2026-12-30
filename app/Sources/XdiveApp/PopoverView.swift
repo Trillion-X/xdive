@@ -1311,7 +1311,8 @@ struct PopoverView: View {
                 if !isCutOff {
                     branch("People", "person.2", "people") { peopleHoverPanel(in: tools.submenu) }
                     branch("Rooms", "rectangle.3.group", "rooms") {
-                        roomsHoverPopoverView.onAppear { if !shotStatic { Task { await state.refreshRooms() } } }
+                        ScreenOpener.open("screen:xdive/room-switcher") { roomsHoverPopoverView }
+                            .onAppear { if !shotStatic { Task { await state.refreshRooms() } } }
                     }
                     branch("Add an AI", "plus", "add") {
                         addPeerLauncherPanel.frame(width: 420).onAppear {

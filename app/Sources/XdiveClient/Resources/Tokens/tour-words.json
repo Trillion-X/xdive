@@ -48,6 +48,13 @@
     { "in": "screen:xdive/invite-popover", "query": "Send link and share your screen", "says": "Hands out the link. From then on friends can see the screen.", "behind": "Invite" },
     { "in": "screen:xdive/invite-popover", "query": "Copy link and share your screen", "says": "Copies the link. From then on friends can see the screen.", "behind": "Invite" },
     { "in": "screen:xdive/add-peer", "says": "The whole box where the person picks an AI.", "behind": "Add an AI" },
+    { "in": "screen:xdive/room-switcher", "says": "The whole card with the rooms.", "behind": "Rooms" },
+    { "in": "screen:xdive/surface-viewer", "says": "The whole window with every AI's own desktop.", "behind": "Screens" },
+    { "in": "screen:xdive/notifications-popover", "says": "The whole card with what happened.", "behind": "Notifications" },
+    { "in": "screen:xdive/screen-access-popover", "says": "The whole card with who may see the screen.", "behind": "Screen access" },
+    { "in": "screen:xdive/drops-inbox-popover", "says": "The whole card with files somebody sent.", "behind": "Shared files" },
+    { "in": "screen:xdive/sound-mixer-popover", "says": "The whole card with how loud everybody is.", "behind": "Voices & sounds" },
+    { "in": "screen:xdive/moment-maker", "says": "The whole place with games, songs and effects.", "behind": "Pick a game or a song" },
     { "in": "screen:xdive/menu-bar-popover", "query": "Copy the line", "says": "Copies the line that calls an AI here. It is there while no AI is. Only the person presses it: what they had copied before is gone then." },
     { "in": "drawing-bar", "query": "Drawing", "says": "The bar with the pens, while they are out." },
     { "in": "drawing-bar", "query": "Done", "says": "Puts the pens away." }

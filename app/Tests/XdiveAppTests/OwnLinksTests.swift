@@ -86,6 +86,8 @@ extension TourTests {
             try await settle(window, 8)
             #expect(OwnControls.open.contains("screen:xdive/pane-voice"))
 
+            // How they may interrupt is there once the service has said how they can.
+            state.voiceStack.apply(try VoiceStackTests.snapshot(VoiceStackTests.answer()))
             for thing in OwnThing.all where ["screen:xdive/pane-voice", "screen:xdive/pane-sharing"].contains(thing.in) {
                 let target = try #require(OwnLinks.target(OwnLinksTests.address(thing)))
                 navigation.navigate(to: try #require(OwnLinks.pane(target)))
@@ -125,6 +127,14 @@ extension TourTests {
                 let thing = try #require(OwnThing.all.first { $0.in == "screen:xdive/\(screen)" && $0.query == name })
                 await OwnLinks.points(at: try #require(OwnLinks.target(OwnLinksTests.address(thing))), on: marks)
                 #expect(marks.shown.last?.says == thing.says, "\(name) isn't circled")
+            }
+            #expect(!state.live && !state.surfaceShare.isSeen, "it was pressed")
+            let controls = OwnControls()
+            controls.read(true)
+            defer { controls.read(false) }
+            for card in ["room-switcher", "notifications-popover", "screen-access-popover", "drops-inbox-popover", "sound-mixer-popover", "invite-popover", "add-peer"] {
+                let whole = try #require(URL(string: "xdive://\(card)").flatMap(OwnLinks.target))
+                #expect(await controls.reaches(whole) != nil, "\(card) isn't open")
             }
             #expect(!state.live && !state.surfaceShare.isSeen, "it was pressed")
         }
