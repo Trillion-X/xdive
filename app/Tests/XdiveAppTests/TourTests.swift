@@ -732,7 +732,7 @@ import Testing
         _ = OwnControls.shown()
         print("[own things] one look took \(ContinuousClock.now - began)")
         #expect(all.app == "xDive" && all.error == nil)
-        #expect(listed.subtracting(there).isEmpty, "named in the list and not there")
+        #expect(listed.subtracting(there).isEmpty, "named in the list and not there. There: \(there.sorted()). The menu: \(panel.frame), the screens: \(NSScreen.screens.map(\.visibleFrame))")
         #expect(there.subtracting(listed.union(names([SettingsView.Pane.general.address]))).isEmpty, "there and not named in the list")
         #expect(all.elements.allSatisfy { $0.app == "xDive" && $0.help?.isEmpty == false && $0.w > 4 && $0.h > 4 })
         #expect(try !String(decoding: JSONEncoder().encode(all), as: UTF8.self).contains("surprise"), "what somebody wrote stays with them")

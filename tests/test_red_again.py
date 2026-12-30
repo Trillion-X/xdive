@@ -52,6 +52,9 @@ class App:
         for made in (self.bin, self.tests, folder / "home" / "Library" / "Preferences"):
             made.mkdir(parents=True)
         self.swift(STAND_IN.format(python=sys.executable))
+        # The script asks the Mac how many processors it has. This test runs on Linux, too.
+        (self.bin / "sysctl").write_text("#!/bin/sh\necho 4\n", encoding="utf-8")
+        (self.bin / "sysctl").chmod(0o755)
 
     def swift(self, text: str) -> None:
         (self.bin / "swift").write_text(text, encoding="utf-8")

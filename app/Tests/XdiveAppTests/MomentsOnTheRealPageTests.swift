@@ -120,14 +120,19 @@ import XdiveCore
         let (moments, stage) = try Self.real(app, around: around)
         defer { stage.shutDown() }
         // The still by itself: no light on it, and nothing over it.
-        let row: [String: Any] = ["id": "still", "name": "Still", "words": "Still.", "do": [["play": "live:screen-still", "for": 1500, "with": ["size": 1, "place": "middle", "speed": 0]]]]
+        let row: [String: Any] = ["id": "still", "name": "Still", "words": "Still.", "do": [["play": "live:screen-still", "for": 4000, "with": ["size": 1, "place": "middle", "speed": 0]]]]
         for (nth, expected) in [(1, (1, 0, 1)), (2, (0, 1, 1)), (3, nil)] as [(Int, (CGFloat, CGFloat, CGFloat)?)] {
             moments.hear("moment:play", ["run_key": "still-\(nth)", "row": row])
             #expect(await app.until(15) { taken.count == nth }, "\(nth): the page never asked")
             try? await Task.sleep(for: .milliseconds(600))
             let web = try #require(stage.live.first?.webView)
             // colorAt calls every colour a calibrated one, whatever the picture says. So the picture is sRGB first, and its numbers are read as they are.
-            let bits = try #require(try await Self.shot(web, as: "real-still-\(nth)").converting(to: .sRGB, renderingIntent: .default))
+            var bits = try #require(try await Self.shot(web, as: "real-still-\(nth)").converting(to: .sRGB, renderingIntent: .default))
+            // A Mac without a graphics chip, as GitHub's are, needs longer until the picture is painted.
+            for _ in 0..<12 where expected != nil && (bits.colorAt(x: bits.pixelsWide / 2, y: bits.pixelsHigh / 2)?.alphaComponent ?? 0) < 0.98 {
+                try? await Task.sleep(for: .milliseconds(200))
+                bits = try #require(try await Self.shot(web, as: "real-still-\(nth)").converting(to: .sRGB, renderingIntent: .default))
+            }
             for (across, down) in [(0.5, 0.5), (0.02, 0.03), (0.98, 0.97)] {
                 let spot = try #require(bits.colorAt(x: Int(CGFloat(bits.pixelsWide) * across), y: Int(CGFloat(bits.pixelsHigh) * down)))
                 guard let expected else { #expect(spot.alphaComponent < 0.01, "nothing stands in for it"); continue }
@@ -223,8 +228,12 @@ import XdiveCore
         let sent = page.sent
         _ = try await page.webView.evaluateJavaScript("window.stillHere = true")
         func shot(_ name: String) async throws {
-            let bits = try await Self.shot(page.webView, as: name)
-            #expect(Self.colours(bits).count > 20, "\(name) shows nothing")
+            var seen = Self.colours(try await Self.shot(page.webView, as: name)).count
+            for _ in 0..<20 where seen <= 20 {
+                try? await Task.sleep(for: .milliseconds(300))
+                seen = Self.colours(try await Self.shot(page.webView, as: name)).count
+            }
+            #expect(seen > 20, "\(name) shows nothing")
         }
         try? await Task.sleep(for: .milliseconds(1_800))
         try await shot("desktop-tall")
