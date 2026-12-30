@@ -1,0 +1,263 @@
+{
+  "schema": "xdive.settings-catalog.v1",
+  "settings": {
+    "keep_mouse": {
+      "type": "bool",
+      "default": true,
+      "description": "Whether the current input mode keeps the person’s mouse.",
+      "owner_only": true,
+      "read_from": "keep_mouse"
+    },
+    "hands_enabled": {
+      "type": "bool",
+      "default": false,
+      "description": "Track hand gestures."
+    },
+    "gaze_enabled": {
+      "type": "bool",
+      "default": false,
+      "description": "Track eye gaze and blinks."
+    },
+    "show_gaze_cursor": {
+      "type": "bool",
+      "default": false,
+      "description": "Show the gaze cursor."
+    },
+    "gaze_cursor_skin": {
+      "type": "string",
+      "default": "reticle",
+      "description": "Gaze cursor appearance."
+    },
+    "direct_control_enabled": {
+      "type": "bool",
+      "default": true,
+      "description": "Map the person’s gestures to direct control."
+    },
+    "silent_speech_headphones": {
+      "type": "bool",
+      "default": false,
+      "description": "Listen for silent speech using headphones.",
+      "restore": false
+    },
+    "silent_speech_camera": {
+      "type": "bool",
+      "default": false,
+      "description": "Listen for silent speech using the camera.",
+      "restore": false
+    },
+    "live_listening": {
+      "type": "bool",
+      "default": false,
+      "description": "Start or stop continuous Live listening.",
+      "restore": false
+    },
+    "mic_muted": {
+      "type": "bool",
+      "default": false,
+      "description": "Mute microphone input.",
+      "restore": false
+    },
+    "voice_muted": {
+      "type": "bool",
+      "default": false,
+      "description": "Mute spoken replies."
+    },
+    "camera_preferred_uid": {
+      "type": "string",
+      "default": "",
+      "description": "Preferred camera device UID. An empty string chooses automatically."
+    },
+    "appearance": {
+      "type": "string",
+      "default": "system",
+      "description": "Use system, light, or dark appearance.",
+      "choices": [
+        "system",
+        "light",
+        "dark"
+      ]
+    },
+    "screen_look": {
+      "type": "string",
+      "default": "trillion",
+      "description": "Screen Look preset ID."
+    },
+    "floating_voice_orb": {
+      "type": "bool",
+      "default": false,
+      "description": "Show the floating voice orb."
+    },
+    "shows_who_joins": {
+      "type": "bool",
+      "default": true,
+      "description": "Show a notice when someone joins."
+    },
+    "follow_cursor": {
+      "type": "bool",
+      "default": false,
+      "description": "Keep the voice orb near the pointer."
+    },
+    "action_speed": {
+      "type": "number",
+      "default": 0.5,
+      "description": "Adjust how long xDive waits after an action.",
+      "min": 0,
+      "max": 1
+    },
+    "confirm_risky": {
+      "type": "bool",
+      "default": true,
+      "description": "Ask before actions that need confirmation."
+    },
+    "confirmation_seconds": {
+      "type": "number",
+      "default": 20,
+      "description": "Seconds to answer a confirmation.",
+      "min": 5,
+      "max": 45,
+      "integer": true
+    },
+    "drawing_enabled": {
+      "type": "bool",
+      "default": true,
+      "description": "Allow drawing on the Screen Layer."
+    },
+    "drawings_visible": {
+      "type": "bool",
+      "default": true,
+      "description": "Include drawings in what AIs see."
+    },
+    "cursor_speed": {
+      "type": "string",
+      "default": "normal",
+      "description": "Speed of AI cursors.",
+      "choices": [
+        "slow",
+        "normal",
+        "fast"
+      ]
+    },
+    "pointer_tolerance": {
+      "type": "string",
+      "default": "standard",
+      "description": "How easily mouse movement interrupts input.",
+      "choices": [
+        "sensitive",
+        "standard",
+        "assistive"
+      ]
+    },
+    "launch_at_login": {
+      "type": "bool",
+      "default": false,
+      "description": "Open xDive at login."
+    },
+    "daily_update_check": {
+      "type": "bool",
+      "default": false,
+      "description": "Check for updates each day."
+    },
+    "voice_on": {
+      "type": "bool",
+      "default": false,
+      "description": "Speak AI replies."
+    },
+    "voice_volume": {
+      "type": "number",
+      "default": 1,
+      "description": "Volume of spoken replies.",
+      "min": 0,
+      "max": 1
+    },
+    "voice_rate": {
+      "type": "number",
+      "default": 0.5,
+      "description": "Speaking rate for AI replies.",
+      "min": 0,
+      "max": 1
+    },
+    "window_policy": {
+      "type": "json",
+      "default": [],
+      "description": "Window access rules.",
+      "sub_store": "window_policy"
+    },
+    "compiled_bindings": {
+      "type": "json",
+      "default": [],
+      "description": "Direct-control bindings.",
+      "sub_store": "compiled_bindings"
+    },
+    "action_rules": {
+      "type": "json",
+      "default": [],
+      "description": "Action approval rules.",
+      "sub_store": "action_rules"
+    },
+    "input_mode": {
+      "type": "string",
+      "default": "background",
+      "description": "The current operating mode.",
+      "owner_only": true,
+      "read_from": "mode"
+    },
+    "drive_consent": {
+      "type": "bool",
+      "default": false,
+      "description": "Whether the person allowed Take over.",
+      "owner_only": true,
+      "read_from": "drive_consent"
+    },
+    "brain_auto_start": {
+      "type": "bool",
+      "default": true,
+      "description": "Start the local service when it is not running."
+    },
+    "capture_scope": {
+      "type": "string",
+      "default": "screen",
+      "description": "Choose the whole screen or one app for an already-approved share.",
+      "choices": [
+        "screen",
+        "app"
+      ]
+    },
+    "capture_app": {
+      "type": "string",
+      "default": "",
+      "description": "App selected when sharing one app."
+    },
+    "microphone_preferred_uid": {
+      "type": "string",
+      "default": "",
+      "description": "Preferred microphone UID. An empty string chooses automatically."
+    },
+    "talk_mode": {
+      "type": "string",
+      "default": "",
+      "description": "Talk mode ID. An empty string uses the app default."
+    },
+    "agent_voices": {
+      "type": "json",
+      "default": {},
+      "description": "Voice IDs keyed by AI name."
+    }
+  },
+  "sub_stores": {
+    "window_policy": {
+      "endpoint": "/v1/settings/window-policy",
+      "field": "rules",
+      "set_action": "replace"
+    },
+    "compiled_bindings": {
+      "endpoint": "/v1/settings/compiled-bindings",
+      "field": "bindings",
+      "set_action": "replace"
+    },
+    "action_rules": {
+      "endpoint": "/v1/settings/action-rules",
+      "field": "rules",
+      "set_action": "replace"
+    }
+  }
+}

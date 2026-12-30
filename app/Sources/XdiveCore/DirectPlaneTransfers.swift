@@ -1,29 +1,15 @@
 import CoreGraphics
 import Foundation
 
-public enum DirectTransferInput: Equatable, Sendable {
-    case hand
-    case gaze
-}
+/// Open-DATA kinematic, ink, scroll, and perception transfer primitives for the 60-120 Hz Hardware-Speed Direct Plane.
+///
+/// Zero closed input enums (`DirectTransferInput` deleted) and zero closed action enums (`DirectTransferAction` deleted):
+/// every transfer reads open `featureKey: String` values from `DynamicsFrame.allSignals()` and emits open `DirectPlaneAction`.
 
 public struct InkStrokePoint: Equatable, Sendable {
     /// Quartz point in the destination's coordinate space.
     public let position: CGPoint
     public let timestampMs: Double
-}
-
-public enum DirectTransferAction: Equatable, Sendable {
-    /// Origin and velocity use Vision coordinates. Magnitude is speed in normalized units per second.
-    /// Lead is the elapsed time since the first pre-contact threshold estimate, or zero if unavailable.
-    case impulseVector(origin: CGPoint, vector: CGVector, magnitude: Double, leadMs: Double)
-    case beginInk(routeID: String, strokeID: UInt64, point: InkStrokePoint)
-    case appendInk(routeID: String, strokeID: UInt64, point: InkStrokePoint)
-    case endInk(routeID: String, strokeID: UInt64)
-    case removeInk(routeID: String, strokeID: UInt64)
-    /// Positive deltas scroll upward. Deltas are in points and may be fractional.
-    case scroll(deltaY: Double)
-    case audioLevel(routeID: String, volume: Double, balance: Double)
-    case displayRoute(routeID: String, scale: Double, isolation: Double)
 }
 
 private let maximumSampleGapMs = 80.0
@@ -60,9 +46,9 @@ private extension CGRect {
     }
 }
 
-public struct AnticipatoryImpulseDetector: Sendable {
-    public static let sourceFeature = "hand.trajectory_impulse"
+// MARK: - 1. Anticipatory Continuous Impulse Detector (Open Feature Keys + Fidelity Spectrum)
 
+public struct AnticipatoryImpulseDetector: Sendable {
     public enum Phase: Equatable, Sendable {
         case idle
         case preparing
@@ -79,7 +65,7 @@ public struct AnticipatoryImpulseDetector: Sendable {
 
     private struct Sample: Sendable {
         let timeMs: Double
-        let wrist: CGPoint
+        let origin: CGPoint
         let tip: CGPoint
         let velocity: CGPoint
 
@@ -90,173 +76,258 @@ public struct AnticipatoryImpulseDetector: Sendable {
     public private(set) var prediction: Prediction?
     public let fidelityValue: Double
     public let anticipateAbortSafe: Bool
+    public let positionFeatureKey: String
+    public let tipFeatureKey: String
+    public let velocityFeatureKey: String
 
     private let preparationSpeed: Double
     private let contactSpeed: Double
+    private let restSpeed: Double
+    private let cooldownMs: Double
+    private let abortDecelerationRatio: Double
+    private let accelerationThreshold: Double
+
     private var sourceID: String?
+    private var lastFrameMs: Double?
     private var previous: Sample?
-    private var lastFrameTime: Double?
-    private var phasePeakSpeed = 0.0
-    private var preparation: Sample?
-    private var firstPredictionMs: Double?
+    private var preparationDirection: CGPoint?
+    private var firstLeadEstimateMs: Double?
     private var contactMs: Double?
     private var needsRest = false
 
-    /// Speed thresholds are in normalized Vision units per second.
     public init(
-        fidelityValue: Double = 0,
+        positionFeatureKey: String,
+        tipFeatureKey: String? = nil,
+        velocityFeatureKey: String? = nil,
+        fidelityValue: Double = 0.0,
         anticipateAbortSafe: Bool = true,
-        preparationSpeed: Double = 0.25,
-        contactSpeed: Double = 2.0
+        preparationSpeed: Double = 0.55,
+        contactSpeed: Double = 1.85,
+        restSpeed: Double = 0.35,
+        cooldownMs: Double = 140.0,
+        abortDecelerationRatio: Double = 0.85,
+        accelerationThreshold: Double = 4.0
     ) {
-        self.fidelityValue = fidelityValue.isFinite ? unitInterval(fidelityValue) : 0
+        self.positionFeatureKey = positionFeatureKey
+        self.tipFeatureKey = tipFeatureKey ?? positionFeatureKey
+        self.velocityFeatureKey = velocityFeatureKey ?? "\(positionFeatureKey).velocity"
+        self.fidelityValue = unitInterval(fidelityValue.isFinite ? fidelityValue : 0)
         self.anticipateAbortSafe = anticipateAbortSafe
-        self.preparationSpeed = preparationSpeed.isFinite && preparationSpeed > 0 && preparationSpeed < Double.greatestFiniteMagnitude / 2
-            ? preparationSpeed : 0.25
-        self.contactSpeed = contactSpeed.isFinite && contactSpeed > self.preparationSpeed
-            ? contactSpeed : max(2, self.preparationSpeed * 2)
-    }
-
-    /// Accepts existing compiled bindings while allowing a numeric fidelity override.
-    public init(transfer: CompiledBindingTransfer, fidelityValue: Double? = nil) {
-        let bindingFidelity: Double
-        switch transfer.fidelity {
-        case "actual": bindingFidelity = 0
-        case "intended": bindingFidelity = 1
-        default: bindingFidelity = 0.5
-        }
-        self.init(
-            fidelityValue: fidelityValue ?? bindingFidelity,
-            anticipateAbortSafe: transfer.anticipateAbortSafe
-        )
+        self.preparationSpeed = max(0.05, preparationSpeed)
+        self.contactSpeed = max(self.preparationSpeed + 0.1, contactSpeed)
+        self.restSpeed = max(0.05, min(restSpeed, self.preparationSpeed * 0.9))
+        self.cooldownMs = max(0, cooldownMs)
+        self.abortDecelerationRatio = unitInterval(abortDecelerationRatio)
+        self.accelerationThreshold = max(0.1, accelerationThreshold)
     }
 
     public mutating func reset() {
+        phase = .idle
+        prediction = nil
         sourceID = nil
+        lastFrameMs = nil
         previous = nil
-        lastFrameTime = nil
+        preparationDirection = nil
+        firstLeadEstimateMs = nil
         contactMs = nil
-        returnToIdle()
         needsRest = false
     }
 
-    /// Call for each 60-120 Hz frame. Supply a gaze or target point in the same normalized
-    /// Vision space as the hand. Convert screen-space gaze at the binding boundary.
-    public mutating func ingest(_ frame: DynamicsFrame, intendedTarget: CGPoint? = nil) -> DirectTransferAction? {
-        if sourceID != frame.sourceID {
+    /// Evaluates continuous 60-120 Hz kinematics from ANY open feature keys in `frame.allSignals()`
+    /// and emits an open-DATA `DirectPlaneAction` with `payload: .impulse(...)` at contact (zero false commit on abort).
+    public mutating func ingest(
+        _ frame: DynamicsFrame,
+        targetActionID: String,
+        bindingID: String = "",
+        intendedTarget: CGPoint? = nil
+    ) -> [DirectPlaneAction] {
+        let now = frame.timestampMs
+        guard now.isFinite else { return [] }
+        if sourceID != nil, sourceID != frame.sourceID {
             reset()
-            sourceID = frame.sourceID
         }
-        let time = frame.timestampMs
-        guard time.isFinite, lastFrameTime.map({ time > $0 }) ?? true else { return nil }
-        lastFrameTime = time
-        if let last = previous, time - last.timeMs > maximumSampleGapMs {
+        if let lastFrameMs, now <= lastFrameMs { return [] }
+        sourceID = frame.sourceID
+        let gap = lastFrameMs.map { now - $0 }
+        lastFrameMs = now
+
+        let signals = frame.allSignals()
+        guard case .vec2(let originPt)? = signals[positionFeatureKey], originPt.transferIsFinite else {
             interruptTracking()
+            return []
         }
-        guard let hand = frame.hand, hand.velocity.transferIsFinite, hand.velocity.transferLength.isFinite,
-              hand.wrist.transferIsFinite, hand.indexTip.transferIsFinite else {
+        let tipPt: CGPoint = {
+            if case .vec2(let t)? = signals[tipFeatureKey], t.transferIsFinite { return t }
+            return originPt
+        }()
+
+        if let gap, gap > maximumSampleGapMs {
             interruptTracking()
-            return nil
         }
 
-        let sample = Sample(timeMs: time, wrist: hand.wrist, tip: hand.indexTip, velocity: hand.velocity)
-        let last = previous
+        let velocity: CGPoint
+        if case .vec2(let explicitVel)? = signals[velocityFeatureKey], explicitVel.transferIsFinite, explicitVel.transferLength > 0 {
+            velocity = explicitVel
+        } else if let previous {
+            let elapsed = (now - previous.timeMs) / 1000
+            if elapsed > 0 {
+                let delta = originPt.displacement(from: previous.origin)
+                velocity = CGPoint(x: delta.x / elapsed, y: delta.y / elapsed)
+            } else {
+                velocity = .zero
+            }
+        } else {
+            velocity = .zero
+        }
+        guard velocity.transferIsFinite else {
+            interruptTracking()
+            return []
+        }
+
+        let sample = Sample(timeMs: now, origin: originPt, tip: tipPt, velocity: velocity)
+        let speed = sample.speed
+        let previousSample = previous
         previous = sample
 
-        if let contact = contactMs {
+        if phase == .peakContact {
             phase = .cooldown
-            guard time - contact >= 100, sample.speed < preparationSpeed else { return nil }
-            contactMs = nil
-            returnToIdle()
+        }
+
+        if phase == .cooldown {
+            let elapsed = contactMs.map { now - $0 } ?? cooldownMs
+            if elapsed >= cooldownMs && speed <= restSpeed {
+                returnToIdle()
+            }
+            return []
         }
 
         if needsRest {
-            needsRest = sample.speed >= preparationSpeed
-            return nil
+            if speed <= restSpeed { needsRest = false }
+            return []
+        }
+
+        let acceleration: Double
+        if let previousSample {
+            let elapsed = (now - previousSample.timeMs) / 1000
+            acceleration = elapsed > 0 ? (speed - previousSample.speed) / elapsed : 0
+        } else {
+            acceleration = 0
         }
 
         switch phase {
         case .idle:
-            guard sample.speed >= preparationSpeed, sample.speed < contactSpeed else { return nil }
-            preparation = sample
-            phase = .preparing
-            phasePeakSpeed = sample.speed
-            prediction = Prediction(vector: CGVector(dx: -sample.velocity.x, dy: -sample.velocity.y), estimatedLeadMs: nil)
-        case .preparing, .accelerating:
-            guard let start = preparation, let last else { return nil }
-            guard time - start.timeMs <= 500 else {
-                abort(atSpeed: sample.speed)
-                return nil
-            }
-
-            if phase == .preparing {
-                // Require a direction reversal and corroborating movement from the wrist or tip.
-                let wristMotion = sample.wrist.displacement(from: last.wrist)
-                let tipMotion = sample.tip.displacement(from: last.tip)
-                let reversed = sample.velocity.dot(start.velocity) < 0
-                let movingForward = wristMotion.dot(sample.velocity) > 0 || tipMotion.dot(sample.velocity) > 0
-                guard reversed && movingForward && sample.speed >= preparationSpeed else {
-                    let falling = sample.speed + preparationSpeed * 0.25 < phasePeakSpeed
-                    if anticipateAbortSafe && falling {
-                        abort(atSpeed: sample.speed)
-                    } else if sample.speed > 0 {
-                        phasePeakSpeed = max(phasePeakSpeed, sample.speed)
-                        prediction = Prediction(
-                            vector: CGVector(dx: -sample.velocity.x, dy: -sample.velocity.y),
-                            estimatedLeadMs: nil
-                        )
-                    }
-                    return nil
-                }
-                phase = .accelerating
-                phasePeakSpeed = sample.speed
-            } else if anticipateAbortSafe && sample.velocity.dot(start.velocity) >= 0 {
-                abort(atSpeed: sample.speed)
-                return nil
-            }
-
-            if sample.speed < contactSpeed && anticipateAbortSafe &&
-                sample.speed + preparationSpeed * 0.25 < phasePeakSpeed {
-                abort(atSpeed: sample.speed)
-                return nil
-            }
-
-            phasePeakSpeed = max(phasePeakSpeed, sample.speed)
-            let vector = outputVector(for: sample, target: intendedTarget)
-            if sample.speed >= contactSpeed {
-                let leadMs = firstPredictionMs.map { time - $0 } ?? 0
-                phase = .peakContact
-                self.contactMs = time
-                preparation = nil
-                firstPredictionMs = nil
+            if speed >= preparationSpeed {
+                phase = .preparing
+                preparationDirection = CGPoint(x: velocity.x / speed, y: velocity.y / speed)
                 prediction = nil
-                return .impulseVector(origin: sample.tip, vector: vector, magnitude: sample.speed, leadMs: leadMs)
+                firstLeadEstimateMs = nil
             }
+            return []
 
-            let speedChange = sample.speed - last.speed
-            let projectedMs = speedChange > 0 ? (contactSpeed - sample.speed) / speedChange * (time - last.timeMs) : .infinity
-            let leadMs = projectedMs <= 100 ? projectedMs : nil
-            if leadMs != nil && firstPredictionMs == nil {
-                firstPredictionMs = time
+        case .preparing:
+            if speed < restSpeed {
+                returnToIdle()
+                return []
             }
-            prediction = Prediction(vector: vector, estimatedLeadMs: leadMs)
+            guard let previousSample else { return [] }
+            let reversed = preparationDirection.map { velocity.dot($0) < 0 } ?? false
+            let acceleratingForward = speed >= contactSpeed ||
+                (reversed && speed >= preparationSpeed) ||
+                (acceleration >= accelerationThreshold && speed > previousSample.speed)
+            if acceleratingForward {
+                phase = .accelerating
+                updatePrediction(for: sample, acceleration: acceleration, target: intendedTarget)
+                return checkContact(sample: sample, previous: previousSample, targetActionID: targetActionID, bindingID: bindingID, target: intendedTarget)
+            }
+            if speed < previousSample.speed * abortDecelerationRatio {
+                returnToIdle()
+                needsRest = true
+            }
+            return []
+
+        case .accelerating:
+            guard let previousSample else {
+                returnToIdle()
+                return []
+            }
+            let reversed = velocity.dot(previousSample.velocity) <= 0
+            if speed < restSpeed {
+                returnToIdle()
+                needsRest = true
+                return []
+            }
+            if reversed {
+                if speed >= preparationSpeed {
+                    preparationDirection = CGPoint(x: -velocity.x / speed, y: -velocity.y / speed)
+                    firstLeadEstimateMs = nil
+                    updatePrediction(for: sample, acceleration: acceleration, target: intendedTarget)
+                    return checkContact(sample: sample, previous: previousSample, targetActionID: targetActionID, bindingID: bindingID, target: intendedTarget)
+                }
+                returnToIdle()
+                needsRest = true
+                return []
+            }
+            if anticipateAbortSafe && speed < contactSpeed && speed < previousSample.speed * abortDecelerationRatio {
+                returnToIdle()
+                needsRest = true
+                return []
+            }
+            updatePrediction(for: sample, acceleration: acceleration, target: intendedTarget)
+            return checkContact(sample: sample, previous: previousSample, targetActionID: targetActionID, bindingID: bindingID, target: intendedTarget)
+
         case .peakContact, .cooldown:
-            break
+            return []
         }
-        return nil
+    }
+
+    private mutating func updatePrediction(for sample: Sample, acceleration: Double, target: CGPoint?) {
+        let vector = outputVector(for: sample, target: target)
+        let leadMs: Double?
+        if sample.speed >= contactSpeed {
+            leadMs = 0
+        } else if acceleration > 0 {
+            leadMs = ((contactSpeed - sample.speed) / acceleration) * 1000
+            if firstLeadEstimateMs == nil { firstLeadEstimateMs = sample.timeMs }
+        } else {
+            leadMs = nil
+        }
+        prediction = Prediction(vector: vector, estimatedLeadMs: leadMs)
+    }
+
+    private mutating func checkContact(
+        sample: Sample,
+        previous: Sample,
+        targetActionID: String,
+        bindingID: String,
+        target: CGPoint?
+    ) -> [DirectPlaneAction] {
+        guard sample.speed >= contactSpeed else { return [] }
+        if anticipateAbortSafe && sample.speed < previous.speed * abortDecelerationRatio {
+            returnToIdle()
+            needsRest = true
+            return []
+        }
+        let vector = outputVector(for: sample, target: target)
+        let lead = firstLeadEstimateMs.map { max(0, sample.timeMs - $0) } ?? 0
+        phase = .peakContact
+        contactMs = sample.timeMs
+        prediction = Prediction(vector: vector, estimatedLeadMs: 0)
+        return [
+            DirectPlaneAction(
+                actionID: targetActionID,
+                phase: "trigger",
+                payload: .impulse(origin: sample.origin, vector: vector, magnitude: sample.speed, leadMs: lead),
+                bindingID: bindingID
+            )
+        ]
     }
 
     private mutating func returnToIdle() {
         phase = .idle
         prediction = nil
-        preparation = nil
-        firstPredictionMs = nil
-        phasePeakSpeed = 0
-    }
-
-    private mutating func abort(atSpeed speed: Double) {
-        returnToIdle()
-        needsRest = speed >= preparationSpeed
+        preparationDirection = nil
+        firstLeadEstimateMs = nil
+        contactMs = nil
     }
 
     private mutating func interruptTracking() {
@@ -283,9 +354,9 @@ public struct AnticipatoryImpulseDetector: Sendable {
     }
 }
 
-public struct ContinuousInkTransfer: Sendable {
-    public static let targetAction = "overlay.ink_stroke"
+// MARK: - 2. Continuous Reversible Ink Transfer (Open Feature Key -> Open DirectPlaneAction)
 
+public struct ContinuousInkTransfer: Sendable {
     private struct Stroke: Sendable {
         let routeID: String
         let id: UInt64
@@ -306,7 +377,7 @@ public struct ContinuousInkTransfer: Sendable {
     private var lastFrameTime: Double?
     private var nextID: UInt64 = 1
     private var sourceID: String?
-    private var lastInput: DirectTransferInput?
+    private var lastFeatureKey: String?
     private var lastBounds: CGRect?
 
     public init(transfer: CompiledBindingTransfer = .init(), undoLimit: Int = 64) {
@@ -314,104 +385,157 @@ public struct ContinuousInkTransfer: Sendable {
         self.undoLimit = max(0, undoLimit)
     }
 
-    /// Streams points into the caller's overlay. Route IDs are opaque capability addresses.
-    /// Stroke IDs are local to this transfer. Keep it alive for the life of the overlay stream.
-    /// A source or destination change, tracking gap, or release ends the current stroke.
+    /// Streams smoothed points from ANY 2D feature key in `frame.allSignals()` into ANY `targetActionID` / `routeID`.
     public mutating func ingest(
         _ frame: DynamicsFrame,
-        input: DirectTransferInput,
+        featureKey: String,
+        targetActionID: String,
+        bindingID: String = "",
         engaged: Bool,
         routeID: String,
-        screenBounds: CGRect
-    ) -> [DirectTransferAction] {
-        var actions: [DirectTransferAction] = []
+        screenBounds: CGRect,
+        isScreenSpace: Bool = false
+    ) -> [DirectPlaneAction] {
+        var actions: [DirectPlaneAction] = []
         let time = frame.timestampMs
         guard time.isFinite else { return [] }
         if sourceID == frame.sourceID, let lastFrameTime, time <= lastFrameTime { return [] }
-        if sourceID != frame.sourceID || lastInput != input || active?.routeID != routeID ||
-            lastBounds != screenBounds || lastSample.map({ time - $0.time > maximumSampleGapMs }) == true {
-            if let ended = finish() { actions.append(ended) }
+
+        let gap = lastFrameTime.map { time - $0 }
+        let inputChanged = sourceID != nil && (
+            sourceID != frame.sourceID || lastFeatureKey != featureKey || lastBounds != screenBounds
+        )
+        let routeChanged = active.map { $0.routeID != routeID } ?? false
+        if inputChanged || routeChanged || (gap.map { $0 > maximumSampleGapMs } ?? false) {
+            if let closed = finishActiveStroke(targetActionID: targetActionID, bindingID: bindingID) {
+                actions.append(closed)
+            }
+            lastSample = nil
         }
+
         sourceID = frame.sourceID
+        lastFeatureKey = featureKey
+        lastBounds = screenBounds
         lastFrameTime = time
 
-        guard engaged, !routeID.isEmpty, screenBounds.isUsableTransferBounds else {
-            if let ended = finish() { actions.append(ended) }
-            return actions
-        }
-
-        let raw: CGPoint?
-        switch input {
-        case .hand:
-            if let tip = frame.hand?.indexTip, tip.transferIsFinite {
-                raw = DirectPlaneMapper.mapNormalizedToScreen(tip, screenBounds: screenBounds, transfer: transfer)
-            } else {
-                raw = nil
+        guard engaged, let rawPoint = rawPosition(from: frame, featureKey: featureKey, in: screenBounds, isScreenSpace: isScreenSpace) else {
+            if let closed = finishActiveStroke(targetActionID: targetActionID, bindingID: bindingID) {
+                actions.append(closed)
             }
-        case .gaze:
-            raw = frame.face?.gazeScreenPoint
-        }
-        guard let raw, raw.transferIsFinite else {
-            if let ended = finish() { actions.append(ended) }
+            lastSample = nil
             return actions
         }
-        let position = CGPoint(
-            x: min(screenBounds.maxX, max(screenBounds.minX, raw.x)),
-            y: min(screenBounds.maxY, max(screenBounds.minY, raw.y))
-        )
 
-        lastInput = input
-        lastBounds = screenBounds
-        let point = InkStrokePoint(position: smooth(position, at: time), timestampMs: time)
+        let smoothed = smooth(rawPoint, at: time)
         if let active {
-            actions.append(.appendInk(routeID: active.routeID, strokeID: active.id, point: point))
+            actions.append(DirectPlaneAction(
+                actionID: targetActionID,
+                phase: "append",
+                payload: .vec2(smoothed),
+                bindingID: bindingID,
+                routeID: active.routeID,
+                metadata: ["stroke_id": Double(active.id), "timestamp_ms": time]
+            ))
         } else {
             let stroke = Stroke(routeID: routeID, id: nextID)
-            nextID += 1
+            nextID &+= 1
             active = stroke
-            actions.append(.beginInk(routeID: routeID, strokeID: stroke.id, point: point))
+            actions.append(DirectPlaneAction(
+                actionID: targetActionID,
+                phase: "begin",
+                payload: .vec2(smoothed),
+                bindingID: bindingID,
+                routeID: stroke.routeID,
+                metadata: ["stroke_id": Double(stroke.id), "timestamp_ms": time]
+            ))
         }
         return actions
     }
 
-    /// Commits the current stroke and clears its filter so the next stroke starts at the input point.
-    public mutating func finish() -> DirectTransferAction? {
+    public mutating func cancelActiveStroke(targetActionID: String, bindingID: String = "") -> DirectPlaneAction? {
+        guard let stroke = active else { return nil }
+        active = nil
         lastSample = nil
+        return DirectPlaneAction(
+            actionID: targetActionID,
+            phase: "remove",
+            payload: .discrete("cancel"),
+            bindingID: bindingID,
+            routeID: stroke.routeID,
+            metadata: ["stroke_id": Double(stroke.id)]
+        )
+    }
+
+    public mutating func undo(targetActionID: String, bindingID: String = "") -> DirectPlaneAction? {
+        if let cancelled = cancelActiveStroke(targetActionID: targetActionID, bindingID: bindingID) {
+            return cancelled
+        }
+        guard let stroke = completed.popLast() else { return nil }
+        return DirectPlaneAction(
+            actionID: targetActionID,
+            phase: "remove",
+            payload: .discrete("undo"),
+            bindingID: bindingID,
+            routeID: stroke.routeID,
+            metadata: ["stroke_id": Double(stroke.id)]
+        )
+    }
+
+    public var undoCount: Int { completed.count + (active == nil ? 0 : 1) }
+
+    public mutating func reset() {
+        completed.removeAll()
+        active = nil
+        lastSample = nil
+        lastFrameTime = nil
+        sourceID = nil
+        lastFeatureKey = nil
+        lastBounds = nil
+    }
+
+    private mutating func finishActiveStroke(targetActionID: String, bindingID: String) -> DirectPlaneAction? {
         guard let stroke = active else { return nil }
         active = nil
         if undoLimit > 0 {
-            if completed.count == undoLimit { completed.removeFirst() }
             completed.append(stroke)
+            if completed.count > undoLimit {
+                completed.removeFirst(completed.count - undoLimit)
+            }
         }
-        return .endInk(routeID: stroke.routeID, strokeID: stroke.id)
+        return DirectPlaneAction(
+            actionID: targetActionID,
+            phase: "end",
+            payload: .discrete("end"),
+            bindingID: bindingID,
+            routeID: stroke.routeID,
+            metadata: ["stroke_id": Double(stroke.id)]
+        )
     }
 
-    /// Removes an in-progress stroke from its original route.
-    public mutating func cancel() -> DirectTransferAction? {
-        lastSample = nil
-        guard let stroke = active else { return nil }
-        active = nil
-        return .removeInk(routeID: stroke.routeID, strokeID: stroke.id)
+    private func rawPosition(from frame: DynamicsFrame, featureKey: String, in bounds: CGRect, isScreenSpace: Bool) -> CGPoint? {
+        guard bounds.isUsableTransferBounds,
+              case .vec2(let pt)? = frame.allSignals()[featureKey],
+              pt.transferIsFinite else { return nil }
+        if isScreenSpace {
+            return CGPoint(
+                x: min(bounds.maxX, max(bounds.minX, pt.x)),
+                y: min(bounds.maxY, max(bounds.minY, pt.y))
+            )
+        }
+        return DirectPlaneMapper.mapNormalizedToScreen(pt, screenBounds: bounds, transfer: transfer)
     }
 
-    /// Undo first removes the in-progress stroke, then removes completed strokes in reverse order.
-    public mutating func undo() -> DirectTransferAction? {
-        if let canceled = cancel() { return canceled }
-        guard let stroke = completed.popLast() else { return nil }
-        return .removeInk(routeID: stroke.routeID, strokeID: stroke.id)
-    }
-
-    /// One Euro filter: smooth the raw derivative, then adapt the position cutoff to motion speed.
     private mutating func smooth(_ raw: CGPoint, at time: Double) -> CGPoint {
         guard let previous = lastSample else {
             lastSample = Sample(time: time, raw: raw, filtered: raw, derivative: .zero)
             return raw
         }
         let elapsed = (time - previous.time) / 1000
+        guard elapsed > 0 else { return previous.filtered }
         let delta = raw.displacement(from: previous.raw)
-        let velocity = CGPoint(x: Double(delta.x) / elapsed, y: Double(delta.y) / elapsed)
+        let instantaneous = CGPoint(x: delta.x / elapsed, y: delta.y / elapsed)
         let derivative = previous.derivative.blended(
-            toward: velocity,
+            toward: instantaneous,
             fraction: smoothingAlpha(cutoffHz: 1, elapsedSeconds: elapsed)
         )
         let cutoff = max(0.01, transfer.minCutoffHz) + max(0, transfer.beta) * derivative.transferLength
@@ -424,18 +548,15 @@ public struct ContinuousInkTransfer: Sendable {
     }
 }
 
-public struct ContinuousScrollAndPerceptionTransfer: Sendable {
-    public static let scrollTargetAction = "os.scroll"
-    public static let audioTargetAction = "perception.audio_level"
-    public static let displayTargetAction = "perception.display_route"
+// MARK: - 3. Continuous Scroll & Perception Level Transfer (Open Feature Keys -> Open DirectPlaneAction)
 
+public struct ContinuousScrollAndPerceptionTransfer: Sendable {
     public struct Levels: Equatable, Sendable {
         public let volume: Double
         public let balance: Double
         public let scale: Double
         public let isolation: Double
 
-        /// Volume and isolation are fractions, balance spans -1 to 1, and scale is a positive multiplier.
         public init(volume: Double, balance: Double, scale: Double, isolation: Double) {
             self.volume = volume.isFinite ? unitInterval(volume) : 0
             self.balance = balance.isFinite ? min(1, max(-1, balance)) : 0
@@ -460,124 +581,210 @@ public struct ContinuousScrollAndPerceptionTransfer: Sendable {
     private var routes = Routes()
     private var sourceID: String?
     private var lastTime: Double?
-    private var lastScrollInput: DirectTransferInput?
-    private var lastGaze: CGFloat?
-    private var lastGazeBounds: CGRect?
+    private var lastFeatureKey: String?
+    private var lastPositionY: CGFloat?
+    private var lastBounds: CGRect?
     private var filteredVelocity = 0.0
     private var accumulatedScroll = 0.0
     private var tickElapsed = 0.0
     private var levelElapsed = 0.0
 
-    public init(initialLevels: Levels, scrollPointsPerUnit: Double = 800, scrollDeadzone: Double = 0.02) {
+    public init(
+        initialLevels: Levels = Levels(volume: 0.7, balance: 0, scale: 1, isolation: 0),
+        scrollPointsPerUnit: Double = 420,
+        scrollDeadzone: Double = 0.08
+    ) {
         self.levels = initialLevels
-        self.scrollPointsPerUnit = scrollPointsPerUnit.isFinite ? scrollPointsPerUnit : 800
-        self.scrollDeadzone = scrollDeadzone.isFinite ? max(0, scrollDeadzone) : 0.02
+        self.scrollPointsPerUnit = max(1, scrollPointsPerUnit)
+        self.scrollDeadzone = max(0, scrollDeadzone)
     }
 
-    /// Scroll input is engaged while a source is selected. Gaze is differentiated in Quartz
-    /// coordinates and normalized by the supplied bounds. Targets come from the active binding.
-    /// Level changes and scroll deltas are coalesced at 60 Hz. Route changes replay current
-    /// levels immediately so a handoff preserves the ongoing adjustment. Omit routes to keep
-    /// the current destinations, or pass empty routes to stop sending perception commands.
+    public mutating func reset() {
+        sourceID = nil
+        lastTime = nil
+        lastFeatureKey = nil
+        lastPositionY = nil
+        lastBounds = nil
+        filteredVelocity = 0
+        accumulatedScroll = 0
+        tickElapsed = 0
+        levelElapsed = 0
+    }
+
+    /// Evaluates continuous scroll from ANY velocity/position feature key AND smooth perception level controls.
+    /// Emits open-DATA `DirectPlaneAction`s with caller-supplied DATA `targetActionID`s (zero hardcoded strings!).
     public mutating func ingest(
         _ frame: DynamicsFrame,
-        scrollInput: DirectTransferInput? = nil,
-        gazeBounds: CGRect? = nil,
+        scrollFeatureKey: String? = nil,
+        scrollIsScreenSpace: Bool = false,
+        scrollTargetActionID: String = "os.scroll",
+        scrollEngaged: Bool = false,
+        screenBounds: CGRect = CGRect(x: 0, y: 0, width: 1440, height: 900),
         targetLevels: Levels? = nil,
-        routes requestedRoutes: Routes? = nil
-    ) -> [DirectTransferAction] {
-        let time = frame.timestampMs
-        guard time.isFinite else { return [] }
-        let sourceChanged = sourceID != frame.sourceID
-        let deltaMs = lastTime.map { time - $0 } ?? 0
-        guard sourceChanged || deltaMs > 0 else { return [] }
+        routes: Routes? = nil,
+        audioTargetActionID: String = "perception.audio_level",
+        displayTargetActionID: String = "perception.display_route",
+        bindingID: String = ""
+    ) -> [DirectPlaneAction] {
+        let now = frame.timestampMs
+        guard now.isFinite else { return [] }
+        if sourceID != nil, sourceID != frame.sourceID {
+            clearScrollState()
+            lastTime = nil
+        }
+        if let lastTime, now <= lastTime { return [] }
+
+        let gapMs = lastTime.map { now - $0 }
         sourceID = frame.sourceID
-        lastTime = time
+        lastTime = now
 
-        let continuous = !sourceChanged && deltaMs <= maximumSampleGapMs
-        let elapsed = continuous ? deltaMs / 1000 : 0
-        if !continuous {
-            tickElapsed = 0
-            levelElapsed = 0
-        }
-        if !continuous || scrollInput != lastScrollInput || gazeBounds != lastGazeBounds {
-            resetScroll()
-        }
-        let rawVelocity = verticalVelocity(frame, input: scrollInput, bounds: gazeBounds, elapsed: elapsed)
-        lastScrollInput = scrollInput
-        lastGazeBounds = gazeBounds
+        var actions: [DirectPlaneAction] = []
+        let elapsedSeconds = gapMs.map { $0 <= maximumSampleGapMs ? $0 / 1000 : 0 } ?? 0
 
-        if let rawVelocity, rawVelocity.isFinite {
-            let velocity = abs(rawVelocity) <= scrollDeadzone ? 0 : rawVelocity
-            let alpha = smoothingAlpha(cutoffHz: 12, elapsedSeconds: elapsed)
-            filteredVelocity += alpha * (velocity - filteredVelocity)
-            accumulatedScroll += filteredVelocity * elapsed * scrollPointsPerUnit
+        if let scrollFeatureKey, scrollEngaged {
+            if let scroll = stepScroll(
+                frame: frame,
+                featureKey: scrollFeatureKey,
+                isScreenSpace: scrollIsScreenSpace,
+                screenBounds: screenBounds,
+                elapsedSeconds: elapsedSeconds,
+                targetActionID: scrollTargetActionID,
+                bindingID: bindingID
+            ) {
+                actions.append(scroll)
+            }
         } else {
-            filteredVelocity = 0
-            accumulatedScroll = 0
+            clearScrollState()
         }
 
-        let previous = levels
-        var actions: [DirectTransferAction] = []
-        let interval = 1.0 / 60
-        tickElapsed += elapsed
-        levelElapsed += elapsed
-        if tickElapsed + 1e-9 >= interval {
-            if abs(accumulatedScroll) >= 0.001 && accumulatedScroll.isFinite {
-                actions.append(.scroll(deltaY: accumulatedScroll))
+        let previousRoutes = self.routes
+        if let routes { self.routes = routes }
+
+        let audioChanged = self.routes.audio != previousRoutes.audio && self.routes.audio != nil
+        let displayChanged = self.routes.display != previousRoutes.display && self.routes.display != nil
+        let previousLevels = levels
+
+        if let targetLevels {
+            let alpha = elapsedSeconds > 0 ? smoothingAlpha(cutoffHz: 10, elapsedSeconds: elapsedSeconds) : 1
+            levels = Levels(
+                volume: levels.volume + (targetLevels.volume - levels.volume) * alpha,
+                balance: levels.balance + (targetLevels.balance - levels.balance) * alpha,
+                scale: levels.scale + (targetLevels.scale - levels.scale) * alpha,
+                isolation: levels.isolation + (targetLevels.isolation - levels.isolation) * alpha
+            )
+        }
+
+        let audioMoved = abs(levels.volume - previousLevels.volume) > 0.001 || abs(levels.balance - previousLevels.balance) > 0.001
+        let displayMoved = abs(levels.scale - previousLevels.scale) > 0.001 || abs(levels.isolation - previousLevels.isolation) > 0.001
+        let routeSwitched = audioChanged || displayChanged
+        levelElapsed += elapsedSeconds
+        let emitLevels = routeSwitched || levelElapsed >= (1.0 / 60.0) - 0.0005
+
+        if emitLevels {
+            if let audioRoute = self.routes.audio, audioChanged || audioMoved {
+                actions.append(DirectPlaneAction(
+                    actionID: audioTargetActionID,
+                    phase: "state",
+                    payload: .stream(id: audioRoute, values: [levels.volume, levels.balance]),
+                    bindingID: bindingID,
+                    routeID: audioRoute,
+                    metadata: ["volume": levels.volume, "balance": levels.balance]
+                ))
             }
-            accumulatedScroll = 0
-            let alpha = smoothingAlpha(cutoffHz: 8, elapsedSeconds: levelElapsed)
-            levelElapsed = 0
-            if let targetLevels {
-                levels = Levels(
-                    volume: previous.volume + alpha * (targetLevels.volume - previous.volume),
-                    balance: previous.balance + alpha * (targetLevels.balance - previous.balance),
-                    scale: previous.scale + alpha * (targetLevels.scale - previous.scale),
-                    isolation: previous.isolation + alpha * (targetLevels.isolation - previous.isolation)
-                )
+            if let displayRoute = self.routes.display, displayChanged || displayMoved {
+                actions.append(DirectPlaneAction(
+                    actionID: displayTargetActionID,
+                    phase: "state",
+                    payload: .stream(id: displayRoute, values: [levels.scale, levels.isolation]),
+                    bindingID: bindingID,
+                    routeID: displayRoute,
+                    metadata: ["scale": levels.scale, "isolation": levels.isolation]
+                ))
             }
-            tickElapsed = max(0, tickElapsed - interval)
-            if tickElapsed >= interval {
-                tickElapsed.formTruncatingRemainder(dividingBy: interval)
+            if routeSwitched || audioMoved || displayMoved {
+                levelElapsed = 0
             }
         }
 
-        let newRoutes = requestedRoutes ?? routes
-        if let audio = newRoutes.audio, !audio.isEmpty,
-           audio != routes.audio || levels.volume != previous.volume || levels.balance != previous.balance {
-            actions.append(.audioLevel(routeID: audio, volume: levels.volume, balance: levels.balance))
-        }
-        if let display = newRoutes.display, !display.isEmpty,
-           display != routes.display || levels.scale != previous.scale || levels.isolation != previous.isolation {
-            actions.append(.displayRoute(routeID: display, scale: levels.scale, isolation: levels.isolation))
-        }
-        routes = newRoutes
         return actions
     }
 
-    public mutating func resetScroll() {
-        lastGaze = nil
-        filteredVelocity = 0
-        accumulatedScroll = 0
-    }
+    private mutating func stepScroll(
+        frame: DynamicsFrame,
+        featureKey: String,
+        isScreenSpace: Bool,
+        screenBounds: CGRect,
+        elapsedSeconds: Double,
+        targetActionID: String,
+        bindingID: String
+    ) -> DirectPlaneAction? {
+        if lastFeatureKey != featureKey || lastBounds != screenBounds || elapsedSeconds == 0 {
+            clearScrollState()
+        }
+        lastFeatureKey = featureKey
+        lastBounds = screenBounds
 
-    private mutating func verticalVelocity(
-        _ frame: DynamicsFrame, input: DirectTransferInput?, bounds: CGRect?, elapsed: Double
-    ) -> Double? {
-        switch input {
-        case .some(.hand):
-            return frame.hand.map { Double($0.velocity.y) }
-        case .some(.gaze):
-            let previous = lastGaze
-            lastGaze = nil
-            guard let bounds, bounds.isUsableTransferBounds,
-                  let point = frame.face?.gazeScreenPoint, point.transferIsFinite else { return nil }
-            lastGaze = point.y
-            guard let previous, elapsed > 0 else { return nil }
-            return Double(previous - point.y) / Double(bounds.height) / elapsed
-        case .none:
+        let signals = frame.allSignals()
+        let rawVelocity: Double?
+        switch signals[featureKey] {
+        case .scalar(let s) where s.isFinite:
+            rawVelocity = s
+        case .vec2(let pt) where pt.transferIsFinite:
+            if isScreenSpace {
+                guard screenBounds.isUsableTransferBounds else {
+                    clearScrollState()
+                    return nil
+                }
+                let previous = lastPositionY
+                lastPositionY = pt.y
+                if let previous, elapsedSeconds > 0 {
+                    rawVelocity = Double(previous - pt.y) / Double(screenBounds.height) / elapsedSeconds
+                } else {
+                    rawVelocity = nil
+                }
+            } else {
+                // Normalized velocity vector directly (e.g. hand.velocity) or position delta
+                rawVelocity = Double(pt.y)
+            }
+        default:
+            clearScrollState()
             return nil
         }
+
+        guard let rawVelocity, rawVelocity.isFinite else { return nil }
+        guard elapsedSeconds > 0 else { return nil }
+
+        let alpha = smoothingAlpha(cutoffHz: 12, elapsedSeconds: elapsedSeconds)
+        filteredVelocity += (rawVelocity - filteredVelocity) * alpha
+        if abs(filteredVelocity) < scrollDeadzone {
+            filteredVelocity = 0
+            accumulatedScroll = 0
+            return nil
+        }
+
+        let trimmed = filteredVelocity > 0 ? filteredVelocity - scrollDeadzone : filteredVelocity + scrollDeadzone
+        accumulatedScroll += trimmed * scrollPointsPerUnit * elapsedSeconds
+        tickElapsed += elapsedSeconds
+        guard tickElapsed >= (1.0 / 60.0) - 0.0005, abs(accumulatedScroll) >= 0.01 else { return nil }
+
+        let delta = accumulatedScroll
+        accumulatedScroll = 0
+        tickElapsed = 0
+        return DirectPlaneAction(
+            actionID: targetActionID,
+            phase: "trigger",
+            payload: .scalar(delta),
+            bindingID: bindingID,
+            metadata: ["delta_y": delta]
+        )
+    }
+
+    private mutating func clearScrollState() {
+        lastFeatureKey = nil
+        lastPositionY = nil
+        lastBounds = nil
+        filteredVelocity = 0
+        accumulatedScroll = 0
+        tickElapsed = 0
     }
 }

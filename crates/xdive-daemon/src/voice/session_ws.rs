@@ -3465,6 +3465,9 @@ fn handle_text_frame(
                 }
             }
             send_raw_json(tx, &created_env);
+            if sess.is_owner {
+                crate::user_settings::send_initial(state, &sess.session_id, rpc_tx);
+            }
             // Every sticker, once. After this only changes are sent.
             for row in state.sticker_rows() {
                 let _ = rpc_tx.send(crate::computer_rpc::make_rpc_envelope("sticker.show", Some(&sess.session_id), row));
@@ -4248,6 +4251,10 @@ fn handle_text_frame(
                 let h = data.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
                 sess.screen.take_from(&sess.session_id, |hub| hub.update_frame_meta(seq as u32, w, h));
             }
+        }
+
+        "user_settings.report" if sess.is_owner && !sess.is_desk && sess.session_open => {
+            crate::user_settings::report(state, &sess.session_id, data);
         }
 
         "client.state" => {

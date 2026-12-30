@@ -7,21 +7,24 @@ import Foundation
 import SharedCameraBus
 import XdiveCore
 
-/// Live 60 Hz Hardware-Speed Direct Plane runtime + Dynamic `capabilities.v1` telemetry hub.
+/// Live 60 Hz Hardware-Speed Direct Plane runtime + Open-DATA Actuator & Dynamic Capability Registry (`capabilities.v1`).
 ///
-/// - Executes active `CompiledBinding` rules directly from `VisionMultimodalTracker`'s `.userInteractive` queue
-///   into macOS `CGEvent`s (zero LLM in the loop, zero main-thread lag).
-/// - Accepts frames from ANY discovered `xdive.visual-source.v1` / `SharedCameraBus` visual source
-///   (Mac built-in camera, Continuity iPhone/iPad, external/room cameras per `camera-bus.json`).
-/// - Wrapped unconditionally by `WindowPolicyStore`, physical-mouse yield (`600 ms`), and instant `Esc×2` stop.
-/// - Publishes honest 7-state runtime telemetry (`Unavailable | Available | Enabled | Tracking | Recognizing | Acting | Interrupted`)
-///   with ZERO fake decorative motion when idle.
+/// - Evaluates ANY open-DATA `CompiledBinding` via `DirectPlaneMapper` (zero hardcoded feature/action pairs).
+/// - Dispatches open-DATA `DirectPlaneAction`s through a dynamically registered `[String: ActuatorHandler]` table.
+/// - Forwards active unbound signals to Fast Intelligence (`POST /v1/intentions`) for automatic reversible binding compilation.
+/// - Dynamically assembles `capabilities: [CapabilityDescriptor]` from open registered providers + remote `/v1/capabilities`
+///   so `LiveCapabilitiesStripView` renders 100% from DATA with ZERO hardcoded capability IDs or labels!
 @MainActor
 public final class DirectPlaneRuntime: ObservableObject {
     public static let shared = DirectPlaneRuntime()
 
+    public typealias ActuatorHandler = @Sendable (DirectPlaneAction) throws -> Bool
+    public typealias CapabilityProvider = @MainActor () -> [CapabilityDescriptor]
+    public typealias CapabilityToggleHandler = @MainActor (_ capabilityID: String, _ wantOn: Bool) -> Void
+
     @Published public private(set) var directControlEnabled: Bool = true
     @Published public private(set) var bindings: [CompiledBinding] = CompiledBindingStore.shared.current.bindings
+    @Published public private(set) var capabilities: [CapabilityDescriptor] = []
     @Published public private(set) var handTelemetry: CapabilityTelemetryState = .available
     @Published public private(set) var faceEyesTelemetry: CapabilityTelemetryState = .available
     @Published public private(set) var handOffset: CGPoint = .zero
@@ -34,6 +37,7 @@ public final class DirectPlaneRuntime: ObservableObject {
         let lock = NSLock()
         let mapper = DirectPlaneMapper()
         let poster = CGEventPoster()
+        var actuators: [String: ActuatorHandler] = [:]
         var enabled: Bool = true
         var trackHands: Bool = false
         var trackFace: Bool = false
@@ -46,9 +50,13 @@ public final class DirectPlaneRuntime: ObservableObject {
         var lastRecognizeMs: Double = 0
         var lastEscPressMs: Double = 0
         var stopGeneration: UInt64 = 0
+        var lastUnboundReportByKey: [String: Double] = [:]
     }
 
     private let hot = HotBox()
+    private var capabilityProviders: [(id: String, provide: CapabilityProvider)] = []
+    private var remoteCapabilities: [CapabilityDescriptor] = []
+    private var toggleHandlers: [String: CapabilityToggleHandler] = [:]
     private var bindingObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
     private var escMonitor: Any?
@@ -56,6 +64,7 @@ public final class DirectPlaneRuntime: ObservableObject {
 
     private init() {
         refreshScreenBounds()
+        registerDefaultOSActuators()
         bindingObserver = NotificationCenter.default.addObserver(
             forName: CompiledBindingStore.didChangeNotification,
             object: nil,
@@ -68,11 +77,161 @@ public final class DirectPlaneRuntime: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refreshScreenBounds() }
+            Task { @MainActor [weak self] in
+                self?.refreshScreenBounds()
+                self?.refreshCapabilities()
+            }
         }
     }
 
-    /// Connects the 60 Hz hardware-speed pipeline to `VisionMultimodalTracker.shared` and installs global `Esc×2` stop.
+    // MARK: - Open-DATA Actuator Registration
+
+    public func registerActuator(actionID: String, handler: @escaping ActuatorHandler) {
+        hot.lock.lock()
+        hot.actuators[actionID] = handler
+        hot.lock.unlock()
+    }
+
+    /// Evaluates ANY discrete gesture/signal (`<modality>.<key>` or `<key>`) against active open-DATA `CompiledBinding`s
+    /// and dispatches through the open `[String: ActuatorHandler]` table (zero hardcoded gesture-to-action switches).
+    @discardableResult
+    public func dispatchDiscreteSignal(modality: String, key: String, confidence: Double = 1.0) -> Bool {
+        let activeBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let compoundKey = "\(modality).\(key)"
+        hot.lock.lock()
+        let enabled = hot.enabled
+        let matched = hot.bindings.filter { binding in
+            guard binding.enabled else { return false }
+            if let filter = binding.windowBundleFilter, !filter.isEmpty,
+               filter.caseInsensitiveCompare(activeBundleID ?? "") != .orderedSame {
+                return false
+            }
+            return binding.sourceFeature == compoundKey || binding.sourceFeature == key
+        }
+        let actuators = hot.actuators
+        hot.lock.unlock()
+        guard enabled, !matched.isEmpty else { return false }
+
+        var dispatched = false
+        for binding in matched {
+            guard let handler = actuators[binding.targetAction] else { continue }
+            let action = DirectPlaneAction(
+                actionID: binding.targetAction,
+                phase: "fire",
+                payload: .discrete(key),
+                bindingID: binding.id,
+                metadata: ["confidence": confidence]
+            )
+            if (try? handler(action)) == true {
+                dispatched = true
+            }
+        }
+        if dispatched {
+            let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
+            hot.lock.lock()
+            hot.lastActMs = nowMs
+            hot.lock.unlock()
+        }
+        return dispatched
+    }
+
+    private func registerDefaultOSActuators() {
+        let poster = hot.poster
+        registerActuator(actionID: "os.pointer_move") { action in
+            guard case .vec2(let pt) = action.payload else { return false }
+            if Self.isPointBlockedByPolicy(pt).blocked { return false }
+            try poster.post(OSEvent(.mouseMove, x: pt.x, y: pt.y), to: .system)
+            return true
+        }
+        registerActuator(actionID: "os.pointer_click_drag") { action in
+            guard case .vec2(let pt) = action.payload else { return false }
+            if action.phase != "up", Self.isPointBlockedByPolicy(pt).blocked { return false }
+            switch action.phase {
+            case "down":
+                try poster.post(OSEvent(.mouseDown, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
+            case "drag":
+                try poster.post(OSEvent(.mouseDrag, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
+            case "up":
+                try poster.post(OSEvent(.mouseUp, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
+            default:
+                return false
+            }
+            return true
+        }
+        registerActuator(actionID: "os.click") { action in
+            guard case .vec2(let pt) = action.payload else { return false }
+            if Self.isPointBlockedByPolicy(pt).blocked { return false }
+            let count = max(1, Int(action.metadata["count"] ?? 1))
+            try poster.post(OSEvent(.mouseMove, x: pt.x, y: pt.y), to: .system)
+            for n in 1...count {
+                try poster.post(OSEvent(.mouseDown, x: pt.x, y: pt.y, button: .left, clickState: n), to: .system)
+                try poster.post(OSEvent(.mouseUp, x: pt.x, y: pt.y, button: .left, clickState: n), to: .system)
+            }
+            return true
+        }
+    }
+
+    // MARK: - Open-DATA Dynamic Capability Registry (`capabilities.v1`)
+
+    public func registerCapabilityProvider(id: String, provide: @escaping CapabilityProvider) {
+        if let idx = capabilityProviders.firstIndex(where: { $0.id == id }) {
+            capabilityProviders[idx] = (id, provide)
+        } else {
+            capabilityProviders.append((id, provide))
+        }
+        refreshCapabilities()
+    }
+
+    public func registerToggleHandler(capabilityID: String, handler: @escaping CapabilityToggleHandler) {
+        toggleHandlers[capabilityID] = handler
+    }
+
+    public func applyRemoteCapabilities(_ descriptors: [CapabilityDescriptor]) {
+        remoteCapabilities = descriptors
+        refreshCapabilities()
+    }
+
+    public func refreshCapabilities() {
+        var merged: [CapabilityDescriptor] = []
+        var seen = Set<String>()
+        for entry in capabilityProviders {
+            for cap in entry.provide() where seen.insert(cap.id).inserted {
+                merged.append(cap)
+            }
+        }
+        for cap in remoteCapabilities where seen.insert(cap.id).inserted {
+            merged.append(cap)
+        }
+        capabilities = merged
+    }
+
+    public func toggleCapability(id: String) {
+        guard let cap = capabilities.first(where: { $0.id == id }),
+              let handler = toggleHandlers[id] else { return }
+        handler(id, !cap.telemetryState.isOn)
+        refreshCapabilities()
+    }
+
+    public var anyToggleableExpressionOn: Bool {
+        capabilities.contains { $0.freedom == "expression" && $0.telemetryState.isOn && toggleHandlers[$0.id] != nil }
+    }
+
+    public func setAllExpressionCapabilitiesEnabled(_ enabled: Bool) {
+        let targets = capabilities.filter { $0.freedom == "expression" && toggleHandlers[$0.id] != nil }
+        for cap in targets {
+            if enabled {
+                if cap.telemetryState != .unavailable && !cap.telemetryState.isOn {
+                    toggleHandlers[cap.id]?(cap.id, true)
+                }
+            } else if cap.telemetryState.isOn {
+                toggleHandlers[cap.id]?(cap.id, false)
+            }
+        }
+        refreshCapabilities()
+    }
+
+    // MARK: - Wiring & Emergency Stop
+
     public func wire(tracker: VisionMultimodalTracker = .shared) {
         guard !wired else { return }
         wired = true
@@ -82,6 +241,7 @@ public final class DirectPlaneRuntime: ObservableObject {
         tracker.onDynamicsFrame = { [weak self] frame in
             self?.handleDynamicsOnVisionQueue(frame)
         }
+        refreshRemoteCapabilitiesFromDaemon()
 
         // Hardware-level Esc×2 emergency stop across any active app.
         escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -106,8 +266,16 @@ public final class DirectPlaneRuntime: ObservableObject {
         hot.lock.lock()
         hot.trackHands = handsEnabled
         hot.trackFace = faceEyesEnabled
-        if !handsEnabled { hot.mapper.reset() }
+        var releaseActions: [DirectPlaneAction] = []
+        if !handsEnabled {
+            releaseActions = hot.mapper.releaseHeldActionsIfNeeded()
+            hot.mapper.reset()
+        }
+        let actuators = hot.actuators
         hot.lock.unlock()
+        for act in releaseActions {
+            _ = try? actuators[act.actionID]?(act)
+        }
 
         activeSourceLabel = sourceLabel
         switch trackerStatus {
@@ -144,22 +312,25 @@ public final class DirectPlaneRuntime: ObservableObject {
                 faceEyesTelemetry = .enabled
             }
         }
+        refreshCapabilities()
     }
 
     public func setDirectControlEnabled(_ enabled: Bool) {
         directControlEnabled = enabled
         hot.lock.lock()
         hot.enabled = enabled
-        var releaseCmd: DirectPlaneCommand?
+        var releaseActions: [DirectPlaneAction] = []
         if !enabled {
             hot.stopGeneration &+= 1
-            releaseCmd = hot.mapper.releaseHeldMouseIfNeeded()
+            releaseActions = hot.mapper.releaseHeldActionsIfNeeded()
             hot.mapper.reset()
         }
+        let actuators = hot.actuators
         hot.lock.unlock()
-        if case .mouseUp(let pt)? = releaseCmd {
-            try? hot.poster.post(OSEvent(.mouseUp, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
+        for act in releaseActions {
+            _ = try? actuators[act.actionID]?(act)
         }
+        refreshCapabilities()
     }
 
     public func toggleBinding(id: String) {
@@ -167,9 +338,8 @@ public final class DirectPlaneRuntime: ObservableObject {
         let nextEnabled = !existing.enabled
         CompiledBindingStore.shared.setEnabled(id: id, enabled: nextEnabled)
         reloadBindings()
-        // Mirror to daemon HTTP so every connected peer/session receives `compiled_bindings.updated`.
         Task.detached {
-            guard let url = URL(string: "http://127.0.0.1:8766/v1/settings/compiled-bindings") else { return }
+            guard let url = URL(string: "http://127.0.0.1:8765/v1/settings/compiled-bindings") else { return }
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -198,6 +368,7 @@ public final class DirectPlaneRuntime: ObservableObject {
         } else if modality == "eye" || modality == "head" {
             faceEyesTelemetry = .recognizing
         }
+        refreshCapabilities()
     }
 
     public func emergencyStop() {
@@ -205,19 +376,20 @@ public final class DirectPlaneRuntime: ObservableObject {
         hot.lock.lock()
         hot.enabled = false
         hot.stopGeneration &+= 1
-        let releaseCmd = hot.mapper.releaseHeldMouseIfNeeded()
+        let releaseActions = hot.mapper.releaseHeldActionsIfNeeded()
         hot.mapper.reset()
+        let actuators = hot.actuators
         hot.lock.unlock()
-        if case .mouseUp(let pt)? = releaseCmd {
-            try? hot.poster.post(OSEvent(.mouseUp, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
+        for act in releaseActions {
+            _ = try? actuators[act.actionID]?(act)
         }
         interruptReason = "Stopped by Esc×2"
         if handTelemetry.isOn { handTelemetry = .enabled }
         if faceEyesTelemetry.isOn { faceEyesTelemetry = .enabled }
+        refreshCapabilities()
     }
 
     private func refreshScreenBounds() {
-        // Quartz global bounds of the primary display (origin top-left).
         let mainID = CGMainDisplayID()
         let bounds = CGDisplayBounds(mainID)
         let safeBounds = (bounds.width >= 100 && bounds.height >= 100)
@@ -228,10 +400,8 @@ public final class DirectPlaneRuntime: ObservableObject {
         hot.lock.unlock()
     }
 
-    /// Evaluates generic `WindowPolicyStore` at `point` so blocked apps/windows (e.g. password managers) never receive Direct Plane input.
     private nonisolated static func isPointBlockedByPolicy(_ point: CGPoint) -> (blocked: Bool, bundleID: String?) {
-        let front = NSWorkspace.shared.frontmostApplication
-        let frontBundle = front?.bundleIdentifier
+        let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for row in list {
             guard let boundsDict = row[kCGWindowBounds as String] as? NSDictionary,
@@ -253,23 +423,23 @@ public final class DirectPlaneRuntime: ObservableObject {
         let startNs = DispatchTime.now().uptimeNanoseconds
         let nowMs = frame.timestampMs
 
-        // Read current physical Quartz mouse location without hopping to MainActor.
         let physicalMouse = CGEvent(source: nil)?.location
         let activeBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
         hot.lock.lock()
-        let canAct = hot.enabled && hot.trackHands
+        let canAct = hot.enabled && (hot.trackHands || hot.trackFace)
         let gen = hot.stopGeneration
         let trackHands = hot.trackHands
         let trackFace = hot.trackFace
         let bounds = hot.screenBounds
         let currentBindings = hot.bindings
+        let actuators = hot.actuators
         if frame.hand != nil { hot.lastHandSeenMs = nowMs }
         if frame.face != nil { hot.lastFaceSeenMs = nowMs }
 
-        var commands: [DirectPlaneCommand] = []
+        var evaluation = DirectPlaneEvaluation(actions: [])
         if canAct {
-            commands = hot.mapper.ingest(
+            evaluation = hot.mapper.evaluate(
                 frame,
                 bindings: currentBindings,
                 screenBounds: bounds,
@@ -277,56 +447,51 @@ public final class DirectPlaneRuntime: ObservableObject {
                 currentPhysicalMouse: physicalMouse
             )
         }
+        var unboundToReport: [String] = []
+        for feature in evaluation.unboundActiveFeatures {
+            let dedupKey = "\(activeBundleID ?? "*")|\(feature)"
+            if let prev = hot.lastUnboundReportByKey[dedupKey], (nowMs - prev) < 2500.0 {
+                continue
+            }
+            hot.lastUnboundReportByKey[dedupKey] = nowMs
+            unboundToReport.append(feature)
+        }
         hot.lock.unlock()
 
-        // Post CGEvent commands immediately at hardware rate, enforcing stopGeneration + WindowPolicyStore.
+        if !unboundToReport.isEmpty {
+            Self.forwardUnboundSignalsToFastIntelligence(
+                features: unboundToReport,
+                sourceID: frame.sourceID,
+                activeBundleID: activeBundleID,
+                timestampMs: nowMs
+            )
+        }
+
+        // Dispatch open-DATA actions dynamically to registered actuators.
         var didPost = false
         var blockedByPolicy = false
-        for cmd in commands {
+        for action in evaluation.actions {
             hot.lock.lock()
             let stillValid = hot.enabled && hot.stopGeneration == gen
             hot.lock.unlock()
             guard stillValid else { break }
 
-            let targetPoint: CGPoint
-            switch cmd {
-            case .movePointer(let pt), .mouseDown(let pt), .mouseDrag(let pt), .mouseUp(let pt), .click(let pt, _):
-                targetPoint = pt
-            }
-            if case .mouseUp = cmd {
-                // Always allow mouseUp so a button is never stuck down.
-            } else if Self.isPointBlockedByPolicy(targetPoint).blocked {
-                blockedByPolicy = true
-                continue
-            }
-
+            guard let handler = actuators[action.actionID] else { continue }
             do {
-                switch cmd {
-                case .movePointer(let pt):
-                    try hot.poster.post(OSEvent(.mouseMove, x: pt.x, y: pt.y), to: .system)
-                case .mouseDown(let pt):
-                    try hot.poster.post(OSEvent(.mouseDown, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
-                case .mouseDrag(let pt):
-                    try hot.poster.post(OSEvent(.mouseDrag, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
-                case .mouseUp(let pt):
-                    try hot.poster.post(OSEvent(.mouseUp, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
-                case .click(let pt, let count):
-                    try hot.poster.post(OSEvent(.mouseMove, x: pt.x, y: pt.y), to: .system)
-                    for n in 1...max(1, count) {
-                        try hot.poster.post(OSEvent(.mouseDown, x: pt.x, y: pt.y, button: .left, clickState: n), to: .system)
-                        try hot.poster.post(OSEvent(.mouseUp, x: pt.x, y: pt.y, button: .left, clickState: n), to: .system)
-                    }
+                if try handler(action) {
+                    didPost = true
+                } else {
+                    blockedByPolicy = true
                 }
-                didPost = true
             } catch {
-                // Do NOT advance acting telemetry when posting fails.
+                // Never advance acting telemetry when actuator execution fails.
             }
         }
 
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
         hot.lock.lock()
         if didPost { hot.lastActMs = nowMs }
-        let shouldPublishUI = (nowMs - hot.lastUITickMs) >= 66.0 // ~15 Hz calm UI telemetry update
+        let shouldPublishUI = (nowMs - hot.lastUITickMs) >= 66.0
         if shouldPublishUI { hot.lastUITickMs = nowMs }
         let lastHandSeen = hot.lastHandSeenMs
         let lastFaceSeen = hot.lastFaceSeenMs
@@ -375,15 +540,97 @@ public final class DirectPlaneRuntime: ObservableObject {
             }
             self.handOffset = nextHandOffset
             self.headOffset = nextHeadOffset
+            self.refreshCapabilities()
         }
     }
 
-    /// Current Quartz pointer location (used as instant fallback when gaze is not calibrated).
+    /// Pulls any externally registered `capabilities.v1` descriptors from the live daemon (`GET /v1/capabilities`)
+    /// so future plugins, devices, or sensors render automatically in `LiveCapabilitiesStripView` with zero Swift edits.
+    public func refreshRemoteCapabilitiesFromDaemon() {
+        Task.detached(priority: .utility) { [weak self] in
+            guard let url = URL(string: "http://127.0.0.1:8765/v1/capabilities") else { return }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 1.5
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rows = json["capabilities"] as? [[String: Any]] else { return }
+            let parsed: [CapabilityDescriptor] = rows.compactMap { row in
+                guard let id = row["capability_id"] as? String, !id.isEmpty,
+                      let freedom = row["freedom"] as? String,
+                      let kind = row["kind"] as? String,
+                      let label = row["label"] as? String else { return nil }
+                let rawState = (row["telemetry_state"] as? String) ?? "available"
+                let state = CapabilityTelemetryState(rawValue: rawState) ?? .available
+                return CapabilityDescriptor(
+                    id: id,
+                    freedom: freedom,
+                    kind: kind,
+                    label: label,
+                    symbol: (row["symbol"] as? String) ?? "sparkle",
+                    tone: (row["tone"] as? String) ?? "slate",
+                    signalsOut: (row["signals_out"] as? [String]) ?? [],
+                    signalsIn: (row["signals_in"] as? [String]) ?? [],
+                    telemetryState: state,
+                    telemetryReason: row["telemetry_reason"] as? String,
+                    latencyClass: (row["latency_class"] as? String) ?? "fast_intelligence",
+                    activeSourceLabel: (row["active_source_label"] as? String) ?? (row["device_id"] as? String)
+                )
+            }
+            await MainActor.run { [weak self] in
+                self?.applyRemoteCapabilities(parsed)
+            }
+        }
+    }
+
+    private nonisolated static func forwardUnboundSignalsToFastIntelligence(
+        features: [String],
+        sourceID: String,
+        activeBundleID: String?,
+        timestampMs: Double
+    ) {
+        Task.detached(priority: .utility) {
+            guard let url = URL(string: "http://127.0.0.1:8765/v1/intentions") else { return }
+            let intentionID = "direct-plane:unbound"
+            func postJSON(_ payload: [String: Any]) async {
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.timeoutInterval = 1.5
+                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                _ = try? await URLSession.shared.data(for: req)
+            }
+            await postJSON([
+                "action": "upsert",
+                "intention_id": intentionID,
+                "context": [
+                    "status": "evolving",
+                    "locus": [
+                        "bundle_id": activeBundleID ?? "",
+                        "source_id": sourceID,
+                    ],
+                ],
+            ])
+            await postJSON([
+                "action": "append_fragment",
+                "intention_id": intentionID,
+                "fragment": [
+                    "id": "frag:\(UUID().uuidString)",
+                    "capability_id": sourceID.isEmpty ? "direct-plane" : sourceID,
+                    "modality": "unbound_direct_signal",
+                    "at_ms": UInt64(max(0, timestampMs)),
+                    "committed": false,
+                    "features": features,
+                    "text": "unbound_signals:\(features.joined(separator: ","))",
+                ],
+            ])
+        }
+    }
+
     public static func currentQuartzPointer() -> CGPoint? {
         CGEvent(source: nil)?.location
     }
 
-    /// Dynamic hardware-discovered display/projector names for Freedom of Perception.
     public static func connectedDisplaysSummary() -> (count: Int, label: String) {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return (0, "No display") }
@@ -393,7 +640,6 @@ public final class DirectPlaneRuntime: ObservableObject {
         return (screens.count, "\(screens.count) displays")
     }
 
-    /// Dynamic current macOS default audio output name for Freedom of Perception.
     public static func defaultAudioOutputName() -> String {
         var deviceID = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)

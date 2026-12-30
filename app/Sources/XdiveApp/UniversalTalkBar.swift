@@ -73,6 +73,16 @@ struct UniversalTalkBar: View {
     @ViewState private var sending = false
     @ViewState private var result: String?
     @ViewState private var selected: [String: String] = [:]
+    @ViewState private var dictationBaseDraft = ""
+
+    /// Append-never-overwrite join: keeps any typed draft prefix intact when voice dictation streams or completes.
+    static func appendedDraft(base: String, spoken: String) -> String {
+        let lhs = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhs = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if lhs.isEmpty { return rhs }
+        if rhs.isEmpty { return lhs }
+        return "\(lhs) \(rhs)"
+    }
 
     private var recipients: [ActorSeen] { OrganizedActorsView.available(room ? state.liveAgents : state.displayedActors) }
     private var addresses: [String] {
@@ -146,12 +156,13 @@ struct UniversalTalkBar: View {
             if activeMentionQuery == nil { mentionPickerForcedOpen = false }
         }
         .onChange(of: state.dictationDraftText) { _, words in
-            if room && !words.isEmpty { draft = words }
+            if room && !words.isEmpty { draft = Self.appendedDraft(base: dictationBaseDraft, spoken: words) }
         }
         .onChange(of: state.dictationFinalEvent) { _, event in
             guard room, let event, !event.text.isEmpty else { return }
             state.boxShowsWhatWasSaid()
-            draft = event.text
+            draft = Self.appendedDraft(base: dictationBaseDraft, spoken: event.text)
+            dictationBaseDraft = ""
             if event.autoSend { send(spoken: true) } else { focus.wrappedValue = true }
         }
         .onChange(of: dictation.isListening) { _, listening in
@@ -172,8 +183,9 @@ struct UniversalTalkBar: View {
 
     @ViewBuilder private var input: some View {
         if shotStatic || dictation.isListening {
-            Text(dictation.isListening ? dictation.partialText : draft.isEmpty ? placeholder : draft)
-                .font(T.body).foregroundStyle(draft.isEmpty ? P.ink2 : P.ink)
+            let shown = dictation.isListening ? Self.appendedDraft(base: draft, spoken: dictation.partialText) : (draft.isEmpty ? placeholder : draft)
+            Text(shown.isEmpty ? placeholder : shown)
+                .font(T.body).foregroundStyle(shown.isEmpty ? P.ink2 : P.ink)
                 .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
         } else {
             TextField(placeholder, text: $draft, axis: .vertical)
@@ -235,7 +247,15 @@ struct UniversalTalkBar: View {
         HStack(spacing: Theme.Space.s4) {
             if dictating {
                 ScreenLookTactileButton(symbol: "xmark", variant: .subtle, accessibilityLabelText: "Cancel dictation") {
-                    if room { state.cancelTurnDictation() } else { dictation.cancel() }
+                    if room {
+                        state.cancelTurnDictation()
+                        if !dictationBaseDraft.isEmpty {
+                            draft = dictationBaseDraft
+                            dictationBaseDraft = ""
+                        }
+                    } else {
+                        dictation.cancel()
+                    }
                 }
                 Spacer()
                 ScreenLookTactileButton(title: "Stop and edit", symbol: "waveform", variant: .subtle) { finish(false) }
@@ -278,7 +298,11 @@ struct UniversalTalkBar: View {
 
     private func dictate() {
         guard !state.isReplayedInput() else { return }
-        if room { state.startTurnDictation(); return }
+        if room {
+            dictationBaseDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            state.startTurnDictation()
+            return
+        }
         guard let id = audience.ids.first else { return }
         ActorHoverGlanceCard.stopHearing()
         dictation.onAutoCommit = { ActorHoverGlanceCard.keep($0, for: id) }

@@ -44,6 +44,7 @@ pub mod on_your_screen;
 pub mod owner_rules;
 pub mod compiled_bindings;
 pub mod window_policy;
+pub mod user_settings;
 pub mod platform;
 pub mod profiles;
 pub mod programs;

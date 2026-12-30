@@ -13,6 +13,38 @@
   ],
   "tools": [
     {
+      "id": "xdive_settings",
+      "service_action": "user_settings",
+      "mcp_exposed": true,
+      "description": "List xDive settings and their values, get a setting, or set or reset a writable setting for the person.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "get",
+              "set",
+              "reset"
+            ],
+            "description": "What to do. Defaults to list."
+          },
+          "key": {
+            "type": "string",
+            "description": "Setting key from the catalog. Omit for all values when getting."
+          },
+          "value": {
+            "description": "The new JSON value for set. Match the type shown in the settings catalog."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
       "id": "xdive_may_i",
       "service_action": "may_i",
       "mcp_exposed": true,

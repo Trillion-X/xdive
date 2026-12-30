@@ -144,6 +144,7 @@
             "task.finish",
             "confirm.reply",
             "client.state",
+            "user_settings.report",
             "media.frame.meta",
             "live.start",
             "live.stop",
@@ -201,6 +202,7 @@
             "room.control.input",
             "compiled_bindings.updated",
             "window_policy.updated",
+            "user_settings.updated",
             "mark.show",
             "mark.clear"
           ]
@@ -354,6 +356,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/ConfirmReply"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "user_settings.report"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/ClientEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/UserSettingsReport"
               }
             }
           }
@@ -1278,6 +1297,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/CompiledBindingsUpdated"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "user_settings.updated"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/UserSettingsUpdated"
               }
             }
           }
@@ -5031,6 +5067,31 @@
           "type": "string",
           "description": "Capability level such as L1_operate, L2_augment, or L3_compose."
         }
+      }
+    },
+    "UserSettingsUpdated": {
+      "description": "Committed setting values or the initial saved preferences.",
+      "x-direction": "brain-to-client",
+      "x-events": ["user_settings.updated"],
+      "type": "object",
+      "required": ["revision", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "revision": { "type": "integer", "minimum": 0 },
+        "values": { "type": "object" },
+        "initial": { "type": "boolean" }
+      }
+    },
+    "UserSettingsReport": {
+      "description": "Live setting values reported by the authenticated owner app.",
+      "x-direction": "client-to-brain",
+      "x-events": ["user_settings.report"],
+      "type": "object",
+      "required": ["revision", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "revision": { "type": "integer", "minimum": 0 },
+        "values": { "type": "object" }
       }
     },
     "WindowPolicyUpdated": {

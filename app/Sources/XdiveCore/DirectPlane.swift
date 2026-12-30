@@ -51,12 +51,12 @@ public struct CapabilityDescriptor: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     /// Open string: "expression" | "perception" | "action" | "participation"
     public var freedom: String
-    /// Open string: e.g. "camera_hands", "camera_face_eyes", "mic_voice", "silent_speech", "sound_gesture",
-    /// "audio_output", "display_output", "os_input", or any custom future capability kind.
+    /// Open string describing capability kind (never a closed enum).
     public var kind: String
     public var label: String
     public var symbol: String
     public var tone: String
+    public var inactiveSymbolTone: String?
     public var deviceID: String
     public var signalsOut: [String]
     public var signalsIn: [String]
@@ -69,6 +69,8 @@ public struct CapabilityDescriptor: Codable, Equatable, Sendable, Identifiable {
     public var liveOffsetX: Double?
     public var liveOffsetY: Double?
     public var liveLevel: Double?
+    /// True when this capability supports live visual-source / compiled-binding inspection in UI.
+    public var supportsBindingsInspector: Bool
 
     public init(
         id: String,
@@ -77,6 +79,7 @@ public struct CapabilityDescriptor: Codable, Equatable, Sendable, Identifiable {
         label: String,
         symbol: String,
         tone: String = "cobalt",
+        inactiveSymbolTone: String? = nil,
         deviceID: String = "this-mac",
         signalsOut: [String] = [],
         signalsIn: [String] = [],
@@ -86,7 +89,8 @@ public struct CapabilityDescriptor: Codable, Equatable, Sendable, Identifiable {
         activeSourceLabel: String? = nil,
         liveOffsetX: Double? = nil,
         liveOffsetY: Double? = nil,
-        liveLevel: Double? = nil
+        liveLevel: Double? = nil,
+        supportsBindingsInspector: Bool = false
     ) {
         self.id = id
         self.freedom = freedom
@@ -94,6 +98,7 @@ public struct CapabilityDescriptor: Codable, Equatable, Sendable, Identifiable {
         self.label = label
         self.symbol = symbol
         self.tone = tone
+        self.inactiveSymbolTone = inactiveSymbolTone
         self.deviceID = deviceID
         self.signalsOut = signalsOut
         self.signalsIn = signalsIn
@@ -104,10 +109,23 @@ public struct CapabilityDescriptor: Codable, Equatable, Sendable, Identifiable {
         self.liveOffsetX = liveOffsetX
         self.liveOffsetY = liveOffsetY
         self.liveLevel = liveLevel
+        self.supportsBindingsInspector = supportsBindingsInspector
     }
 }
 
-// MARK: - Domain-Agnostic 60-120 Hz Sensor Dynamics Packet
+// MARK: - Domain-Agnostic 60-120 Hz Sensor Dynamics & Open Signal Value Bag
+
+/// Open-DATA continuous or discrete signal value emitted by ANY current or future sensor, gesture, or input stream.
+public enum SignalValue: Equatable, Sendable {
+    case scalar(Double)
+    case vec2(CGPoint)
+    case vec3(Double, Double, Double)
+    case boolean(Bool)
+    case impulse(origin: CGPoint, vector: CGVector, magnitude: Double, leadMs: Double = 0)
+    case path([CGPoint])
+    case discrete(String)
+    case stream(id: String, values: [Double])
+}
 
 public struct HandDynamics: Equatable, Sendable {
     /// Vision normalized coordinates (origin bottom-left, 0...1).
@@ -172,17 +190,48 @@ public struct DynamicsFrame: Equatable, Sendable {
     public var timestampMs: Double
     public var hand: HandDynamics?
     public var face: FaceDynamics?
+    /// Arbitrary open-DATA signals from custom gestures, GesturePool, IMUs, MIDI, wearables, or future sensors.
+    public var customSignals: [String: SignalValue]
 
     public init(
         sourceID: String,
         timestampMs: Double,
         hand: HandDynamics? = nil,
-        face: FaceDynamics? = nil
+        face: FaceDynamics? = nil,
+        customSignals: [String: SignalValue] = [:]
     ) {
         self.sourceID = sourceID
         self.timestampMs = timestampMs
         self.hand = hand
         self.face = face
+        self.customSignals = customSignals
+    }
+
+    /// Projects all live sensor streams in this frame into ONE open-DATA `[featureKey: SignalValue]` map
+    /// so `DirectPlaneMapper` and transfers evaluate ANY binding generically with zero hardcoded feature names.
+    public func allSignals() -> [String: SignalValue] {
+        var map = customSignals
+        if let hand {
+            map["hand.index_tip"] = .vec2(hand.indexTip)
+            map["hand.thumb_tip"] = .vec2(hand.thumbTip)
+            map["hand.wrist"] = .vec2(hand.wrist)
+            map["hand.velocity"] = .vec2(hand.velocity)
+            map["hand.pinch"] = .boolean(hand.isPinching)
+            map["hand.pinch_distance"] = .scalar(hand.pinchDistance)
+            map["hand.extended_fingers"] = .scalar(Double(hand.extendedFingers))
+            map["hand.wrist_angle"] = .scalar(hand.wristAngleRad)
+        }
+        if let face {
+            if let gaze = face.gazeScreenPoint {
+                map["eye.gaze"] = .vec2(gaze)
+            }
+            map["eye.left_ear"] = .scalar(face.leftEAR)
+            map["eye.right_ear"] = .scalar(face.rightEAR)
+            map["eye.blink_level"] = .scalar(face.blinkLevel)
+            map["head.yaw"] = .scalar(face.headYawRad)
+            map["head.pitch"] = .scalar(face.headPitchRad)
+        }
+        return map
     }
 }
 
@@ -191,7 +240,7 @@ public struct DynamicsFrame: Equatable, Sendable {
 public struct CompiledBindingTransfer: Codable, Equatable, Sendable {
     public var gain: Double
     public var deadzone: Double
-    /// Active camera frame margin (0.0...0.35) so comfortable hand range reaches all 4 screen corners.
+    /// Active normalized frame margin (0.0...0.35) so comfortable range reaches all 4 screen corners.
     public var marginInset: Double
     public var mirrorX: Bool
     public var minCutoffHz: Double
@@ -228,9 +277,9 @@ public struct CompiledBinding: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var label: String
     public var enabled: Bool
-    /// Open feature path: e.g. "hand.index_tip", "hand.pinch", "eye.double_blink", "hand.trajectory_impulse"
+    /// Open feature key looked up dynamically in `DynamicsFrame.allSignals()`.
     public var sourceFeature: String
-    /// Open target action: e.g. "os.pointer_move", "os.pointer_click_drag", "os.click_at_gaze", "os.click_at_pointer", "overlay.ink_stroke"
+    /// Open target actuator/tool ID dispatched dynamically via open-DATA actuator registry.
     public var targetAction: String
     /// Optional bundle ID scope (nil = universal across every unmodified app).
     public var windowBundleFilter: String?
@@ -263,41 +312,35 @@ public struct CompiledBindingsDocument: Codable, Equatable, Sendable {
     public var schema: String
     public var bindings: [CompiledBinding]
 
-    public init(schema: String = CompiledBinding.schemaVersion, bindings: [CompiledBinding]) {
+    public init(schema: String = CompiledBinding.schemaVersion, bindings: [CompiledBinding] = []) {
         self.schema = schema
         self.bindings = bindings
     }
 
-    public static func starter() -> CompiledBindingsDocument {
-        CompiledBindingsDocument(bindings: [
-            CompiledBinding(
-                id: "hand-point-to-pointer",
-                label: "Point finger to move cursor",
-                enabled: true,
-                sourceFeature: "hand.index_tip",
-                targetAction: "os.pointer_move",
-                transfer: CompiledBindingTransfer(gain: 1.0, deadzone: 0.0015, marginInset: 0.14, mirrorX: true, minCutoffHz: 1.5, beta: 0.03, fidelity: "assisted"),
-                capabilityLevel: "L1_operate"
-            ),
-            CompiledBinding(
-                id: "hand-pinch-to-click-drag",
-                label: "Pinch to click and drag",
-                enabled: true,
-                sourceFeature: "hand.pinch",
-                targetAction: "os.pointer_click_drag",
-                transfer: CompiledBindingTransfer(gain: 1.0, deadzone: 0.0, marginInset: 0.14, mirrorX: true, fidelity: "actual", anticipateAbortSafe: true),
-                capabilityLevel: "L1_operate"
-            ),
-            CompiledBinding(
-                id: "eye-double-blink-to-click",
-                label: "Double blink to click",
-                enabled: true,
-                sourceFeature: "eye.double_blink",
-                targetAction: "os.click_at_gaze",
-                transfer: CompiledBindingTransfer(fidelity: "assisted"),
-                capabilityLevel: "L1_operate"
-            ),
-        ])
+    /// Loads starter bindings strictly from runtime/bundled DATA (`compiled-bindings.json`); never hardcodes bindings in Swift.
+    public static func loadFromData(candidateURLs: [URL] = defaultStarterURLs()) -> CompiledBindingsDocument {
+        for url in candidateURLs {
+            if let data = try? Data(contentsOf: url),
+               let doc = try? JSONDecoder().decode(CompiledBindingsDocument.self, from: data) {
+                return doc
+            }
+        }
+        return CompiledBindingsDocument(bindings: [])
+    }
+
+    public static func defaultStarterURLs() -> [URL] {
+        var urls: [URL] = []
+        if let res = Bundle.main.resourceURL {
+            urls.append(res.appendingPathComponent("brain/crates/xdive-daemon/read-data/compiled-bindings.json"))
+            urls.append(res.appendingPathComponent("compiled-bindings.json"))
+        }
+        if let envPath = ProcessInfo.processInfo.environment["XDIVE_COMPILED_BINDINGS_STARTER"], !envPath.isEmpty {
+            urls.append(URL(fileURLWithPath: envPath))
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        urls.append(cwd.appendingPathComponent("crates/xdive-daemon/read-data/compiled-bindings.json"))
+        urls.append(cwd.deletingLastPathComponent().appendingPathComponent("crates/xdive-daemon/read-data/compiled-bindings.json"))
+        return urls
     }
 }
 
@@ -308,14 +351,16 @@ public final class CompiledBindingStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private let fileURL: URL
+    private let starterURLs: [URL]
     private var cached: CompiledBindingsDocument
     private var lastModDate: Date?
     public private(set) var lastSaveError: String?
 
-    public init(fileURL: URL? = nil) {
+    public init(fileURL: URL? = nil, starterURLs: [URL]? = nil) {
         self.fileURL = fileURL ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".xdive/compiled-bindings.json")
-        self.cached = CompiledBindingsDocument.starter()
+        self.starterURLs = starterURLs ?? CompiledBindingsDocument.defaultStarterURLs()
+        self.cached = CompiledBindingsDocument.loadFromData(candidateURLs: self.starterURLs)
         reloadIfNeededLocked()
     }
 
@@ -364,7 +409,7 @@ public final class CompiledBindingStore: @unchecked Sendable {
 
     public func reset() {
         lock.lock()
-        saveLocked(CompiledBindingsDocument.starter())
+        saveLocked(CompiledBindingsDocument.loadFromData(candidateURLs: starterURLs))
         lock.unlock()
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
@@ -384,7 +429,7 @@ public final class CompiledBindingStore: @unchecked Sendable {
         guard let data = try? Data(contentsOf: fileURL),
               let doc = try? JSONDecoder().decode(CompiledBindingsDocument.self, from: data) else {
             if !FileManager.default.fileExists(atPath: fileURL.path) {
-                cached = CompiledBindingsDocument.starter()
+                cached = CompiledBindingsDocument.loadFromData(candidateURLs: starterURLs)
             }
             lastModDate = mod
             return
@@ -413,76 +458,117 @@ public final class CompiledBindingStore: @unchecked Sendable {
     }
 }
 
-// MARK: - Hardware-Speed Direct Plane Command & Pure Mapper (Zero LLM in the 60 Hz Loop)
+// MARK: - Open-DATA Hardware-Speed Direct Plane Action & Pure Mapper (Zero Closed Enums, Zero Hardcoded Features)
 
-public enum DirectPlaneCommand: Equatable, Sendable {
-    case movePointer(CGPoint)
-    case mouseDown(CGPoint)
-    case mouseDrag(CGPoint)
-    case mouseUp(CGPoint)
-    case click(CGPoint, count: Int)
+/// Single open-DATA action emitted by `DirectPlaneMapper` and all Direct Plane transfers.
+/// Replaces closed command/action enums: ANY `actionID` dispatches to registered actuators/tools dynamically.
+public struct DirectPlaneAction: Equatable, Sendable {
+    public var actionID: String
+    /// Open lifecycle phase (e.g. "move", "down", "drag", "up", "begin", "append", "end", "remove", "trigger", "state").
+    public var phase: String?
+    public var payload: SignalValue
+    public var bindingID: String
+    public var routeID: String?
+    public var metadata: [String: Double]
+
+    public init(
+        actionID: String,
+        phase: String? = nil,
+        payload: SignalValue,
+        bindingID: String = "",
+        routeID: String? = nil,
+        metadata: [String: Double] = [:]
+    ) {
+        self.actionID = actionID
+        self.phase = phase
+        self.payload = payload
+        self.bindingID = bindingID
+        self.routeID = routeID
+        self.metadata = metadata
+    }
+}
+
+public struct DirectPlaneEvaluation: Equatable, Sendable {
+    public var actions: [DirectPlaneAction]
+    /// Active non-trivial signal keys in the frame that had no matching enabled `CompiledBinding`
+    /// (forwarded to Fast Intelligence / `activity-field.v1` for automatic live binding compilation).
+    public var unboundActiveFeatures: [String]
+
+    public init(actions: [DirectPlaneAction], unboundActiveFeatures: [String] = []) {
+        self.actions = actions
+        self.unboundActiveFeatures = unboundActiveFeatures
+    }
 }
 
 /// Pure, deterministic 60-120 Hz Hardware-Speed Direct Plane mapper.
-/// Translates `DynamicsFrame` through active `CompiledBinding` rules into instant OS commands:
-/// - Mirrored active-zone mapping with corner reach margin
-/// - Isotropic 1-Euro velocity-adaptive smoothing (steady precision + zero-lag fast motion)
-/// - 80 ms pre-pinch rollback anchor so pinching fingers never twitch the cursor off a button
-/// - Yield-to-physical-mouse (600 ms) so touching a trackpad/mouse always wins immediately
+/// Evaluates ANY open-DATA `CompiledBinding` against `DynamicsFrame.allSignals()` with ZERO hardcoded feature or target names:
+/// - Normalized 2D spatial signals -> corner-margin + isotropic 1-Euro smoothing
+/// - Boolean engage/release signals with `anticipateAbortSafe` -> 80 ms pre-engage rollback anchor + separate engage-point drag threshold
+/// - Scalar, 3D, impulse, path, discrete, and stream signals -> gain/deadzone transfer -> open `DirectPlaneAction`
+/// - Yield-to-physical-mouse (`600 ms`) + source-switch cleanup + emergency release of all held bindings
 public final class DirectPlaneMapper: @unchecked Sendable {
-    public var prePinchRollbackMs: Double = 80.0
+    public var preEngageRollbackMs: Double = 80.0
     public var yieldToMouseDeltaPt: Double = 14.0
     public var yieldToMouseMs: Double = 600.0
     public var dragThresholdPt: Double = 10.0
 
-    private struct PointerSample {
+    private struct SpatialSample {
         let timeMs: Double
         let point: CGPoint
     }
 
-    private var lastSourceID: String?
-    private var filtered: CGPoint?
-    private var velocity: CGPoint = .zero
-    private var lastFilterMs: Double?
-    private var history: [PointerSample] = []
+    private struct FilterState {
+        var filtered: CGPoint
+        var velocity: CGPoint
+        var lastTimeMs: Double
+    }
 
-    private var isPinchDown: Bool = false
-    private var pinchAnchor: CGPoint?
-    private var pinchEngageRawPoint: CGPoint?
-    private var isDragging: Bool = false
-    private var lastPostedPointer: CGPoint?
+    private struct HeldEngageState {
+        var actionID: String
+        var bindingID: String
+        var anchor: CGPoint
+        var engageRawPoint: CGPoint
+        var isDragging: Bool
+    }
+
+    private var lastSourceID: String?
+    private var filtersByBinding: [String: FilterState] = [:]
+    private var spatialHistory: [SpatialSample] = []
+    private var heldByBinding: [String: HeldEngageState] = [:]
+    private var lastSpatialPoint: CGPoint?
+    private var lastEmittedSpatialByBinding: [String: CGPoint] = [:]
+    private var lastPhysicalCheckPoint: CGPoint?
     private var yieldUntilMs: Double = -.infinity
 
     public init() {}
 
-    /// Releases any currently held pinch-drag and returns a `.mouseUp` command so emergency stops never leave the mouse stuck down.
-    public func releaseHeldMouseIfNeeded() -> DirectPlaneCommand? {
-        guard isPinchDown, let pt = isDragging ? (filtered ?? pinchAnchor) : pinchAnchor else {
-            isPinchDown = false
-            isDragging = false
-            pinchAnchor = nil
-            pinchEngageRawPoint = nil
-            return nil
-        }
-        isPinchDown = false
-        isDragging = false
-        pinchAnchor = nil
-        pinchEngageRawPoint = nil
-        lastPostedPointer = pt
-        return .mouseUp(pt)
+    /// Releases every currently held engage/drag binding cleanly so emergency stops never leave anything pressed.
+    public func releaseHeldActionsIfNeeded() -> [DirectPlaneAction] {
+        guard !heldByBinding.isEmpty else { return [] }
+        let actions = heldByBinding.values
+            .sorted { $0.bindingID < $1.bindingID }
+            .map { held in
+                let pt = held.isDragging ? (lastSpatialPoint ?? held.anchor) : held.anchor
+                lastPhysicalCheckPoint = pt
+                return DirectPlaneAction(
+                    actionID: held.actionID,
+                    phase: "up",
+                    payload: .vec2(pt),
+                    bindingID: held.bindingID
+                )
+            }
+        heldByBinding.removeAll()
+        return actions
     }
 
     public func reset() {
         lastSourceID = nil
-        filtered = nil
-        velocity = .zero
-        lastFilterMs = nil
-        history.removeAll()
-        isPinchDown = false
-        pinchAnchor = nil
-        pinchEngageRawPoint = nil
-        isDragging = false
-        lastPostedPointer = nil
+        filtersByBinding.removeAll()
+        spatialHistory.removeAll()
+        heldByBinding.removeAll()
+        lastSpatialPoint = nil
+        lastEmittedSpatialByBinding.removeAll()
+        lastPhysicalCheckPoint = nil
         yieldUntilMs = -.infinity
     }
 
@@ -495,7 +581,6 @@ public final class DirectPlaneMapper: @unchecked Sendable {
         let margin = min(0.35, max(0.0, transfer.marginInset))
         let span = max(0.1, 1.0 - 2.0 * margin)
         let rawX = transfer.mirrorX ? (1.0 - Double(normalized.x)) : Double(normalized.x)
-        // Vision Y is bottom-left (0=bottom, 1=top); Quartz screen Y is top-left (0=top, height=bottom).
         let rawY = 1.0 - Double(normalized.y)
         let nx = min(1.0, max(0.0, (rawX - margin) / span))
         let ny = min(1.0, max(0.0, (rawY - margin) / span))
@@ -509,32 +594,26 @@ public final class DirectPlaneMapper: @unchecked Sendable {
         )
     }
 
-    /// Evaluates one `DynamicsFrame` against active `CompiledBinding`s at hardware rate.
-    public func ingest(
+    /// Evaluates one `DynamicsFrame` generically against ANY open-DATA `CompiledBinding`s.
+    public func evaluate(
         _ frame: DynamicsFrame,
         bindings: [CompiledBinding],
         screenBounds: CGRect,
         activeWindowBundleID: String? = nil,
         currentPhysicalMouse: CGPoint? = nil
-    ) -> [DirectPlaneCommand] {
+    ) -> DirectPlaneEvaluation {
         let t = frame.timestampMs
 
-        // Yield cleanly whenever the person moves their real trackpad/mouse.
-        if let physical = currentPhysicalMouse, let last = lastPostedPointer {
+        // Yield cleanly whenever the person moves their physical trackpad/mouse.
+        if let physical = currentPhysicalMouse, let last = lastPhysicalCheckPoint {
             let moved = hypot(Double(physical.x - last.x), Double(physical.y - last.y))
             if moved >= yieldToMouseDeltaPt {
                 yieldUntilMs = t + yieldToMouseMs
-                lastPostedPointer = physical
+                lastPhysicalCheckPoint = physical
             }
         }
         if t < yieldUntilMs {
-            if isPinchDown, let anchor = pinchAnchor {
-                isPinchDown = false
-                isDragging = false
-                pinchAnchor = nil
-                return [.mouseUp(anchor)]
-            }
-            return []
+            return DirectPlaneEvaluation(actions: releaseHeldActionsIfNeeded())
         }
 
         let matching = bindings.filter { binding in
@@ -545,117 +624,250 @@ public final class DirectPlaneMapper: @unchecked Sendable {
             return true
         }
 
-        var commands: [DirectPlaneCommand] = []
+        var actions: [DirectPlaneAction] = []
 
-        // Switching camera/visual sources resets per-source smoothing & gesture history cleanly.
+        // Switching sensor/camera sources resets per-source smoothing & releases held state cleanly.
         if let prevSource = lastSourceID, prevSource != frame.sourceID {
-            if let up = releaseHeldMouseIfNeeded() {
-                commands.append(up)
-            }
-            filtered = nil
-            velocity = .zero
-            lastFilterMs = nil
-            history.removeAll()
+            actions.append(contentsOf: releaseHeldActionsIfNeeded())
+            filtersByBinding.removeAll()
+            spatialHistory.removeAll()
+            lastSpatialPoint = nil
+            lastEmittedSpatialByBinding.removeAll()
         }
         lastSourceID = frame.sourceID
 
-        guard let hand = frame.hand else {
-            // If hand leaves camera while dragging, release cleanly so nothing gets stuck.
-            if let up = releaseHeldMouseIfNeeded() {
-                commands.append(up)
-            }
-            return commands
+        let signals = frame.allSignals()
+        if signals.isEmpty {
+            actions.append(contentsOf: releaseHeldActionsIfNeeded())
+            return DirectPlaneEvaluation(actions: actions)
         }
 
-        let moveBinding = matching.first { $0.sourceFeature == "hand.index_tip" && $0.targetAction == "os.pointer_move" }
-        let pinchBinding = matching.first { $0.sourceFeature == "hand.pinch" && $0.targetAction == "os.pointer_click_drag" }
+        var boundFeatures = Set<String>()
+        var pendingSpatialMoves: [(binding: CompiledBinding, point: CGPoint)] = []
+        var activeEngageBindingIDs = Set<String>()
 
-        var pointerNow: CGPoint?
-        if let moveBinding {
-            let raw = Self.mapNormalizedToScreen(hand.indexTip, screenBounds: screenBounds, transfer: moveBinding.transfer)
-            let smooth = oneEuroFilter(raw, atMs: t, minCutoffHz: moveBinding.transfer.minCutoffHz, beta: moveBinding.transfer.beta)
-            pointerNow = smooth
-            history.append(PointerSample(timeMs: t, point: smooth))
+        // Pass 1: spatial 2D signals (generic smoothing + history for any 2D sourceFeature -> any targetAction).
+        for binding in matching {
+            guard case .vec2(let rawVec)? = signals[binding.sourceFeature] else { continue }
+            boundFeatures.insert(binding.sourceFeature)
+            let mapped = Self.mapNormalizedToScreen(rawVec, screenBounds: screenBounds, transfer: binding.transfer)
+            let smooth = oneEuroFilter(
+                bindingID: binding.id,
+                point: mapped,
+                atMs: t,
+                minCutoffHz: binding.transfer.minCutoffHz,
+                beta: binding.transfer.beta
+            )
+            lastSpatialPoint = smooth
+            spatialHistory.append(SpatialSample(timeMs: t, point: smooth))
             let cutoff = t - 500.0
-            if let keepFrom = history.firstIndex(where: { $0.timeMs >= cutoff }), keepFrom > 0 {
-                history.removeFirst(keepFrom)
+            if let keepFrom = spatialHistory.firstIndex(where: { $0.timeMs >= cutoff }), keepFrom > 0 {
+                spatialHistory.removeFirst(keepFrom)
             }
+            pendingSpatialMoves.append((binding, smooth))
         }
 
-        // Pinch-to-click / drag with 80 ms pre-pinch rollback anchor so thumb+index closing never jerks the click.
-        // Drag distance is measured from the pinch-engage tip position (NOT the rolled-back anchor) so a stationary click never turns into a drag.
-        if pinchBinding != nil {
-            let current = pointerNow ?? currentPhysicalMouse ?? filtered
-            if hand.isPinching && !isPinchDown {
-                if let fallback = current {
-                    let anchor = rollbackPoint(beforeMs: t - prePinchRollbackMs) ?? fallback
-                    isPinchDown = true
-                    isDragging = false
-                    pinchAnchor = anchor
-                    pinchEngageRawPoint = fallback
-                    lastPostedPointer = anchor
-                    commands.append(.mouseDown(anchor))
-                }
-            } else if hand.isPinching && isPinchDown {
-                if let pt = current, let engagePt = pinchEngageRawPoint {
-                    let dist = hypot(Double(pt.x - engagePt.x), Double(pt.y - engagePt.y))
-                    if isDragging || dist >= dragThresholdPt {
-                        isDragging = true
-                        lastPostedPointer = pt
-                        commands.append(.mouseDrag(pt))
+        // Pass 2: boolean engage/release, scalar, vec3, impulse, path, discrete, stream signals.
+        for binding in matching {
+            guard let signal = signals[binding.sourceFeature] else { continue }
+            switch signal {
+            case .vec2:
+                break // handled in Pass 1
+            case .boolean(let engaged):
+                boundFeatures.insert(binding.sourceFeature)
+                if binding.transfer.anticipateAbortSafe {
+                    activeEngageBindingIDs.insert(binding.id)
+                    let current = lastSpatialPoint ?? currentPhysicalMouse
+                    if engaged, heldByBinding[binding.id] == nil {
+                        if let fallback = current {
+                            let anchor = rollbackPoint(beforeMs: t - preEngageRollbackMs) ?? fallback
+                            heldByBinding[binding.id] = HeldEngageState(
+                                actionID: binding.targetAction,
+                                bindingID: binding.id,
+                                anchor: anchor,
+                                engageRawPoint: fallback,
+                                isDragging: false
+                            )
+                            lastPhysicalCheckPoint = anchor
+                            actions.append(DirectPlaneAction(
+                                actionID: binding.targetAction,
+                                phase: "down",
+                                payload: .vec2(anchor),
+                                bindingID: binding.id
+                            ))
+                        }
+                    } else if engaged, var held = heldByBinding[binding.id] {
+                        if let pt = current {
+                            let dist = hypot(Double(pt.x - held.engageRawPoint.x), Double(pt.y - held.engageRawPoint.y))
+                            if held.isDragging || dist >= dragThresholdPt {
+                                held.isDragging = true
+                                heldByBinding[binding.id] = held
+                                lastPhysicalCheckPoint = pt
+                                actions.append(DirectPlaneAction(
+                                    actionID: binding.targetAction,
+                                    phase: "drag",
+                                    payload: .vec2(pt),
+                                    bindingID: binding.id
+                                ))
+                            }
+                        }
+                    } else if !engaged, let held = heldByBinding.removeValue(forKey: binding.id) {
+                        let releasePt = held.isDragging ? (current ?? held.anchor) : held.anchor
+                        lastPhysicalCheckPoint = releasePt
+                        actions.append(DirectPlaneAction(
+                            actionID: binding.targetAction,
+                            phase: "up",
+                            payload: .vec2(releasePt),
+                            bindingID: binding.id
+                        ))
                     }
+                } else {
+                    actions.append(DirectPlaneAction(
+                        actionID: binding.targetAction,
+                        phase: "state",
+                        payload: .boolean(engaged),
+                        bindingID: binding.id
+                    ))
                 }
-            } else if !hand.isPinching && isPinchDown {
-                let releasePt = isDragging ? (current ?? pinchAnchor) : pinchAnchor
-                isPinchDown = false
-                isDragging = false
-                pinchAnchor = nil
-                pinchEngageRawPoint = nil
-                if let releasePt {
-                    lastPostedPointer = releasePt
-                    commands.append(.mouseUp(releasePt))
+            case .scalar(let v):
+                boundFeatures.insert(binding.sourceFeature)
+                let scaled = v * binding.transfer.gain
+                if abs(scaled) >= binding.transfer.deadzone {
+                    actions.append(DirectPlaneAction(
+                        actionID: binding.targetAction,
+                        phase: "trigger",
+                        payload: .scalar(scaled),
+                        bindingID: binding.id
+                    ))
+                }
+            case .vec3(let x, let y, let z):
+                boundFeatures.insert(binding.sourceFeature)
+                let g = binding.transfer.gain
+                actions.append(DirectPlaneAction(
+                    actionID: binding.targetAction,
+                    phase: "trigger",
+                    payload: .vec3(x * g, y * g, z * g),
+                    bindingID: binding.id
+                ))
+            case .impulse(let origin, let vector, let magnitude, let leadMs):
+                boundFeatures.insert(binding.sourceFeature)
+                let g = binding.transfer.gain
+                if magnitude >= binding.transfer.deadzone {
+                    actions.append(DirectPlaneAction(
+                        actionID: binding.targetAction,
+                        phase: "trigger",
+                        payload: .impulse(origin: origin, vector: CGVector(dx: vector.dx * g, dy: vector.dy * g), magnitude: magnitude * g, leadMs: leadMs),
+                        bindingID: binding.id
+                    ))
+                }
+            case .path(let pts):
+                boundFeatures.insert(binding.sourceFeature)
+                if !pts.isEmpty {
+                    actions.append(DirectPlaneAction(
+                        actionID: binding.targetAction,
+                        phase: "trigger",
+                        payload: .path(pts),
+                        bindingID: binding.id
+                    ))
+                }
+            case .discrete(let token):
+                boundFeatures.insert(binding.sourceFeature)
+                actions.append(DirectPlaneAction(
+                    actionID: binding.targetAction,
+                    phase: "trigger",
+                    payload: .discrete(token),
+                    bindingID: binding.id
+                ))
+            case .stream(let id, let values):
+                boundFeatures.insert(binding.sourceFeature)
+                actions.append(DirectPlaneAction(
+                    actionID: binding.targetAction,
+                    phase: "stream",
+                    payload: .stream(id: id, values: values.map { $0 * binding.transfer.gain }),
+                    bindingID: binding.id
+                ))
+            }
+        }
+
+        // Release any held engage binding whose signal stream disappeared (e.g. sensor lost tracking).
+        for heldID in Array(heldByBinding.keys) where !activeEngageBindingIDs.contains(heldID) {
+            if let held = heldByBinding.removeValue(forKey: heldID) {
+                let pt = held.isDragging ? (lastSpatialPoint ?? held.anchor) : held.anchor
+                lastPhysicalCheckPoint = pt
+                actions.append(DirectPlaneAction(
+                    actionID: held.actionID,
+                    phase: "up",
+                    payload: .vec2(pt),
+                    bindingID: held.bindingID
+                ))
+            }
+        }
+
+        // Emit spatial moves when no stationary engage hold is pinning the anchor.
+        if heldByBinding.isEmpty {
+            for (binding, pt) in pendingSpatialMoves {
+                let minDelta = binding.transfer.deadzone * Double(max(screenBounds.width, screenBounds.height))
+                let delta = lastEmittedSpatialByBinding[binding.id].map { hypot(Double(pt.x - $0.x), Double(pt.y - $0.y)) } ?? .greatestFiniteMagnitude
+                if delta >= max(0.5, minDelta) {
+                    lastEmittedSpatialByBinding[binding.id] = pt
+                    lastPhysicalCheckPoint = pt
+                    actions.append(DirectPlaneAction(
+                        actionID: binding.targetAction,
+                        phase: "move",
+                        payload: .vec2(pt),
+                        bindingID: binding.id
+                    ))
                 }
             }
         }
 
-        // Move pointer when not holding a stationary pinch click.
-        if let pt = pointerNow, !isPinchDown {
-            let minDelta = (moveBinding?.transfer.deadzone ?? 0.0) * Double(max(screenBounds.width, screenBounds.height))
-            let delta = lastPostedPointer.map { hypot(Double(pt.x - $0.x), Double(pt.y - $0.y)) } ?? .greatestFiniteMagnitude
-            if delta >= max(0.5, minDelta) {
-                lastPostedPointer = pt
-                commands.append(.movePointer(pt))
+        // Collect active unbound signals for Fast Intelligence (`activity-field.v1`) auto-binding compilation.
+        var unbound: [String] = []
+        for (key, value) in signals where !boundFeatures.contains(key) {
+            switch value {
+            case .discrete, .impulse, .path:
+                unbound.append(key)
+            case .boolean(true) where frame.customSignals[key] != nil:
+                unbound.append(key)
+            case .scalar(let v) where frame.customSignals[key] != nil && abs(v) > 0.05:
+                unbound.append(key)
+            case .vec2 where frame.customSignals[key] != nil,
+                 .vec3 where frame.customSignals[key] != nil,
+                 .stream where frame.customSignals[key] != nil:
+                unbound.append(key)
+            default:
+                break
             }
         }
+        unbound.sort()
 
-        return commands
+        return DirectPlaneEvaluation(actions: actions, unboundActiveFeatures: unbound)
     }
 
     private func rollbackPoint(beforeMs targetMs: Double) -> CGPoint? {
-        guard !history.isEmpty else { return nil }
-        if let older = history.last(where: { $0.timeMs <= targetMs }) {
+        guard !spatialHistory.isEmpty else { return nil }
+        if let older = spatialHistory.last(where: { $0.timeMs <= targetMs }) {
             return older.point
         }
-        return history.first?.point
+        return spatialHistory.first?.point
     }
 
-    private func oneEuroFilter(_ point: CGPoint, atMs timeMs: Double, minCutoffHz: Double, beta: Double) -> CGPoint {
-        guard let prev = filtered, let prevMs = lastFilterMs else {
-            filtered = point
-            velocity = .zero
-            lastFilterMs = timeMs
+    private func oneEuroFilter(bindingID: String, point: CGPoint, atMs timeMs: Double, minCutoffHz: Double, beta: Double) -> CGPoint {
+        guard var state = filtersByBinding[bindingID] else {
+            filtersByBinding[bindingID] = FilterState(filtered: point, velocity: .zero, lastTimeMs: timeMs)
             return point
         }
-        let dtSec = (timeMs - prevMs) / 1000.0
-        guard dtSec > 1e-6 else { return prev }
-        lastFilterMs = timeMs
+        let dtSec = (timeMs - state.lastTimeMs) / 1000.0
+        guard dtSec > 1e-6 else { return state.filtered }
+        state.lastTimeMs = timeMs
 
-        let vx = Double(point.x - prev.x) / dtSec
-        let vy = Double(point.y - prev.y) / dtSec
+        let vx = Double(point.x - state.filtered.x) / dtSec
+        let vy = Double(point.y - state.filtered.y) / dtSec
         let rawSpeed = hypot(vx, vy)
         if rawSpeed >= 1800.0 {
-            filtered = point
-            velocity = CGPoint(x: vx, y: vy)
+            state.filtered = point
+            state.velocity = CGPoint(x: vx, y: vy)
+            filtersByBinding[bindingID] = state
             return point
         }
 
@@ -665,17 +877,18 @@ public final class DirectPlaneMapper: @unchecked Sendable {
         }
 
         let aD = alpha(1.0)
-        let dx = aD * vx + (1.0 - aD) * Double(velocity.x)
-        let dy = aD * vy + (1.0 - aD) * Double(velocity.y)
-        velocity = CGPoint(x: dx, y: dy)
+        let dx = aD * vx + (1.0 - aD) * Double(state.velocity.x)
+        let dy = aD * vy + (1.0 - aD) * Double(state.velocity.y)
+        state.velocity = CGPoint(x: dx, y: dy)
 
         let speed = hypot(dx, dy)
         let a = alpha(minCutoffHz + beta * speed)
         let out = CGPoint(
-            x: a * Double(point.x) + (1.0 - a) * Double(prev.x),
-            y: a * Double(point.y) + (1.0 - a) * Double(prev.y)
+            x: a * Double(point.x) + (1.0 - a) * Double(state.filtered.x),
+            y: a * Double(point.y) + (1.0 - a) * Double(state.filtered.y)
         )
-        filtered = out
+        state.filtered = out
+        filtersByBinding[bindingID] = state
         return out
     }
 }

@@ -93,6 +93,8 @@ public enum EventType {
     public static let roomCursorShow = "room.cursor.show"
     public static let roomCursorForget = "room.cursor.forget"
     public static let roomControlInput = "room.control.input"
+    public static let userSettingsUpdated = "user_settings.updated"
+    public static let userSettingsReport = "user_settings.report"
     public static let windowPolicyUpdated = "window_policy.updated"
     public static let compiledBindingsUpdated = "compiled_bindings.updated"
     /// An AI was held back: the person has Preview or Guide picked.

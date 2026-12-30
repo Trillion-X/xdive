@@ -1072,6 +1072,7 @@ fn dispatch_op_inner(
             Ok(json!({ "ok": true }))
         }
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
+        "user_settings" => crate::user_settings::op_user_settings(state, req),
         "compiled_bindings" => crate::compiled_bindings::op_compiled_bindings(state, req),
         "window_policy" => crate::window_policy::op_window_policy(state, req),
         "activity_field" => crate::activity_field::op_activity_field(state, req),
@@ -1354,12 +1355,32 @@ fn dispatch_op_inner(
             let prepared = crate::output_router::prepare(state, &envelope, synthesize_only, voice_requested);
             use crate::output_router::DeskAudience;
             let show_words = !synthesize_only && req.get("again").and_then(Value::as_bool) != Some(true);
+            let explicit_targets: Vec<String> = req
+                .get("to")
+                .or_else(|| req.get("target_actor_ids"))
+                .map(|v| match v {
+                    Value::String(s) => vec![s.clone()],
+                    Value::Array(arr) => arr.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+                    _ => Vec::new(),
+                })
+                .unwrap_or_default();
+            let mut delivered_to: Vec<String> = Vec::new();
             let desk_event = if show_words {
                 let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
                 let speaker_name = name.as_deref().unwrap_or(if matches!(speaker_id, "" | "client") { "Peer" } else { speaker_id });
                 // Which AIs may know it was decided when it was asked for, and not by where it plays. A private line is for the person alone.
                 if !speaker_id.is_empty() && !policy.private_speech(&envelope) {
-                    state.spoke_in_room(speaker_id, speaker_name, if aloud.trim().is_empty() { text } else { aloud });
+                    let room_text = if aloud.trim().is_empty() { text } else { aloud };
+                    state.spoke_in_room(speaker_id, speaker_name, room_text);
+                    if req.get("quick_half") != Some(&json!(true)) {
+                        delivered_to = state.deliver_ai_room_speech(
+                            speaker_id,
+                            room_text,
+                            &explicit_targets,
+                            &id,
+                            effective_epoch,
+                        );
+                    }
                 }
                 json!({ "type": policy.visual_fallback.event, "event": {
                     "id": id,
@@ -1421,6 +1442,7 @@ fn dispatch_op_inner(
                 "cut_before_playback": receipt.audio.stopped_early && receipt.audio.confirmed_zero_frames,
                 "voice": spoken.voice.as_deref().or(asked_voice), "latency_ms": spoken.ms, "bytes": spoken.bytes,
                 "engine": receipt.audio.backend,
+                "delivered_to": delivered_to,
                 "words": format_truthful_words(&receipt, name.as_deref()),
             }))
         }

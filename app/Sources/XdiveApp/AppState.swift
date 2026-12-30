@@ -2433,6 +2433,12 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        userSettingsRevision = nil
+        lastUserSettingsReport = nil
+        s.events.userSettingsUpdated = { [weak self, weak s] data in
+            guard let self, let s, self.session === s else { return }
+            self.applyUserSettings(data)
+        }
         s.onMicState = { [weak self, weak s] paused in
             guard let self, let s, self.session === s, paused != self.listeningOff else { return }
             self.listeningOff = paused
@@ -5794,10 +5800,13 @@ final class AppState: ObservableObject {
         return activeAttentionDevice == trimmed
     }
 
-    /// Connects live Vision eye/blink/hand events, 60 Hz Hardware-Speed Direct Plane, and AirPods silent-speech matches into `AppState` dispatch.
+    /// Connects live Vision eye/blink/hand events, 60 Hz Hardware-Speed Direct Plane, open-DATA capability providers,
+    /// and interchangeable silent-speech bridges into `AppState`.
     @MainActor
     func wireMultimodalBridges() {
-        DirectPlaneRuntime.shared.wire(tracker: VisionMultimodalTracker.shared)
+        let dp = DirectPlaneRuntime.shared
+        dp.wire(tracker: VisionMultimodalTracker.shared)
+        registerLocalMacCapabilityProviders(into: dp)
         VisionMultimodalTracker.shared.onGestureDetected = { [weak self] event in
             guard let self else { return }
             DirectPlaneRuntime.shared.noteGestureRecognized(modality: event.modality)
@@ -5812,6 +5821,320 @@ final class AppState: ObservableObject {
             self.handleSilentSpeechMatch(match)
         }
         MultimodalGazeGesturesStore.shared.goOn()
+        watchUserSettings()
+    }
+
+    private var userSettingsRevision: Double?
+    private var lastUserSettingsReport: JSONValue?
+    private var userSettingsWatch: AnyCancellable?
+
+    /// Adapters for the app's existing controls. The daemon owns names, defaults and validation.
+    @MainActor
+    private func appUserSettings() -> [String: (value: JSONValue, apply: (JSONValue) -> Void)] {
+        func bool(_ path: ReferenceWritableKeyPath<AppState, Bool>) -> (JSONValue, (JSONValue) -> Void) {
+            (.bool(self[keyPath: path]), { if let value = $0.bool { self[keyPath: path] = value } })
+        }
+        func number(_ path: ReferenceWritableKeyPath<AppState, Double>) -> (JSONValue, (JSONValue) -> Void) {
+            (.number(self[keyPath: path]), { if let value = $0.double { self[keyPath: path] = value } })
+        }
+        func choice<T: RawRepresentable>(_ path: ReferenceWritableKeyPath<AppState, T>) -> (JSONValue, (JSONValue) -> Void) where T.RawValue == String {
+            (.string(self[keyPath: path].rawValue), {
+                if let raw = $0.string, let value = T(rawValue: raw) { self[keyPath: path] = value }
+            })
+        }
+        let direct = DirectPlaneRuntime.shared
+        let headphones = HeadphoneSilentSpeechBridge.shared
+        let camera = CameraSilentSpeechBridge.shared
+        let store = MultimodalGazeGesturesStore.shared
+        return [
+            "hands_enabled": (.bool(store.handGesturesEnabled), {
+                if let value = $0.bool { store.setHandGesturesEnabled(value) }
+            }),
+            "gaze_enabled": (.bool(store.gazeState.gazeEnabled), {
+                if let value = $0.bool { store.setGazeEnabled(value) }
+            }),
+            "show_gaze_cursor": (.bool(store.gazeState.showGazeCursor), {
+                if let value = $0.bool { store.setShowGazeCursor(value) }
+            }),
+            "gaze_cursor_skin": (.string(store.gazeState.activeSkinID), {
+                if let value = $0.string { store.selectCursorSkin(value) }
+            }),
+            "camera_preferred_uid": (.string(store.cameraConfig.preferredDeviceUID ?? ""), {
+                if let value = $0.string { store.selectCamera(uid: value.isEmpty ? nil : value) }
+            }),
+            "direct_control_enabled": (.bool(direct.directControlEnabled), {
+                if let value = $0.bool { direct.setDirectControlEnabled(value) }
+            }),
+            "silent_speech_headphones": (.bool(headphones.isListening), {
+                if $0.bool == true { headphones.start() } else { headphones.stop() }
+            }),
+            "silent_speech_camera": (.bool(camera.telemetryState.isOn), {
+                if $0.bool == true { camera.start() } else { camera.stop() }
+            }),
+            "live_listening": (.bool(live || wantsLive), {
+                if let value = $0.bool { self.setLive(value) }
+            }),
+            "mic_muted": (.bool(isMicMuted), {
+                if let value = $0.bool { self.setMicMuted(value) }
+            }),
+            "voice_muted": bool(\.voiceMuted),
+            "appearance": choice(\.appearanceMode),
+            "screen_look": (.string(screenLookID), {
+                if let id = $0.string, Theme.preset(id: id) != nil { self.screenLookID = id }
+            }),
+            "floating_voice_orb": bool(\.showFloatingVoiceOrb),
+            "shows_who_joins": bool(\.showsWhoJoins),
+            "follow_cursor": bool(\.followCursor),
+            "action_speed": number(\.speed),
+            "confirm_risky": bool(\.confirmRisky),
+            "confirmation_seconds": (.number(Double(countdown)), {
+                if let value = $0.double, let seconds = Int(exactly: value) { self.countdown = seconds }
+            }),
+            "drawing_enabled": bool(\.drawingOn),
+            "drawings_visible": bool(\.drawingsVisible),
+            "cursor_speed": choice(\.cursorSpeed),
+            "pointer_tolerance": choice(\.pointerTolerance),
+            "launch_at_login": (.bool(loginItem.isOn), {
+                if let value = $0.bool { self.setLaunchAtLogin(value) }
+            }),
+            "daily_update_check": bool(\.updateDaily),
+            "voice_on": (.bool(voiceOn), {
+                guard let value = $0.bool else { return }
+                let before = self.voiceOn
+                self.voiceOn = value
+                self.syncVoiceSettings(speakReplies: value) { self.voiceOn = before }
+            }),
+            "voice_volume": number(\.voiceVolume),
+            "voice_rate": (.number(voiceRate), {
+                guard let value = $0.double else { return }
+                let before = self.voiceRate
+                self.voiceRate = value
+                self.syncVoiceSettings(speechRate: 0.75 + value * 0.60) { self.voiceRate = before }
+            }),
+            "brain_auto_start": bool(\.autoStartBrain),
+            "capture_scope": choice(\.captureMode),
+            "capture_app": (.string(privateApp), {
+                if let name = $0.string { self.privateApp = name }
+            }),
+            "microphone_preferred_uid": (.string(companion.microphoneUID ?? ""), {
+                if let uid = $0.string { self.companion.microphoneUID = uid.isEmpty ? nil : uid }
+            }),
+            "talk_mode": (.string(companion.talkMode ?? ""), {
+                if let id = $0.string, id.isEmpty || self.talkModes.contains(where: { $0.id == id }) {
+                    self.companion.talkMode = id.isEmpty ? nil : id
+                }
+            }),
+            "agent_voices": (.object((companion.agentVoices ?? [:]).mapValues { .string($0) }), {
+                guard let voices = $0.object else { return }
+                let names = voices.compactMapValues { $0.string }
+                if names.count == voices.count { self.companion.agentVoices = names }
+            }),
+        ]
+    }
+
+    @MainActor
+    private func applyUserSettings(_ data: JSONValue) {
+        guard let revision = data["revision"]?.double, let values = data["values"]?.object else { return }
+        if data["initial"]?.bool == true { lastUserSettingsReport = nil }
+        userSettingsRevision = revision
+        let settings = appUserSettings()
+        for key in values.keys.sorted() {
+            guard let setting = settings[key], let value = values[key], value != setting.value else { continue }
+            setting.apply(value)
+        }
+        reportUserSettings()
+    }
+
+    @MainActor
+    private func reportUserSettings() {
+        guard let revision = userSettingsRevision, session?.sessionID != nil else { return }
+        let report: JSONValue = .object([
+            "revision": .number(revision),
+            "values": .object(appUserSettings().mapValues { $0.value }),
+        ])
+        guard report != lastUserSettingsReport else { return }
+        lastUserSettingsReport = report
+        sendSessionEnvelope(EventType.userSettingsReport, data: report)
+    }
+
+    @MainActor
+    private func watchUserSettings() {
+        let gaze = MultimodalGazeGesturesStore.shared
+        let changes = [
+            objectWillChange.eraseToAnyPublisher(),
+            gaze.objectWillChange.eraseToAnyPublisher(),
+            gaze.gazeState.$gazeEnabled.map { _ in () }.eraseToAnyPublisher(),
+            gaze.gazeState.$showGazeCursor.map { _ in () }.eraseToAnyPublisher(),
+            gaze.gazeState.$activeSkinID.map { _ in () }.eraseToAnyPublisher(),
+            DirectPlaneRuntime.shared.$directControlEnabled.map { _ in () }.eraseToAnyPublisher(),
+            HeadphoneSilentSpeechBridge.shared.$isListening.map { _ in () }.eraseToAnyPublisher(),
+            CameraSilentSpeechBridge.shared.$telemetryState.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        userSettingsWatch = Publishers.MergeMany(changes)
+            .receive(on: DispatchQueue.main)
+            .throttle(for: .milliseconds(250), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] in MainActor.assumeIsolated { self?.reportUserSettings() } }
+    }
+
+    @MainActor
+    private func registerLocalMacCapabilityProviders(into dp: DirectPlaneRuntime) {
+        let gazeStore = MultimodalGazeGesturesStore.shared
+        let silentBridge = HeadphoneSilentSpeechBridge.shared
+        let cameraSilentBridge = CameraSilentSpeechBridge.shared
+
+        func requestCamera(_ onAuthorized: @escaping @MainActor () -> Void) {
+            switch AVCaptureDevice.authorizationStatus(for: .video) {
+            case .authorized:
+                onAuthorized()
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .video) { granted in
+                    Task { @MainActor in
+                        await gazeStore.refreshCameras()
+                        if granted { onAuthorized() }
+                        dp.refreshCapabilities()
+                    }
+                }
+            case .denied, .restricted:
+                gazeStore.openCameraPrivacySettings()
+                dp.refreshCapabilities()
+            @unknown default:
+                onAuthorized()
+            }
+        }
+
+        dp.registerCapabilityProvider(id: "local.mac.senses-and-outputs") { [weak self] in
+            guard let self else { return [] }
+            let handState: CapabilityTelemetryState = gazeStore.handGesturesEnabled ? dp.handTelemetry : .available
+            let faceState: CapabilityTelemetryState = gazeStore.gazeState.gazeEnabled ? dp.faceEyesTelemetry : .available
+            let voiceState: CapabilityTelemetryState = self.isMicMuted ? .available : (self.live ? (self.liveVoice ? .tracking : .enabled) : .available)
+            let silentState: CapabilityTelemetryState = cameraSilentBridge.telemetryState.isOn
+                ? cameraSilentBridge.telemetryState
+                : (silentBridge.isListening ? .tracking : .available)
+            let silentSource: String = {
+                switch (silentBridge.isListening, cameraSilentBridge.telemetryState.isOn) {
+                case (true, true): return "Headphones + Camera"
+                case (true, false): return "Headphones"
+                case (false, true): return "Camera (\(gazeStore.selectedCameraName))"
+                case (false, false): return "Headphones / Camera"
+                }
+            }()
+            let audioOutName = DirectPlaneRuntime.defaultAudioOutputName()
+            let audioSymbol = audioOutName.localizedCaseInsensitiveContains("airpod") ? "airpodspro"
+                : (audioOutName.localizedCaseInsensitiveContains("headphone") ? "headphones" : "speaker.wave.2.fill")
+            let audioLabel: String = {
+                if audioOutName.localizedCaseInsensitiveContains("airpod") { return "AirPods" }
+                if audioOutName.localizedCaseInsensitiveContains("macbook") { return "Speakers" }
+                if audioOutName.localizedCaseInsensitiveContains("headphone") { return "Headphones" }
+                let first = audioOutName.split(separator: " ").first.map(String.init) ?? "Audio"
+                return first.count <= 10 ? first : String(first.prefix(9))
+            }()
+            let displays = DirectPlaneRuntime.connectedDisplaysSummary()
+
+            return [
+                CapabilityDescriptor(
+                    id: "cap:camera_hands:main", freedom: "expression", kind: "camera_hands",
+                    label: "Hands", symbol: "hand.raised.fill", tone: "cobalt",
+                    signalsOut: ["point", "path", "pinch", "gesture"], telemetryState: handState,
+                    telemetryReason: (handState == .interrupted || handState == .unavailable) ? dp.interruptReason : nil,
+                    activeSourceLabel: gazeStore.selectedCameraName,
+                    liveOffsetX: dp.handOffset.x, liveOffsetY: dp.handOffset.y, supportsBindingsInspector: true
+                ),
+                CapabilityDescriptor(
+                    id: "cap:camera_face_eyes:main", freedom: "expression", kind: "camera_face_eyes",
+                    label: "Eyes & face", symbol: "faceid", tone: "emerald", inactiveSymbolTone: "red",
+                    signalsOut: ["gaze", "blink", "expression", "head_pose"], telemetryState: faceState,
+                    telemetryReason: (faceState == .interrupted || faceState == .unavailable) ? dp.interruptReason : nil,
+                    activeSourceLabel: gazeStore.selectedCameraName,
+                    liveOffsetX: dp.headOffset.x, liveOffsetY: dp.headOffset.y, supportsBindingsInspector: true
+                ),
+                CapabilityDescriptor(
+                    id: "cap:mic_voice:main", freedom: "expression", kind: "mic_voice",
+                    label: "Voice", symbol: "waveform", tone: "emerald",
+                    signalsOut: ["utterance"], telemetryState: voiceState,
+                    latencyClass: "fast_intelligence", liveLevel: self.liveVoice ? 1.0 : 0.0
+                ),
+                CapabilityDescriptor(
+                    id: "cap:silent_speech:main", freedom: "expression", kind: "silent_speech",
+                    label: "Silent", symbol: "mouth.fill", tone: "teal",
+                    signalsOut: ["utterance"], telemetryState: silentState,
+                    latencyClass: "fast_intelligence", activeSourceLabel: silentSource
+                ),
+                CapabilityDescriptor(
+                    id: "cap:audio_output:default", freedom: "perception", kind: "audio_output",
+                    label: audioLabel, symbol: audioSymbol, tone: "amber",
+                    signalsIn: ["audio_stream"], telemetryState: self.voiceMuted ? .available : .enabled,
+                    telemetryReason: self.voiceMuted ? "Voice output muted" : nil,
+                    activeSourceLabel: audioOutName
+                ),
+                CapabilityDescriptor(
+                    id: "cap:display_output:all", freedom: "perception", kind: "display_output",
+                    label: displays.count > 1 ? "\(displays.count) screens" : "Screen",
+                    symbol: displays.count > 1 ? "display.2" : "macwindow", tone: "slate",
+                    signalsIn: ["visual_layer", "cursor", "ink"],
+                    telemetryState: displays.count > 0 ? .enabled : .unavailable,
+                    activeSourceLabel: displays.label
+                ),
+            ]
+        }
+
+        dp.registerToggleHandler(capabilityID: "cap:camera_hands:main") { _, wantOn in
+            if wantOn {
+                requestCamera {
+                    dp.setDirectControlEnabled(true)
+                    gazeStore.setHandGesturesEnabled(true)
+                }
+            } else {
+                gazeStore.setHandGesturesEnabled(false)
+            }
+        }
+        dp.registerToggleHandler(capabilityID: "cap:camera_face_eyes:main") { _, wantOn in
+            if wantOn {
+                requestCamera { gazeStore.setGazeEnabled(true) }
+            } else {
+                gazeStore.setGazeEnabled(false)
+            }
+        }
+        dp.registerToggleHandler(capabilityID: "cap:mic_voice:main") { [weak self] _, wantOn in
+            guard let self else { return }
+            if wantOn {
+                if self.isMicMuted { self.setMicMuted(false) }
+                if !self.live { self.setLive(true) }
+            } else {
+                self.setLive(false)
+            }
+        }
+        dp.registerToggleHandler(capabilityID: "cap:silent_speech:main") { _, wantOn in
+            if wantOn {
+                silentBridge.start()
+                if cameraSilentBridge.telemetryState != .unavailable {
+                    requestCamera { cameraSilentBridge.start() }
+                }
+            } else {
+                silentBridge.stop()
+                cameraSilentBridge.stop()
+            }
+        }
+        dp.registerToggleHandler(capabilityID: "cap:audio_output:default") { [weak self] _, wantOn in
+            self?.voiceMuted = !wantOn
+        }
+
+        // Register gaze/pointer click actuators into the ONE open-DATA actuator table (zero hardcoded gesture checks).
+        dp.registerActuator(actionID: "os.click_at_gaze") { [weak self] _ in
+            Task { @MainActor [weak self] in self?.clickAtGaze(.left, count: 1) }
+            return true
+        }
+        dp.registerActuator(actionID: "pointer.click_at_gaze") { [weak self] _ in
+            Task { @MainActor [weak self] in self?.clickAtGaze(.left, count: 1) }
+            return true
+        }
+        dp.registerActuator(actionID: "pointer.double_click_at_gaze") { [weak self] _ in
+            Task { @MainActor [weak self] in self?.clickAtGaze(.left, count: 2) }
+            return true
+        }
+        dp.registerActuator(actionID: "pointer.secondary_click_at_gaze") { [weak self] _ in
+            Task { @MainActor [weak self] in self?.clickAtGaze(.right, count: 1) }
+            return true
+        }
     }
 
     /// Does the part of a trigger that happens in the app. The service has already done its own part.
@@ -5842,13 +6165,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Clicks where the person looks (or at the live pointer when gaze calibration is absent and double-blink direct binding is enabled).
+    /// Clicks where the person looks, falling back cleanly to the live pointer when gaze calibration is absent.
     @MainActor
     private func clickAtGaze(_ button: MouseButton = .left, count: Int = 1) {
-        let fallbackPointer = DirectPlaneRuntime.shared.bindings.contains(where: { $0.id == "eye-double-blink-to-click" && $0.enabled })
-            ? DirectPlaneRuntime.currentQuartzPointer()
-            : nil
-        guard let at = GazeCursorState.shared.clickPoint ?? fallbackPointer else { return }
+        guard let at = GazeCursorState.shared.clickPoint ?? DirectPlaneRuntime.currentQuartzPointer() else { return }
         var events = [OSEvent(.mouseMove, x: at.x, y: at.y)]
         for n in 1...count {
             events.append(OSEvent(.mouseDown, x: at.x, y: at.y, button: button, clickState: n))
@@ -5874,10 +6194,8 @@ final class AppState: ObservableObject {
         if GestureWalkthroughEventBus.shared.intercept(modality: event.modality, key: event.id, label: nil) {
             return
         }
-        if event.id == "double_blink",
-           DirectPlaneRuntime.shared.directControlEnabled,
-           DirectPlaneRuntime.shared.bindings.contains(where: { $0.id == "eye-double-blink-to-click" && $0.enabled }) {
-            clickAtGaze(.left, count: 1)
+        // ONE canonical open-DATA dispatch through DirectPlaneRuntime (zero hardcoded gesture-to-action checks).
+        if DirectPlaneRuntime.shared.dispatchDiscreteSignal(modality: event.modality, key: event.id, confidence: event.confidence) {
             return
         }
         Task { _ = await fireTrigger(modality: event.modality, key: event.id, action: event.action) }

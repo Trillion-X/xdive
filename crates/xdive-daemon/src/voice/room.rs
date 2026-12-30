@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 const RECENT: Duration = Duration::from_secs(180);
 const SAME_BREATH: Duration = Duration::from_secs(15);
 const REMEMBERED: Duration = Duration::from_secs(3600);
+const AI_RELAY_DEDUP: Duration = Duration::from_secs(10);
+const MAX_AI_RELAY_HOPS: u32 = 6;
 
 struct Line {
     who: String,
@@ -42,6 +44,10 @@ pub(crate) struct Room {
     called: Option<Instant>,
     /// User/room-configured group call-names (empty by default — zero hardcoded English words).
     group_call_names: Vec<String>,
+    /// Consecutive AI-to-AI room speech relays since the last human utterance (caps infinite ping-pong).
+    ai_relay_hops: u32,
+    /// Recent `(speaker_key, target_key, normalized_text)` relays to prevent echo/retry double-wakes.
+    recent_ai_relays: HashMap<(String, String, String), Instant>,
 }
 
 impl Room {
@@ -301,8 +307,122 @@ impl DaemonState {
 
     pub(crate) fn said_in_room(&self, text: &str, keys: Vec<String>, when: Instant, was_called: bool) {
         let mut room = self.room();
+        room.ai_relay_hops = 0;
         if was_called { room.called = Some(when); }
         room.remember(Line { who: String::new(), words: text.to_string(), when, keys, was_called });
+    }
+
+    /// Delivers an AI's spoken room line (`xdive_say`) immediately to any addressed or explicitly targeted
+    /// room participants through the ONE canonical `hand_over_with_epoch` path (zero hardcoded actor names,
+    /// strict self-exclusion, 10s duplicate guard, and bounded AI-to-AI hop cap reset by human speech).
+    pub(crate) fn deliver_ai_room_speech(
+        &self,
+        speaker_id: &str,
+        text: &str,
+        explicit_targets: &[String],
+        event_id: &str,
+        origin_epoch: Option<u64>,
+    ) -> Vec<String> {
+        let trimmed = text.trim();
+        if speaker_id.trim().is_empty() || trimmed.is_empty() {
+            return Vec::new();
+        }
+        let listed = self.list_actors(None);
+        let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let mut cache = Some(listed.clone());
+        let speaker_key = self.line_key(speaker_id, &mut cache);
+        let id_of = |who: &str| who_is(rows, who).and_then(|row| row["id"].as_str()).unwrap_or(who).to_string();
+
+        let candidates: Vec<String> = if !explicit_targets.is_empty() {
+            explicit_targets
+                .iter()
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+                .map(id_of)
+                .collect()
+        } else if let Some(route) = self.spoken_route(rows, trimmed, None) {
+            if route["kind"] == "addressed" {
+                route["targets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|to| to["id"].as_str().or(to.as_str()).map(id_of))
+                    .collect()
+            } else if route["kind"] == "broadcast" && route["reason"] == "everybody_called_out_loud" {
+                last_at_work_first(rows, &[])
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        let mut seen = HashSet::new();
+        let mut targets = Vec::new();
+        for target_id in candidates {
+            if target_id.is_empty() || target_id == crate::hub_ops::NOBODY {
+                continue;
+            }
+            let target_key = self.line_key(&target_id, &mut cache);
+            if target_key == speaker_key {
+                continue;
+            }
+            if seen.insert(target_key) {
+                targets.push(target_id);
+            }
+        }
+        if targets.is_empty() {
+            return Vec::new();
+        }
+
+        let norm = trimmed.to_lowercase();
+        let kept: Vec<String> = {
+            let mut room = self.room();
+            room.recent_ai_relays.retain(|_, at| at.elapsed() < AI_RELAY_DEDUP);
+            if room.ai_relay_hops >= MAX_AI_RELAY_HOPS {
+                return Vec::new();
+            }
+            let now = Instant::now();
+            let mut out = Vec::new();
+            for target_id in targets {
+                let target_key = self.line_key(&target_id, &mut cache);
+                let dedup = (speaker_key.clone(), target_key, norm.clone());
+                if room.recent_ai_relays.contains_key(&dedup) {
+                    continue;
+                }
+                room.recent_ai_relays.insert(dedup, now);
+                out.push(target_id);
+            }
+            if out.is_empty() {
+                return Vec::new();
+            }
+            room.ai_relay_hops += 1;
+            out
+        };
+
+        let mut room_members = Vec::with_capacity(kept.len() + 1);
+        room_members.push(speaker_id.to_string());
+        room_members.extend(kept.iter().cloned());
+        let _ = self.hand_over_with_epoch(
+            &crate::said::Said {
+                called_by_name: true,
+                room: &room_members,
+                text: trimmed,
+                modality: "voice",
+                speaker: None,
+                from: Some(speaker_id),
+                event_id: Some(event_id),
+                for_all: false,
+                wakes: true,
+                answered: false,
+            },
+            &kept,
+            origin_epoch,
+        );
+        kept
     }
 
     pub(crate) fn told_in_room(&self, key: String, when: Instant) {
@@ -705,6 +825,63 @@ mod tests {
             assert_eq!(says(state, "Everybody knows that.", Instant::now()), nobody);
             assert_eq!(says(state, "Any news?", Instant::now()), nobody);
             assert_eq!(state.targeted_actor_ids_snapshot(), nobody);
+        });
+    }
+
+    #[test]
+    fn ai_say_addressed_by_name_wakes_target_excludes_self_and_bounds_hops() {
+        with_five(|state, ids| {
+            let heard = |actor: &str| -> Option<String> {
+                let res = crate::socket::dispatch_op(
+                    state,
+                    "listen",
+                    json!({ "timeout_s": 0 }).as_object().unwrap(),
+                    Some(actor),
+                    None,
+                )
+                .unwrap();
+                res["text"].as_str().map(String::from)
+            };
+
+            // Emma speaks addressing Max by name ("Hi, Max! ..."): Max receives it immediately with FROM_AN_AI framing.
+            let delivered = state.deliver_ai_room_speech(&ids[0], "Hi, Max! Please check the build.", &[], "line-1", None);
+            assert_eq!(delivered, vec![ids[1].clone()]);
+            let max_msg = heard(&ids[1]).expect("Max must receive Emma's addressed room utterance immediately");
+            assert!(max_msg.contains("Emma") && max_msg.contains("Please check the build."), "{max_msg}");
+            assert!(heard(&ids[0]).is_none(), "speaker never wakes itself");
+            assert!(heard(&ids[2]).is_none(), "unaddressed actors stay quiet");
+
+            // Duplicate identical text within 10s is suppressed.
+            assert!(state.deliver_ai_room_speech(&ids[0], "Hi, Max! Please check the build.", &[], "line-1-dup", None).is_empty());
+
+            // Max replies addressing Emma by name: Emma receives it immediately!
+            let reply = state.deliver_ai_room_speech(&ids[1], "Hi, Emma! Build is green.", &[], "line-2", None);
+            assert_eq!(reply, vec![ids[0].clone()]);
+            let emma_msg = heard(&ids[0]).expect("Emma must receive Max's reply immediately");
+            assert!(emma_msg.contains("Max") && emma_msg.contains("Build is green."), "{emma_msg}");
+
+            // Unaddressed monologue wakes nobody.
+            assert!(state.deliver_ai_room_speech(&ids[0], "Finished checking the files.", &[], "line-3", None).is_empty());
+
+            // Self-addressing never wakes self.
+            assert!(state.deliver_ai_room_speech(&ids[0], "Hi, Emma!", &[], "line-self", None).is_empty());
+
+            // Hop cap stops infinite AI ping-pong after MAX_AI_RELAY_HOPS (2 used so far; 4 more succeed, 7th blocked).
+            for i in 0..(MAX_AI_RELAY_HOPS - 2) {
+                let got = state.deliver_ai_room_speech(&ids[0], &format!("Hi, Kero! Ping {i}."), &[], &format!("hop-{i}"), None);
+                assert_eq!(got, vec![ids[2].clone()], "hop {i} should deliver");
+            }
+            assert!(
+                state.deliver_ai_room_speech(&ids[0], "Hi, Kero! Over cap.", &[], "hop-over", None).is_empty(),
+                "must stop after MAX_AI_RELAY_HOPS"
+            );
+
+            // Human speaking resets the AI relay hop counter cleanly.
+            state.said_in_room("Keep going.", vec![], Instant::now(), false);
+            assert_eq!(
+                state.deliver_ai_room_speech(&ids[0], "Hi, Kero! After human reset.", &[], "hop-after-human", None),
+                vec![ids[2].clone()]
+            );
         });
     }
 }

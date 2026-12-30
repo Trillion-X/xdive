@@ -395,20 +395,18 @@ pub fn op_action_rules(state: &DaemonState, req: &Map<String, Value>) -> Result<
         let rules = crate::owner_rules::load_rules(&path);
         return Ok(json!({ "ok": true, "path": path.display().to_string(), "rules": rules }));
     }
-    let rules = req
-        .get("rules")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| DaemonError::BadRequest("rules array is required".to_string()))?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| DaemonError::Internal(e.to_string()))?;
-    }
+    let rules = if action == "reset" {
+        crate::owner_rules::starter_rules()
+    } else {
+        req.get("rules")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| DaemonError::BadRequest("rules array is required".to_string()))?
+    };
     let raw = serde_json::to_string_pretty(&json!({ "rules": rules }))
         .map_err(|e| DaemonError::Internal(e.to_string()))?;
-    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
-    std::fs::write(&tmp, format!("{raw}\n")).map_err(|e| DaemonError::Internal(e.to_string()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| DaemonError::Internal(e.to_string()))?;
+    crate::compiled_bindings::write_atomic(&path, format!("{raw}\n").as_bytes())
+        .map_err(|e| DaemonError::Internal(e.to_string()))?;
     Ok(json!({ "ok": true, "changed": true, "path": path.display().to_string(), "rules": rules }))
 }
 

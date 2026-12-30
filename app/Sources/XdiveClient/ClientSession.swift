@@ -108,6 +108,7 @@ public struct SessionEvents {
     public var actors: ([ActorSeen]) -> Void = { _ in }
     /// Canonical screen-layer placed items (persistent on-screen text, badges, cards).
     public var placed: ([PlacedItem]) -> Void = { _ in }
+    public var userSettingsUpdated: @MainActor (JSONValue) -> Void = { _ in }
     public var task: (TaskUpdated) -> Void = { _ in }
     public var watchLink: (WatchLink) -> Void = { _ in }
     public var clock: (ClockReport) -> Void = { _ in }
@@ -1459,6 +1460,8 @@ public final class ClientSession {
             if let frame = try? env.payload(RoomControlInputFrame.self) {
                 MainActor.assumeIsolated { ClientSession.roomControlInput?(frame) }
             }
+        case EventType.userSettingsUpdated:
+            MainActor.assumeIsolated { events.userSettingsUpdated(env.data) }
         case EventType.windowPolicyUpdated:
             if let doc = try? env.payload(WindowPolicyDocument.self) {
                 WindowPolicyStore.shared.applyRemote(doc)

@@ -446,6 +446,45 @@ fn main() {
     }
 
     // An AI's tools from its shell: `xdive-daemon say "Hi"`, and `xdive-daemon tools` for all of them.
+    if raw_args.first().map(String::as_str) == Some("settings") {
+        use serde_json::{json, Map, Value};
+        let (action, key, value) = match &raw_args[1..] {
+            [action] if action == "list" || action == "get" => (action, None, None),
+            [action, key] if action == "get" || action == "reset" => (action, Some(key), None),
+            [action, key, raw] if action == "set" => match serde_json::from_str::<Value>(raw) {
+                Ok(value) => (action, Some(key), Some(value)),
+                Err(err) => {
+                    eprintln!("settings set expects a JSON value: {err}");
+                    std::process::exit(2);
+                }
+            },
+            _ => {
+                eprintln!("Usage: xdive-daemon settings list | get [KEY] | set KEY JSON | reset KEY");
+                std::process::exit(2);
+            }
+        };
+        let mut request = Map::from_iter([("action".into(), json!(action))]);
+        if let Some(key) = key {
+            request.insert("key".into(), json!(key));
+        }
+        if let Some(value) = value {
+            request.insert("value".into(), value);
+        }
+        let mut config = xdive_daemon::mcp_stdio::McpStdioConfig::of_the_ai_around();
+        if let Some(path) = std::env::var_os("XDIVE_CONTROL_SOCKET").filter(|path| !path.is_empty()) {
+            config.socket_path = PathBuf::from(path);
+        }
+        let context = xdive_daemon::mcp_stdio::McpSessionContext::new(config);
+        match context.call_control("user_settings", &request) {
+            Ok(value) => println!("{}", serde_json::to_string_pretty(&value).expect("serializable response")),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if raw_args.first().is_some_and(|command| xdive_daemon::by_hand::knows(command)) {
         std::process::exit(xdive_daemon::by_hand::run(&raw_args));
     }

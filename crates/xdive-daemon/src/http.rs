@@ -495,6 +495,13 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         return;
     }
 
+    if matches!(req.path.as_str(), "/v1/settings" | "/api/settings")
+        && !stream.peer_addr().is_ok_and(|peer| peer.ip().to_canonical().is_loopback())
+    {
+        write_json_response(&mut stream, 403, &json!({"ok": false, "error": "Settings only answer on this computer."}));
+        return;
+    }
+
     if req.path == crate::voice::thinks_with::LOCAL_CHAT_PATH {
         let (status, payload) = if !stream.peer_addr().is_ok_and(|peer| peer.ip().to_canonical().is_loopback()) {
             (403, json!({ "error": "This model only answers on this computer." }))
@@ -725,6 +732,25 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             match state.voice_runtime().voice_settings_set(obj) {
                 Ok(v) => (200, v),
                 Err(e) => (400, json!({ "ok": false, "error": e })),
+            }
+        }
+        ("GET" | "POST", "/api/settings" | "/v1/settings") => {
+            let settings = if req.method == "GET" {
+                let mut settings = serde_json::Map::new();
+                if let Some(key) = req.query.get("key") {
+                    settings.insert("action".into(), json!("get"));
+                    settings.insert("key".into(), json!(key));
+                }
+                settings
+            } else {
+                match serde_json::from_slice(&req.body) {
+                    Ok(settings) => settings,
+                    Err(_) => return (400, json!({"ok": false, "error": "settings payload must be a JSON object"})),
+                }
+            };
+            match crate::user_settings::op_user_settings(state, &settings) {
+                Ok(value) => (200, value),
+                Err(err) => (err.http_status(), json!({"ok": false, "error": err.message()})),
             }
         }
         ("GET", "/api/settings/compiled-bindings") | ("GET", "/v1/settings/compiled-bindings") => {
@@ -1870,6 +1896,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/state")
         | (_, "/api/voice/settings")
         | (_, "/v1/voice/settings")
+        | (_, "/api/settings")
+        | (_, "/v1/settings")
         | (_, "/api/settings/compiled-bindings")
         | (_, "/v1/settings/compiled-bindings")
         | (_, "/api/settings/window-policy")

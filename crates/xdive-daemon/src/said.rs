@@ -123,7 +123,10 @@ impl DaemonState {
             }
             self.tell_each(said, targets, effective_epoch)
         } else if targets.is_empty() { Vec::new() } else {
-            let among = said.from.and_then(|ai| self.may_know_what_it_says(ai)).unwrap_or_else(|| self.room_keys(targets));
+            let mut among = said.from.and_then(|ai| self.may_know_what_it_says(ai)).unwrap_or_default();
+            for key in self.room_keys(targets) {
+                if !among.contains(&key) { among.push(key); }
+            }
             self.tell_among_at(&words, targets, modality, said.wakes, &among, None, effective_epoch)
         };
         let is_missed = |told: &Value| {

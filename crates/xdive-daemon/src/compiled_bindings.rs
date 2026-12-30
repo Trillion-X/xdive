@@ -85,7 +85,7 @@ fn save_atomic(path: &Path, doc: &CompiledBindingsDocument) -> Result<(), Daemon
         .map_err(|e| DaemonError::Internal(format!("save compiled bindings: {e}")))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -134,6 +134,19 @@ fn apply_locked(
     let mut doc = load(path)?;
     let changed = match action {
         "get" => false,
+        "replace" => {
+            let bindings = req.get("bindings")
+                .ok_or_else(|| DaemonError::BadRequest("bindings are required for replace".into()))?;
+            let bindings = Vec::<CompiledBinding>::deserialize(bindings)
+                .map_err(|err| DaemonError::BadRequest(format!("invalid bindings: {err}")))?;
+            let mut ids = std::collections::HashSet::new();
+            if bindings.iter().any(|binding| binding.id.trim().is_empty() || !ids.insert(&binding.id)) {
+                return Err(DaemonError::BadRequest("binding IDs must be non-empty and unique".into()));
+            }
+            let changed = bindings != doc.bindings;
+            doc.bindings = bindings;
+            changed
+        }
         "upsert" => {
             let value = req
                 .get("binding")
@@ -182,7 +195,7 @@ fn apply_locked(
         }
         other => {
             return Err(DaemonError::BadRequest(format!(
-                "unknown compiled_bindings action '{other}' (expected get, upsert, set_enabled, remove, or reset)"
+                "unknown compiled_bindings action '{other}' (expected get, upsert, set_enabled, remove, replace, or reset)"
             )));
         }
     };
