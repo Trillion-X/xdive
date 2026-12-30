@@ -8,7 +8,8 @@ import XdiveCore
 
 /// Calm Liquid Glass popover layout invariants:
 /// - The resting strip measures 294 pt wide before AppKit places it (#854, #1007).
-/// - With nobody here it stays compact (<= 320 pt) even when 30 historical transcripts arrive.
+/// - With nobody here it opens and says how an AI comes. With somebody here it stays compact (<= 320 pt) even when 30 historical
+///   transcripts arrive.
 /// - Step trace is collapsed by default so active tasks stay serene and compact.
 /// - Expanded long-running tasks cap at `PopoverView.maxCompactHeight` (420 pt),
 ///   scroll inside the activity area with header/wave/footer pinned, and shrink back.
@@ -23,7 +24,9 @@ import XdiveCore
     state.keyIsSaved = { _ in true }
     state.status = .connected
     state.tasks = []
-    state.actors = []
+    let here = ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: nil, speaking: false, provider: "claude-code", on_call: true)
+    #expect(PopoverView(state: state, maximumHeight: 937).makeController().preferredContentSize.height > 100, "nobody is here yet")
+    state.actors = [here]
     let screenLimit: CGFloat = 937  // CommandBox.maxHeight on a 1920x1080 display with the Dock
     let compactLimit = min(screenLimit, PopoverView.maxCompactHeight)
     let restingWidth: CGFloat = 294
@@ -74,7 +77,7 @@ import XdiveCore
     #expect(idle.width == restingWidth && idle.height <= 320)
 
     // 30 dead historical transcripts must NEVER inflate the popover.
-    state.actors = (1...30).map { i in
+    state.actors = [here] + (1...30).map { i in
         ActorSeen(id: "actor:claude:hist-\(i)", name: "Claude Code in pf-work",
                   voice: nil, working_on: "Old message \(i)", speaking: false)
     }
