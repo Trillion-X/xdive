@@ -255,7 +255,7 @@ def test_native_coreaudio_player_compiles_and_reports_latency_and_hold_resume(tm
     assert run.returncode == 0, run.stderr
     events = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
     kinds = [e["event"] for e in events]
-    assert kinds == ["ready", "latency", "held", "resumed", "stopped"]
+    assert kinds == ["ready", "latency", "held", "resumed", "stopped", "stopped"]  # stop and quit, each answered
     assert isinstance(events[1]["output_latency_ms"], (int, float))
     assert events[1]["output_latency_ms"] >= 0
     assert events[2]["held"] is True

@@ -149,6 +149,9 @@ def test_a_package_framework_ships_signed_with_its_licence_and_the_app_starts(tm
     app = tmp_path / "app"
     shutil.copytree(ROOT / "app" / "scripts", app / "scripts")
     shutil.copytree(ROOT / "app" / "Resources", app / "Resources")
+    mark = Path("Sources/XdiveRoomKit/Resources/xdive-mark.png")  # the icon is drawn from it
+    (app / mark).parent.mkdir(parents=True)
+    shutil.copy(ROOT / "app" / mark, app / mark)
     out = tmp_path / "scratch" / "arm64-apple-macosx" / "release"
     version = out / "Demo.framework" / "Versions" / "A"
     version.mkdir(parents=True)
