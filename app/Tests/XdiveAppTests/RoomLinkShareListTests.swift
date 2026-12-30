@@ -99,6 +99,36 @@ struct RoomLinkShareListTests {
         #expect(!share.isLive, "Escape sent the screen")
     }
 
+    /// Before, every click on "Send link…" opened a new list, also while one was open. The view here is in no window, so none can open.
+    @Test func aSecondClickOnSendLinkClosesTheList() async throws {
+        let share = await linkOnlyRoom(), link = try #require(share.shareLink)
+        var held: [Bool] = [], opened: [Bool] = []
+        RoomLinkShareList(link: link, sharing: share) { held.append($0) }.isInFront()
+        RoomLinkShareList.open(link, sharing: share, from: NSView()) { opened.append($0) }
+        #expect(held == [false], "the list stayed open")
+        #expect(opened.isEmpty && !share.isLive)
+        #expect(!RoomLinkShareList.pressCloses(begun: 0), "the next click opens it again")
+    }
+
+    /// macOS closes the list when the mouse goes down, and the button acts when it comes up.
+    @Test func theClickThatAlreadyClosedTheListDoesNotOpenItAgain() async throws {
+        let share = await linkOnlyRoom(), link = try #require(share.shareLink)
+        func closedByTheMac() {
+            let list = RoomLinkShareList(link: link, sharing: share) { _ in }
+            list.isInFront()
+            list.sharingServicePicker(picker, didChoose: nil)
+        }
+        let down = ProcessInfo.processInfo.systemUptime
+        closedByTheMac()
+        #expect(RoomLinkShareList.pressCloses(begun: down))
+        #expect(!RoomLinkShareList.pressCloses(begun: down), "it counts for one click")
+        closedByTheMac()
+        #expect(!RoomLinkShareList.pressCloses(begun: ProcessInfo.processInfo.systemUptime + 1), "a later click opens it")
+        closedByTheMac()
+        #expect(!RoomLinkShareList.pressCloses(begun: nil), "so does a key or a screen reader")
+        #expect(!share.isLive)
+    }
+
     /// One that only hovers goes with the window: nobody has to press twice because the pointer rests on something.
     @Test func escapeDoesNotStopAtWhatOnlyHovers() {
         let small = ScreenLookHoverPopoverGroup(coldDwellMs: 0)

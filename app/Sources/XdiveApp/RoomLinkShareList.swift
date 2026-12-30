@@ -10,6 +10,8 @@ import SwiftUI
 final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerDelegate {
     /// Kept here, not by the view that opened it, so a pick still counts if that view closes meanwhile.
     private static var current: RoomLinkShareList?
+    /// When macOS closed the last list without a pick, in the time its events have.
+    private static var closedAt: TimeInterval?
 
     private let link: String
     private let sharing: LiveSurfaceShareController
@@ -25,7 +27,7 @@ final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerD
     }
 
     static func open(_ link: String, sharing: LiveSurfaceShareController, from view: NSView, onOpenChanged: @escaping (Bool) -> Void) {
-        guard let window = view.window, let items = items(link) else { return }
+        guard !pressCloses(begun: pressBegan), let window = view.window, let items = items(link) else { return }
         let list = RoomLinkShareList(link: link, sharing: sharing, onOpenChanged: onOpenChanged)
         list.isInFront()
         let picker = NSSharingServicePicker(items: items)
@@ -34,6 +36,21 @@ final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerD
         onOpenChanged(true)
         list.closeWithout(window)
         picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+    }
+
+    /// A second press on what opened the list closes it. macOS may have done that already when the mouse went down, and then
+    /// the end of the same click must not open it again.
+    static func pressCloses(begun: TimeInterval?) -> Bool {
+        defer { closedAt = nil }
+        if closeOpen() { return true }
+        guard let begun, let closedAt else { return false }
+        return closedAt >= begun
+    }
+
+    /// When the mouse went down for the click that is answered now. Nil for a key or a screen reader.
+    private static var pressBegan: TimeInterval? {
+        guard NSApp?.currentEvent?.type == .leftMouseUp else { return nil }
+        return ProcessInfo.processInfo.systemUptime - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
     }
 
     /// A plain link. Wrapped in a title and icon of its own, macOS lists no app that takes it.
@@ -74,6 +91,7 @@ final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerD
 
     /// `service` is nil when the list was closed without a pick.
     func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {
+        if isOpen, service == nil { Self.closedAt = ProcessInfo.processInfo.systemUptime }
         ended()
         // The room may have closed, or its link changed, while the list was open.
         if service != nil, sharing.shareLink == link { sharing.linkHandedOut() }
