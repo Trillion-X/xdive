@@ -44,15 +44,17 @@ extension OpenedScreensTests {
         let navigation = SettingsNavigationState(selectedPane: .privacy)
         let window = hidden(SettingsView(state: state, navigation: navigation), size: CGSize(width: 820, height: 600))
         try await settle(window, 12)
+        // The page builds a row once you scroll near it, and the field stands further down.
+        let scroll = try #require(views(NSScrollView.self, in: window.contentView).first { $0.convert($0.bounds, to: nil).minX > 200 && $0.bounds.height > 300 })
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 200))
+        try await settle(window)
         // The page's only field; the other one is the search in the sidebar.
         func note() -> NSTextField? { views(NSTextField.self, in: window.contentView).first { $0.convert($0.bounds, to: nil).minX > 300 } }
         let field = try #require(note())
         window.makeFirstResponder(field)
         let editor = try #require(window.firstResponder as? NSTextView)
         editor.insertText("remember this", replacementRange: NSRange(location: NSNotFound, length: 0))
-        let scroll = try #require(field.enclosingScrollView)
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: 200))
-        try await settle(window)
+        #expect(field.enclosingScrollView === scroll)
         let kept = try await keepsTheFocus(field, in: window) {
             for _ in 0..<3 {
                 state.objectWillChange.send()
