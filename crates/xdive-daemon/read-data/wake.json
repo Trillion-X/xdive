@@ -94,7 +94,24 @@
       ],
       "supports_wait_flag": false,
       "wait_args": [],
-      "blocks_until_turn_complete": true
+      "blocks_until_turn_complete": true,
+      "live_half": {
+        "talks": "claude-stream-json",
+        "run": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "{model}", "--effort", "low", "--system-prompt-file", "{page}", "--tools", "Read,Edit", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{\"xdive\":{\"type\":\"sdk\",\"name\":\"xdive\"}}}", "--allowedTools={mcp__xdive}", "--permission-prompt-tool", "mcp__xdive__xdive_may_i", "--setting-sources", "", "--settings", "{sign_in}", "--no-session-persistence"],
+        "model": "claude-haiku-5-5",
+        "sign_in": {
+          "files": [["{home}/.claude/settings.json", "{home}/.claude"], ["{folder}/.claude/settings.json", "{folder}"], ["{root}/.claude/settings.local.json", "{folder}"]],
+          "keys": ["apiKeyHelper", "customHeadersHelper", "env", "forceLoginMethod", "forceLoginGatewayUrl", "forceLoginOrgUUID", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper"],
+          "watch": {"disableAllHooks": "disableAllHooks", "hooks.PreToolUse": "hooks.PreToolUse", "hooks.PostToolUse": "hooks.PostToolUse", "permissions.deny": "permissions.deny", "permissions.ask": "permissions.deny", "permissions.blockReadsOutsideWorkingDirectories": "permissions.blockReadsOutsideWorkingDirectories", "permissions.blockWritesOutsideWorkingDirectories": "permissions.blockWritesOutsideWorkingDirectories"}
+        },
+        "hands": {
+          "change": ["Edit"],
+          "look": ["Read"],
+          "unasked": { "acceptEdits": "{folder}", "bypassPermissions": "/" },
+          "page": "On a yes, or when they ask for it, you change it yourself, that second: first write that you do, like \"Putting it in.\" or \"All three, coming back.\", then change exactly those words in the file (Read, then Edit, and neither has a field `aloud`), and write \"It's in.\" when it is. Your files are in {folder}. One that is somewhere else you open by its whole path, as it stands in your record. Only changing words in a file is quick enough for that. Everything else you write to yourself, with every word of it."
+        },
+        "not_in_its_surroundings": ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]
+      }
     },
     {
       "id": "codex-session",
@@ -253,7 +270,21 @@
         "text",
         "--output-format",
         "json"
-      ]
+      ],
+      "live_half": {
+        "talks": "acp",
+        "run": ["agy", "acp", "--gemini-dir", "{alone}"],
+        "model": "gemini-4-hydrogen-low",
+        "stuck_after_ms": 3500,
+        "page_at": "/antigravity/systemPrompt/append",
+        "its_tools": "\n\n# Your tools\n\nYou use each of these with `call_mcp_tool`: ServerName is always \"thiscall\", ToolName is its name, Arguments are its fields. You know them already, so never read their descriptions from a file: call them right away. Everything else you could do on this computer is shut.\n{tools}\n",
+        "its_call": {"name": "/name", "is": "call_mcp_tool", "server": "/rawInput/ServerName", "tool": "/rawInput/ToolName", "asks": "/rawInput/Arguments"},
+        "why_alone": "Without a folder of its own it brings along all of the person's tool servers. In an empty one it still searches the web and writes files without asking, so it asks before every tool, and a hook refuses each one that isn't call_mcp_tool (the pattern has every other name, because it knows no `not`).",
+        "alone": {
+          "antigravity-cli/settings.json": {"toolPermission": "strict"},
+          "config/hooks.json": {"only-ours": {"PreToolUse": [{"matcher": "([^c]|c[^a]|ca[^l]|cal[^l]|call[^_]|call_[^m]).*", "hooks": [{"type": "command", "command": "echo '{\"decision\":\"deny\",\"reason\":\"Shut on this call.\"}'"}]}]}}
+        }
+      }
     },
     {
       "id": "local-session-harness",

@@ -47,8 +47,8 @@ struct TalkAndPeopleTests {
         var b = a
         b.id = "another"
         #expect(TeammatesSelection.resolveMentionedActorIDs(in: "@Linda", actors: [a, b]).isEmpty)
-        #expect(TeammatesSelection.containsMention("Linda", in: "mail@Linda.com and @Linda, please"))
-        #expect(!TeammatesSelection.containsMention("Linda", in: "mail@Linda.com and @Lindahl"))
+        #expect(TeammatesSelection.containsMention("Linda", in: "mail@Linda.example and @Linda, please"))
+        #expect(!TeammatesSelection.containsMention("Linda", in: "mail@Linda.example and @Lindahl"))
     }
 
     @Test func aWallIsOnlyAProjection() async throws {

@@ -222,7 +222,7 @@ impl Acp {
         let Some((ask, call)) = now.asks.remove(id) else { return true };
         drop(now);
         let said: Value = answer["result"]["content"][0]["text"].as_str().and_then(|words| serde_json::from_str(words).ok()).unwrap_or_default();
-        let why_not = (said["behavior"] != "allow").then(|| said["message"].as_str().unwrap_or_else(|| says("no_yes")).to_string());
+        let why_not = (said["behavior"] != "allow").then(|| said["message"].as_str().map(String::from).unwrap_or_else(|| says("no_yes")));
         self.settles(&ask, call, why_not)
     }
 
@@ -231,7 +231,7 @@ impl Acp {
         if message["method"] == "tools/call" {
             let call = Call { tool: message["params"]["name"].as_str().unwrap_or_default().to_string(), asks: message["params"]["arguments"].clone() };
             let mut now = held(&self.now);
-            if !now.is_at_it { return Err(is_no(&message["id"], says("not_done"))); }
+            if !now.is_at_it { return Err(is_no(&message["id"], &says("not_done"))); }
             let settled = now.settled.iter().position(|(one, _)| *one == call).map(|at| now.settled.remove(at).1);
             drop(now);
             match settled {
@@ -239,7 +239,7 @@ impl Acp {
                 Some(Some(why_not)) => return Err(is_no(&message["id"], &why_not)),
                 // It didn't ask.
                 None if call.needs_no_yes() => { self.says_along(&call); }
-                None => return Err(is_no(&message["id"], says("no_yes"))),
+                None => return Err(is_no(&message["id"], &says("no_yes"))),
             }
         }
         let (caller, gets) = mpsc::channel();
@@ -416,7 +416,7 @@ esac; done"#, dir = dir.display());
         assert!(test.shown("I am on it."));
         let got = test.chat_got("change the first line");
         assert!(got.contains("I am on it.") && !got.contains("aloud"), "{got}");
-        assert!(comes_true(|| test.heard().contains(says("begun"))), "{}", test.heard());
+        assert!(comes_true(|| test.heard().contains(&says("begun"))), "{}", test.heard());
     }
 
     #[test]
@@ -427,7 +427,7 @@ esac; done"#, dir = dir.display());
         assert!(test.shown("All shut."));
         let heard = test.heard();
         assert_eq!((heard.matches(r#""optionId":"n""#).count(), heard.matches(r#""optionId":"y""#).count()), (2, 0), "{heard}");
-        assert!(heard.contains(says("no_yes")) && heard.contains("-32601"), "{heard}");
+        assert!(heard.contains(&says("no_yes")) && heard.contains("-32601"), "{heard}");
     }
 
     #[test]
@@ -455,7 +455,7 @@ esac; done"#, dir = dir.display());
         thread::sleep(Duration::from_millis(700));
         test.told("Call Ida, no, leave it");
         assert!(!test.before("I leave it.").expect("an answer to all of it").contains("I call Ida."));
-        assert!(test.heard().contains(says("not_done")), "{}", test.heard());
+        assert!(test.heard().contains(&says("not_done")), "{}", test.heard());
     }
 
     #[test]
@@ -582,14 +582,14 @@ esac; done"#, dir = dir.display());
         let test = half("acp-news", r#"*'is done'*'E77.txt is saved'*) uses xdive_actors '{}'; says 'It is in.'; over;;"#);
         test.chat_brings("E77.txt is saved.");
         assert!(!test.before("It is in.").expect("in the words in which they talk").contains("E77"));
-        assert!(test.heard().contains(says("only_talks")), "{}", test.heard());
+        assert!(test.heard().contains(&says("only_talks")), "{}", test.heard());
     }
 
     #[test]
     fn what_comes_to_its_address_after_an_answer_is_not_done() {
         let test = half("acp-late", r#"*'Go'*) says 'Gone.'; over; sleep 0.4; calls xdive_actors '{"aloud":"Too late."}';;"#);
         test.told("Go");
-        assert!(test.shown("Gone.") && comes_true(|| test.heard().contains(says("not_done"))), "{}", test.heard());
+        assert!(test.shown("Gone.") && comes_true(|| test.heard().contains(&says("not_done"))), "{}", test.heard());
         assert!(!test.meanwhile(300).contains("Too late."));
     }
 

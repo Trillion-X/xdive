@@ -62,37 +62,6 @@
   "letters": 54000,
   "new_letters": 6000,
   "programs": {
-    "what_this_is": "The quick model of each program, by the name of the row that reads its record (chat-stores.json). `sign_in` are the only settings of that program that come along. `files` are the ones that hold in the {folder} its chat works in, each with the place its rules that begin with one slash are meant from; {root} is where the repository begins. `keys` are what it signs in with, out of the first file. `watch` is what keeps watch over its hands, out of every file, and where that goes: the person's switch for their hooks as well as the hooks, and what they want to be asked about first it doesn't do at all, because its chat can ask them. {page} and {sign_in} are files only this person can read, and they are gone as soon as it talks. {mcp__xdive} are the tools it may use without asking, as in wake.json. `stuck_after_ms` stands in a row when its first sign of an answer takes longer than another's. `talks` is what it speaks: Claude Code's lines, or the Agent Client Protocol (acp.rs). For that one: {alone} is a folder of its own, only for this person and gone with it, and `alone` are the settings that lie in it. `page_at` is where the page goes in `_meta` of session/new. `its_tools` stands in the page, because the model would look each tool up first. `its_call` says where in a tool call the tool, its server and its fields stand, and `name` is `is` only when it is a tool of a server.",
-    "claude-code": {
-      "talks": "claude-stream-json",
-      "run": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "{model}", "--effort", "low", "--system-prompt-file", "{page}", "--tools", "Read,Edit", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{\"xdive\":{\"type\":\"sdk\",\"name\":\"xdive\"}}}", "--allowedTools={mcp__xdive}", "--permission-prompt-tool", "mcp__xdive__xdive_may_i", "--setting-sources", "", "--settings", "{sign_in}", "--no-session-persistence"],
-      "model": "claude-haiku-5-5",
-      "sign_in": {
-        "files": [["{home}/.claude/settings.json", "{home}/.claude"], ["{folder}/.claude/settings.json", "{folder}"], ["{root}/.claude/settings.local.json", "{folder}"]],
-        "keys": ["apiKeyHelper", "customHeadersHelper", "env", "forceLoginMethod", "forceLoginGatewayUrl", "forceLoginOrgUUID", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper"],
-        "watch": {"disableAllHooks": "disableAllHooks", "hooks.PreToolUse": "hooks.PreToolUse", "hooks.PostToolUse": "hooks.PostToolUse", "permissions.deny": "permissions.deny", "permissions.ask": "permissions.deny", "permissions.blockReadsOutsideWorkingDirectories": "permissions.blockReadsOutsideWorkingDirectories", "permissions.blockWritesOutsideWorkingDirectories": "permissions.blockWritesOutsideWorkingDirectories"}
-      },
-      "hands": {
-        "change": ["Edit"],
-        "look": ["Read"],
-        "unasked": { "acceptEdits": "{folder}", "bypassPermissions": "/" },
-        "page": "On a yes, or when they ask for it, you change it yourself, that second: first write that you do, like \"Putting it in.\" or \"All three, coming back.\", then change exactly those words in the file (Read, then Edit, and neither has a field `aloud`), and write \"It's in.\" when it is. Your files are in {folder}. One that is somewhere else you open by its whole path, as it stands in your record. Only changing words in a file is quick enough for that. Everything else you write to yourself, with every word of it."
-      },
-      "not_in_its_surroundings": ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"]
-    },
-    "antigravity": {
-      "talks": "acp",
-      "run": ["agy", "acp", "--gemini-dir", "{alone}"],
-      "model": "gemini-4-hydrogen-low",
-      "stuck_after_ms": 3500,
-      "page_at": "/antigravity/systemPrompt/append",
-      "its_tools": "\n\n# Your tools\n\nYou use each of these with `call_mcp_tool`: ServerName is always \"thiscall\", ToolName is its name, Arguments are its fields. You know them already, so never read their descriptions from a file: call them right away. Everything else you could do on this computer is shut.\n{tools}\n",
-      "its_call": {"name": "/name", "is": "call_mcp_tool", "server": "/rawInput/ServerName", "tool": "/rawInput/ToolName", "asks": "/rawInput/Arguments"},
-      "why_alone": "Without a folder of its own it brings along all of the person's tool servers. In an empty one it still searches the web and writes files without asking, so it asks before every tool, and a hook refuses each one that isn't call_mcp_tool (the pattern has every other name, because it knows no `not`).",
-      "alone": {
-        "antigravity-cli/settings.json": {"toolPermission": "strict"},
-        "config/hooks.json": {"only-ours": {"PreToolUse": [{"matcher": "([^c]|c[^a]|ca[^l]|cal[^l]|call[^_]|call_[^m]).*", "hooks": [{"type": "command", "command": "echo '{\"decision\":\"deny\",\"reason\":\"Shut on this call.\"}'"}]}]}}
-      }
-    }
+    "what_this_is": "Program launch definitions live in wake.json (`routes[*].live_half` / `spawns[*].live_half`) and may be extended or overridden at runtime via `~/.xdive/wake.json`, `~/.xdive/live-half.json`, `XDIVE_WAKE_RULES`, or `XDIVE_LIVE_HALF_CONFIG` (for Claude Code, Codex, Antigravity, or any future harness)."
   }
 }

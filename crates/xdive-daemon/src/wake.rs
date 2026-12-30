@@ -1526,8 +1526,20 @@ fn extract_tools_roots(req: &Value) -> Vec<PathBuf> {
 }
 
 pub(crate) fn load_default_rules() -> Value {
+    load_default_rules_in(None)
+}
+
+pub(crate) fn load_default_rules_in(data_dir: Option<&Path>) -> Value {
     if let Ok(override_path) = env::var("XDIVE_WAKE_RULES") {
         let p = PathBuf::from(override_path.trim());
+        if let Ok(raw) = fs::read_to_string(&p) {
+            if let Ok(v) = serde_json::from_str(&raw) {
+                return v;
+            }
+        }
+    }
+    if let Some(dir) = data_dir {
+        let p = dir.join("wake.json");
         if let Ok(raw) = fs::read_to_string(&p) {
             if let Ok(v) = serde_json::from_str(&raw) {
                 return v;

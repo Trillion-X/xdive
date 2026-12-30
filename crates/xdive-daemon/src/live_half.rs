@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,85 @@ use crate::mcp_stdio::MAY_I;
 use crate::state::DaemonState;
 use crate::within::Within;
 
-static SAYS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../read-data/live-half.json")).expect("a test reads live-half.json"));
+const EMBEDDED_LIVE_HALF_JSON: &str = include_str!("../read-data/live-half.json");
+
+fn merge_json(base: &mut Value, overlay: Value) {
+    match (base, overlay) {
+        (Value::Object(dst), Value::Object(src)) => {
+            for (k, v) in src {
+                merge_json(dst.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (dst, src) => *dst = src,
+    }
+}
+
+fn read_json_file(path: &Path) -> Option<Value> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Loads live-half wording, timings, and program definitions at runtime from:
+/// 1. Baseline wording/timings (`read-data/live-half.json`),
+/// 2. Unified `wake.json` routes & spawns (`routes[*].live_half`, `spawns[*].live_half`, top-level `live_half`),
+/// 3. External `<data_dir>/live-half.json` override (if present),
+/// 4. `XDIVE_LIVE_HALF_CONFIG` env override file (if set).
+pub(crate) fn load_config(data_dir: Option<&Path>) -> Value {
+    let mut cfg: Value = serde_json::from_str(EMBEDDED_LIVE_HALF_JSON).unwrap_or_else(|_| json!({}));
+    if !cfg["programs"].is_object() {
+        cfg["programs"] = json!({});
+    }
+    let wake_rules = crate::wake::load_default_rules_in(data_dir);
+    if wake_rules["live_half"].is_object() {
+        merge_json(&mut cfg, wake_rules["live_half"].clone());
+    }
+    if let Some(programs) = cfg["programs"].as_object_mut() {
+        for section in ["routes", "spawn_routes", "spawns"] {
+            for entry in wake_rules[section].as_array().into_iter().flatten() {
+                let Some(row) = entry.get("live_half").filter(|v| v.is_object()) else { continue };
+                let mut keys: Vec<&str> = Vec::new();
+                if let Some(h) = entry["harness_id"].as_str().filter(|s| !s.trim().is_empty()) { keys.push(h); }
+                if let Some(id) = entry["id"].as_str().filter(|s| !s.trim().is_empty()) { keys.push(id); }
+                for alias in entry["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if !alias.trim().is_empty() { keys.push(alias); }
+                }
+                for key in keys {
+                    programs.entry(key.to_string()).or_insert_with(|| row.clone());
+                }
+            }
+        }
+    }
+    if let Some(dir) = data_dir {
+        if let Some(overlay) = read_json_file(&dir.join("live-half.json")) {
+            merge_json(&mut cfg, overlay);
+        }
+    }
+    if let Ok(path) = std::env::var("XDIVE_LIVE_HALF_CONFIG") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            if let Some(overlay) = read_json_file(Path::new(trimmed)) {
+                merge_json(&mut cfg, overlay);
+            }
+        }
+    }
+    cfg
+}
+
+pub(crate) fn resolve_program_row(data_dir: Option<&Path>, program: &str) -> Option<Value> {
+    let cfg = load_config(data_dir);
+    let programs = cfg["programs"].as_object()?;
+    let target = program.trim();
+    programs
+        .get(target)
+        .or_else(|| {
+            programs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(target))
+                .map(|(_, v)| v)
+        })
+        .filter(|row| row["run"].is_array())
+        .cloned()
+}
 
 /// Something was said or done in this turn, so it is alive: a slow tool or a long sentence gets this long.
 const GOES_ON: Duration = Duration::from_secs(30);
@@ -36,12 +114,12 @@ const CAME_BACK: usize = 300;
 /// So long the screen is taken for what it was at the last look.
 const LATELY: Duration = Duration::from_secs(5);
 
-pub(crate) fn says(key: &str) -> &'static str {
-    SAYS[key].as_str().unwrap_or_default()
+pub(crate) fn says(key: &str) -> String {
+    load_config(None)[key].as_str().unwrap_or_default().to_string()
 }
 
-fn to_the_chat(key: &str) -> &'static str {
-    SAYS["to_the_chat"][key].as_str().unwrap_or_default()
+fn to_the_chat(key: &str) -> String {
+    load_config(None)["to_the_chat"][key].as_str().unwrap_or_default().to_string()
 }
 
 /// Puts words into a line. The longest come last, so nothing that stands in them is taken for a place to fill.
@@ -50,7 +128,7 @@ fn with(line: &str, words: &[(&str, &str)]) -> String {
 }
 
 fn number(key: &str) -> usize {
-    SAYS[key].as_u64().unwrap_or_default() as usize
+    load_config(None)[key].as_u64().unwrap_or_default() as usize
 }
 
 fn patience() -> Duration {
@@ -238,7 +316,7 @@ impl DaemonState {
     /// Whoever writes something while they talk with it goes on with the same talk.
     pub(crate) fn quick_half_reads(&self, who: &str, words: &str, line: &str) -> bool {
         let is_awake = held(&self.live_halves().doors).contains_key(&self.line_key(who, &mut None));
-        is_awake && self.quick_half_takes(who, &with(says("typed"), &[("words", words.trim())]), line, || line.to_string())
+        is_awake && self.quick_half_takes(who, &with(&says("typed"), &[("words", words.trim())]), line, || line.to_string())
     }
 
     /// Its quick half thinks already about what they have said so far, while it's still waited for whether they go on.
@@ -275,7 +353,7 @@ impl DaemonState {
     /// What was said on a call and its chat hasn't heard of goes in front of the next words it gets.
     pub(crate) fn add_untold(&self, key: &str, line: &mut String) {
         if let Some(untold) = held(&self.live_halves().untold).remove(key) {
-            line.insert_str(0, &with(to_the_chat("before"), &[("lines", &untold.join("\n"))]));
+            line.insert_str(0, &with(&to_the_chat("before"), &[("lines", &untold.join("\n"))]));
         }
     }
 
@@ -292,7 +370,8 @@ impl DaemonState {
             let (_, _, place, _) = self.resolve_actor_where(who);
             // A program hands the names of its chat down to those it starts, so what a connection brings along can be another's.
             let names: Vec<String> = self.chats().own_names(who).unwrap_or_else(|| place.values().filter_map(Value::as_str).map(String::from).collect());
-            let row = SAYS["programs"].get(self.record_of_chat(&names, 1, None)?["program"].as_str()?).filter(|row| row["run"].is_array())?.clone();
+            let program = self.record_of_chat(&names, 1, None)?["program"].as_str()?.to_string();
+            let row = resolve_program_row(Some(&self.data_dir_resolved()), &program)?;
             let state = self.surfaces_party().owner()?;
             let its_state = Arc::downgrade(&state);
             let reads = move |since: Option<&str>| its_state.upgrade()?.record_of_chat(&names, number(if since.is_some() { "new_letters" } else { "letters" }), since);
@@ -643,8 +722,8 @@ impl Turn {
 
     /// What it did, for whoever goes on with it: in the words that came back, so nobody takes for done what didn't work.
     fn did(&self) -> String {
-        let came = |it: &Did| it.came.as_ref().map_or_else(|| to_the_chat("open").to_string(), |came| if came.words.is_empty() { String::new() } else { with(to_the_chat("came"), &[("words", &came.words)]) });
-        self.did.iter().map(|it| with(to_the_chat("did"), &[("came", &came(it)), ("what", &it.what)])).collect()
+        let came = |it: &Did| it.came.as_ref().map_or_else(|| to_the_chat("open"), |came| if came.words.is_empty() { String::new() } else { with(&to_the_chat("came"), &[("words", &came.words)]) });
+        self.did.iter().map(|it| with(&to_the_chat("did"), &[("came", &came(it)), ("what", &it.what)])).collect()
     }
 
     /// It is through, and they still wait: for any word at all, or to hear that something went wrong which it hasn't made up for since.
@@ -770,8 +849,8 @@ impl Half {
                     self.starts(&state);
                 }
                 Ok(Comes::Words(Heard { owed: Some(did), words, line, stops, .. })) => {
-                    let so_far = with(says(if did.is_empty() { "nothing_happened" } else { "happened" }), &[("did", &did)]);
-                    let asked = with(&self.named(says("owed")), &[("did", &so_far), ("what", &words)]);
+                    let so_far = with(&says(if did.is_empty() { "nothing_happened" } else { "happened" }), &[("did", &did)]);
+                    let asked = with(&self.named(&says("owed")), &[("did", &so_far), ("what", &words)]);
                     let heard = Heard { owed: Some(did), words, line, stops, epoch: state.current_turn_epoch() };
                     self.answers(&state, Turn { asked, counts: Some(heard), ..Turn::default() });
                 }
@@ -827,7 +906,7 @@ impl Half {
             Ok(program) => self.program = Some(program),
             Err(why) => eprintln!("xdive-daemon: the quick half of {} did not start: {why}", self.me),
         }
-        let is_there = self.reads(&mut Turn::default(), None, says("begins"), GOES_ON);
+        let is_there = self.reads(&mut Turn::default(), None, &says("begins"), GOES_ON);
         eprintln!("[quick half] starts_ms={} is_there={is_there}", start.elapsed().as_millis());
         if is_there { self.rests_until = None } else { self.rests() }
     }
@@ -854,15 +933,16 @@ impl Half {
     fn opens(&mut self, state: &Arc<DaemonState>) -> Result<Program, String> {
         let record = (self.reads)(None).ok_or("its record cannot be read")?;
         self.mark = record["mark"].as_str().map(String::from);
-        let lines: Vec<&str> = SAYS["page"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let cfg = load_config(Some(&state.data_dir_resolved()));
+        let lines: Vec<&str> = cfg["page"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         // What was said on this call and its chat hasn't heard of yet doesn't stand in the record.
-        let call = held(&state.live_halves().untold).get(&self.chat.key).map_or(String::new(), |untold| with(to_the_chat("before"), &[("lines", &untold.join("\n"))]));
+        let call = held(&state.live_halves().untold).get(&self.chat.key).map_or(String::new(), |untold| with(&to_the_chat("before"), &[("lines", &untold.join("\n"))]));
         // It works where its chat works, with the hands its program has, and with no more rights.
         let (hands, place) = (&self.row["hands"], record["keeps"]["folder"].as_str().map(PathBuf::from).filter(|folder| folder.is_dir()));
         let unasked = record["keeps"]["rights"].as_str().and_then(|rights| hands["unasked"][rights].as_str());
         self.unasked = place.as_ref().zip(unasked).map(|(folder, unasked)| PathBuf::from(with(unasked, &[("folder", &folder.to_string_lossy())])));
-        let changes = match (hands["page"].as_str(), &place) { (Some(page), Some(folder)) => with(page, &[("folder", &folder.to_string_lossy())]), _ => says("no_hands").to_string() };
-        let page = self.named(&with(&lines.join("\n"), &[("changes", &changes)])) + &self.its_tools() + &with(says("record"), &[("record", &(self.in_words(&record) + "\n" + &call))]);
+        let changes = match (hands["page"].as_str(), &place) { (Some(page), Some(folder)) => with(page, &[("folder", &folder.to_string_lossy())]), _ => says("no_hands") };
+        let page = self.named(&with(&lines.join("\n"), &[("changes", &changes)])) + &self.its_tools() + &with(&says("record"), &[("record", &(self.in_words(&record) + "\n" + &call))]);
         let (folder, name) = (papers_of(state), &crate::state::sha256_hex(self.chat.key.as_bytes())[..12]);
         let is_acp = self.row["talks"] == "acp";
         let kinds: &[&str] = if is_acp { &["alone"] } else { &["page", "sign_in"] };
@@ -910,7 +990,7 @@ impl Half {
     /// What each of its tools is, for a model that would have to look that up first.
     fn its_tools(&self) -> String {
         let Some(form) = self.row["its_tools"].as_str() else { return String::new() };
-        let tools = with_words(json!({ "result": { "tools": crate::mcp_stdio::tool_definitions() } }), &self.named(says("aloud")));
+        let tools = with_words(json!({ "result": { "tools": crate::mcp_stdio::tool_definitions() } }), &self.named(&says("aloud")));
         let tools: Vec<String> = tools["result"]["tools"].as_array().into_iter().flatten().map(Value::to_string).collect();
         with(form, &[("tools", &tools.join("\n"))])
     }
@@ -931,12 +1011,13 @@ impl Half {
 
     /// The lines of its record as it reads them: when, who and what.
     fn in_words(&self, record: &Value) -> String {
+        let cfg = load_config(None);
         let line = |line: &Value| {
-            let form = SAYS["lines"][line["whose"].as_str()?].as_str()?;
+            let form = cfg["lines"][line["whose"].as_str()?].as_str()?;
             Some(with(&self.named(form), &[("at", &crate::moments::clock_at(line["ms"].as_i64()?)), ("text", line["text"].as_str()?)]))
         };
         let lines: Vec<String> = record["lines"].as_array().into_iter().flatten().filter_map(line).collect();
-        if record["cut"] == true { says("cut").to_string() + &lines.join("\n") } else { lines.join("\n") }
+        if record["cut"] == true { says("cut") + &lines.join("\n") } else { lines.join("\n") }
     }
 
     /// What is so at this second. xDive knows all of it without asking an AI.
@@ -944,24 +1025,24 @@ impl Half {
         let mut now = String::new();
         if let Some(new) = (self.reads)(self.mark.as_deref()) {
             let words = self.in_words(&new);
-            if !words.is_empty() { now = with(says("since_then"), &[("record", &words)]); }
+            if !words.is_empty() { now = with(&says("since_then"), &[("record", &words)]); }
             self.mark = new["mark"].as_str().map(String::from);
         }
         let things = self.eyes.sees();
-        let screen = if things.is_empty() { String::new() } else { with(says("screen"), &[("things", &things)]) };
+        let screen = if things.is_empty() { String::new() } else { with(&says("screen"), &[("things", &things)]) };
         let since = |errand: &Errand| ((crate::state::now_epoch_ms() - errand.since_ms) / 1_000).to_string();
         let begun: Vec<String> = held(&state.live_halves().errands).iter().filter(|errand| errand.key == self.chat.key)
-            .map(|errand| with(says("since"), &[("what", &errand.what), ("s", &since(errand))])).collect();
-        let busy = if begun.is_empty() { says("idle").to_string() } else { with(says("busy"), &[("what", &begun.join("; "))]) };
+            .map(|errand| with(&says("since"), &[("what", &errand.what), ("s", &since(errand))])).collect();
+        let busy = if begun.is_empty() { says("idle") } else { with(&says("busy"), &[("what", &begun.join("; "))]) };
         let notes = state.app_notes_block();
-        now + &with(&self.named(says("right_now")), &[("time", &crate::moments::clock_at(crate::state::now_epoch_ms())), ("busy", &busy), ("notes", notes.trim_start()), ("screen", &screen)])
+        now + &with(&self.named(&says("right_now")), &[("time", &crate::moments::clock_at(crate::state::now_epoch_ms())), ("busy", &busy), ("notes", notes.trim_start()), ("screen", &screen)])
     }
 
     /// What its chat has brought, or why that went wrong, in the words in which they talk with each other.
     fn in_its_words(&mut self, state: &Arc<DaemonState>, news: &News) -> Option<String> {
         if self.program.is_none() { return None; }
         let (kind, what) = news.went_wrong.as_ref().map_or(("news", &news.answer), |why| ("went_wrong", why));
-        let (mut turn, ask) = (Turn::default(), self.right_now(state) + &with(&self.named(says(kind)), &[("what", what)]));
+        let (mut turn, ask) = (Turn::default(), self.right_now(state) + &with(&self.named(&says(kind)), &[("what", what)]));
         (self.reads(&mut turn, None, &ask, patience()) && turn.has_said()).then_some(turn.said)
     }
 
@@ -971,13 +1052,13 @@ impl Half {
         let mut looked = Duration::ZERO;
         self.mouth.does(|state, chat| { chat.looks_up(state); });
         if was_open && !turn.counts.as_ref().is_some_and(|heard| heard.is_off(state)) {
-            let went_on = if std::mem::take(&mut self.is_unheard) { says("went_on") } else { "" };
+            let went_on = if std::mem::take(&mut self.is_unheard) { says("went_on") } else { String::new() };
             // Before it comes to what is owed, nobody has cut it off: it may still be speaking.
             let is_owed = turn.counts.as_ref().is_some_and(|heard| heard.owed.is_some());
             let unheard = if is_owed { Vec::new() } else { self.mouth.takes_unheard(state) };
             turn.unheard = unheard.iter().map(|it| it.sentence.clone()).collect();
-            let cut = if unheard.is_empty() { String::new() } else { with(&self.named(says("unheard")), &[("what", &turn.unheard.iter().map(|it| it.0.as_str()).collect::<Vec<_>>().join(" "))]) };
-            let ask = self.right_now(state) + &cut + went_on + &turn.asked;
+            let cut = if unheard.is_empty() { String::new() } else { with(&self.named(&says("unheard")), &[("what", &turn.unheard.iter().map(|it| it.0.as_str()).collect::<Vec<_>>().join(" "))]) };
+            let ask = self.right_now(state) + &cut + &went_on + &turn.asked;
             looked = start.elapsed();
             self.reads(&mut turn, Some(state), &ask, patience());
             // They hadn't finished, so it comes with all they say.
@@ -1005,7 +1086,7 @@ impl Half {
             // It had no answer, or only the beginning of one. Nobody is left with that: the chat gets the words, as it does without this half. When
             // it has handed something on, the chat has them already.
             let answers = !turn.is_nothing();
-            let line = if answers { heard.line.answered.clone() + &with(to_the_chat("broke_off"), &[("did", &did), ("said", &turn.said)]) } else { heard.owed.as_ref().map_or(String::new(), |did| with(to_the_chat("owed"), &[("did", did)])) + &heard.line.asks };
+            let line = if answers { heard.line.answered.clone() + &with(&to_the_chat("broke_off"), &[("did", &did), ("said", &turn.said)]) } else { heard.owed.as_ref().map_or(String::new(), |did| with(&to_the_chat("owed"), &[("did", did)])) + &heard.line.asks };
             turn.handed = self.hands_on(state, line, &heard.words, &heard.words, turn.has_said()).ok();
         } else if is_over && !is_owed || turn.has_said() || !did.is_empty() {
             held(&state.live_halves().untold).entry(self.chat.key.clone()).or_default().push(format!("{}: {}\nYou: {}{did}", self.person, heard.words, turn.said));
@@ -1121,7 +1202,7 @@ impl Half {
     /// Nobody waits for the rest of it. What it was about to do was not done, and it hears that. So long it has to stop.
     fn breaks_off(&mut self, turn: &mut Turn) -> Instant {
         turn.is_shut = true;
-        for line in std::mem::take(&mut turn.waiting) { self.gives_back(&line, says("not_done"), true); }
+        for line in std::mem::take(&mut turn.waiting) { self.gives_back(&line, &says("not_done"), true); }
         if let Some(program) = &mut self.program { program.write(&json!({ "type": "control_request", "request_id": "enough", "request": { "subtype": "interrupt" } })); }
         Instant::now() + STOPS
     }
@@ -1150,8 +1231,8 @@ impl Half {
             if let Some(asks) = message.pointer_mut(asks).and_then(Value::as_object_mut) { asks.remove("aloud"); }
         }
         if message["method"] == "tools/call" {
-            let Some(state) = state else { return self.gives_back(line, says("only_talks"), true) };
-            if turn.is_shut { return self.gives_back(line, says("not_done"), true); }
+            let Some(state) = state else { return self.gives_back(line, &says("only_talks"), true) };
+            if turn.is_shut { return self.gives_back(line, &says("not_done"), true); }
             // What it has begun to say comes before what it does.
             let begun = turn.leaves();
             turn.will_say(begun);
@@ -1173,10 +1254,11 @@ impl Half {
                 Some(what) => {
                     let (answered, asked) = turn.counts.as_ref().map(|heard| (heard.line.answered.clone(), heard.words.clone())).unwrap_or_default();
                     let form = to_the_chat(if turn.has_said() { "answered" } else { "unanswered" });
-                    let done = self.hands_on(state, answered + &with(form, &[("what", &what), ("said", &turn.said)]), &what, &asked, true);
+                    let done = self.hands_on(state, answered + &with(&form, &[("what", &what), ("said", &turn.said)]), &what, &asked, true);
                     turn.handed = done.as_ref().ok().copied().or(turn.handed);
                     turn.comes_back(&id, &done.as_ref().err().map_or(Value::Null, |why| json!({ "isError": true, "content": why })));
-                    return self.gives_back(line, done.as_ref().err().map_or_else(|| says("begun"), |why| why), done.is_err());
+                    let begun = says("begun");
+                    return self.gives_back(line, done.as_ref().err().map_or(begun.as_str(), String::as_str), done.is_err());
                 }
                 None => turn.open.push(id.clone()),
             }
@@ -1187,7 +1269,7 @@ impl Half {
             return;
         }
         // Some tools wait for the person, who can say something meanwhile.
-        let (tools, door, run, along) = (Arc::clone(&self.tools), self.door.clone(), self.run, self.named(says("aloud")));
+        let (tools, door, run, along) = (Arc::clone(&self.tools), self.door.clone(), self.run, self.named(&says("aloud")));
         let _ = thread::Builder::new().name("xdive-quick-half-does".to_string()).spawn(move || {
             let answer = tools.answers(&message).map_or_else(|| json!({ "jsonrpc": "2.0", "id": message["id"], "result": {} }), |answer| with_words(answer, &along));
             let _ = door.send(Comes::Reply(run, reply(json!({ "mcp_response": answer }))));
@@ -1230,7 +1312,8 @@ impl Half {
 /// what somebody has to write for a while before it's there.
 fn its_errand(state: &DaemonState, key: &str, me: &str, tool: &str, asks: &Value) -> Option<String> {
     if !tool.ends_with("xdive_steer") {
-        let (name, longer) = SAYS["takes_longer"].as_object()?.iter().find(|(name, _)| tool.ends_with(name.as_str()))?;
+        let cfg = load_config(Some(&state.data_dir_resolved()));
+        let (name, longer) = cfg["takes_longer"].as_object()?.iter().find(|(name, _)| tool.ends_with(name.as_str()))?;
         let is_one = longer.as_object()?.iter().any(|(field, of)| of.as_array().is_some_and(|of| of.contains(&asks[field])));
         return is_one.then(|| format!("{name} {asks}"));
     }
@@ -1240,7 +1323,7 @@ fn its_errand(state: &DaemonState, key: &str, me: &str, tool: &str, asks: &Value
     if to.iter().all(|name| name.eq_ignore_ascii_case(me) || state.line_key(name, &mut None) == key) { return Some(what.to_string()); }
     let listed = state.list_actors(None);
     let is_here = |name: &&str| listed["actors"].as_array().is_some_and(|rows| crate::chats::who_is(rows, name).is_some());
-    (!to.iter().any(is_here)).then(|| with(to_the_chat("to_somebody"), &[("who", &to.join(", ")), ("what", what)]))
+    (!to.iter().any(is_here)).then(|| with(&to_the_chat("to_somebody"), &[("who", &to.join(", ")), ("what", what)]))
 }
 
 /// If these are its tools: each one takes the words that are heard while it is done. What it writes is spoken anyway, so it has none for speaking.
@@ -1300,7 +1383,7 @@ fn begins_at(folder: &Path) -> PathBuf {
 
 #[cfg(test)]
 pub(crate) fn row_of(program: &str) -> Value {
-    SAYS["programs"][program].clone()
+    resolve_program_row(None, program).unwrap_or(Value::Null)
 }
 
 /// Stands at the door of this AI, so a test hears what its quick half would think ahead about.
@@ -1491,7 +1574,7 @@ uses() {{ printf '{{"type":"control_request","request_id":"t","request":{{"subty
 hand() {{ printf '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"own","name":"%s","input":{{"file_path":"song.txt"}}}}]}}}}\n{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"own","is_error":%s,"content":"%s"}}]}}}}\n' "$1" "$2" "$3"; }}
 over() {{ is_open=; printf '{{"type":"result"}}\n'; }}
 while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in *'"interrupt"'*) [ "$is_open" ] && over;; *'"type":"user"'*) is_open=1; case "$line" in {cases} *) says Hey.; over;; esac;; esac; done"#, dir = dir.display());
-            json!({ "run": ["sh", "-c", script, "sh", "{page}", "{sign_in}"], "hands": SAYS["programs"]["claude-code"]["hands"] })
+            json!({ "run": ["sh", "-c", script, "sh", "{page}", "{sign_in}"], "hands": row_of("claude-code")["hands"] })
         })
     }
 
@@ -1614,7 +1697,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         let before = test.before("I leave it.").expect("an answer to all of it");
         assert!(!before.contains("I call Ida.") && !before.contains("Done."));
         let heard = test.heard();
-        assert!(!heard.contains("There is no tool called fly.") && heard.contains(says("not_done")) && heard.contains(says("went_on").trim_end()), "{heard}");
+        assert!(!heard.contains("There is no tool called fly.") && heard.contains(&says("not_done")) && heard.contains(says("went_on").trim_end()), "{heard}");
     }
 
     #[test]
@@ -1656,7 +1739,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         assert!(!test.before("It is ten.").expect("their last words come first").contains("Low Tide."));
         assert!(test.shown("Low Tide."), "{}", test.heard());
         assert!(!test.meanwhile(700).contains("Low Tide.") && test.heard().matches("Still open").count() == 2, "once: {}", test.heard());
-        assert!(test.heard().contains("(you did: swim {}, and this came back: There is no tool called swim.") && test.heard().matches(says("nothing_happened")).count() == 1, "it hears what it has done for it already: {}", test.heard());
+        assert!(test.heard().contains("(you did: swim {}, and this came back: There is no tool called swim.") && test.heard().matches(&says("nothing_happened")).count() == 1, "it hears what it has done for it already: {}", test.heard());
     }
 
     #[test]
@@ -1912,7 +1995,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         test.told("No, wait");
         assert!(!test.before("I wait.").expect("an answer to that").contains("Done."));
         let heard = test.heard();
-        assert!(!heard.contains("There is no tool called fly.") && heard.contains(says("not_done")), "{heard}");
+        assert!(!heard.contains("There is no tool called fly.") && heard.contains(&says("not_done")), "{heard}");
         // It thinks ahead about it. They say no more, and want quiet before that has got here.
         test.so_far("Call Sam");
         assert!(comes_true(|| test.heard().contains("Call Sam")));
@@ -1920,7 +2003,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         test.state.live_halves().stops.fetch_add(1, Ordering::AcqRel);
         let line = ItsLine { asks: "Call Sam".into(), answered: "Call Sam".into() };
         test.door.send(Comes::Words(Heard { words: "Call Sam".into(), line, epoch: test.state.current_turn_epoch(), stops: test.state.live_halves().stops() - 1, owed: None })).unwrap();
-        assert!(comes_true(|| test.heard().matches(says("not_done")).count() == 2), "{}", test.heard());
+        assert!(comes_true(|| test.heard().matches(&says("not_done")).count() == 2), "{}", test.heard());
         assert!(!test.heard().contains("There is no tool called fly."));
     }
 
@@ -2213,14 +2296,14 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         assert!(test.shown("I am on it."));
         let got = test.chat_got("change the first line");
         assert!(got.contains("You have already answered this out loud") && got.contains("I am on it."), "{got}");
-        assert!(chat_says("I look at the line.").contains(to_the_chat("one_mouth")));
+        assert!(chat_says("I look at the line.").contains(&to_the_chat("one_mouth")));
         test.told("Still at it?");
         assert!(test.shown("I still am."));
         assert!(test.heard().contains("it isn't finished: change the first line"), "{}", test.heard());
         let before = test.before("It has a new one.").expect("what it writes at the end");
         assert!(!before.contains("I look at the line."));
         assert!(!test.meanwhile(500).contains("new"), "once");
-        assert!(!chat_says("Something else.").contains(to_the_chat("one_mouth")), "it has nothing open anymore");
+        assert!(!chat_says("Something else.").contains(&to_the_chat("one_mouth")), "it has nothing open anymore");
         test.told("And now?");
         assert!(test.shown("Not anymore."));
         assert!(test.heard().lines().last().unwrap().contains("you're doing nothing"), "{}", test.heard());
@@ -2288,7 +2371,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         let types = |words: &str| test.state.tell(words, std::slice::from_ref(&test.who), Some("typed"))[0]["mode"].clone();
         assert_eq!(types("rosa@tide.example"), "answers_at_once");
         assert!(test.shown("It goes to Rosa."));
-        assert!(test.heard().contains(&with(says("typed"), &[("words", "rosa@tide.example")])));
+        assert!(test.heard().contains(&with(&says("typed"), &[("words", "rosa@tide.example")])));
         // Nobody wakes up only because somebody writes.
         held(&test.state.live_halves().doors).clear();
         assert_ne!(types("rosa@tide.example"), "answers_at_once");
@@ -2309,7 +2392,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
     #[test]
     fn in_its_greeting_it_only_talks() {
         let test = half("greets", "*'The call begins'*) uses fly '{}'; says Hey.; over;; *'Hm'*) over;;");
-        assert!(comes_true(|| test.heard().contains(says("only_talks"))), "{}", test.heard());
+        assert!(comes_true(|| test.heard().contains(&says("only_talks"))), "{}", test.heard());
         assert!(!test.heard().contains("There is no tool called fly."));
     }
 
@@ -2355,7 +2438,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         let test = half("wrong", "*'went wrong'*'E77'*) uses fly '{}'; says 'That did not work.'; over;;");
         test.door.send(Comes::News(test.news("The program couldn't answer. E77", Some("E77")))).unwrap();
         assert!(!test.before("That did not work.").expect("it says so").contains("E77"));
-        assert!(test.heard().contains(says("only_talks")), "{}", test.heard());
+        assert!(test.heard().contains(&says("only_talks")), "{}", test.heard());
     }
 
     #[test]
@@ -2383,15 +2466,22 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
 
     #[test]
     fn its_data_is_whole() {
+        let cfg = load_config(None);
         for key in ["news", "no_hands", "happened", "nothing_happened", "begins", "record", "cut", "since_then", "right_now", "screen", "busy", "since", "idle", "begun", "went_wrong", "went_on", "unheard", "owed", "not_done", "only_talks", "no_yes", "aloud"] { assert!(!says(key).is_empty(), "{key}"); }
         for key in ["before", "answered", "unanswered", "broke_off", "one_mouth", "to_somebody", "did"] { assert!(!to_the_chat(key).is_empty(), "{key}"); }
         for key in ["letters", "new_letters", "awake_at_most", "patience_ms", "stuck_after_ms", "tries_again_after_seconds", "sleeps_after_minutes"] { assert!(number(key) > 0, "{key}"); }
-        for whose in ["person", "ai", "did", "wrote", "saw", "other"] { assert!(SAYS["lines"][whose].is_string(), "{whose}"); }
+        for whose in ["person", "ai", "did", "wrote", "saw", "other"] { assert!(cfg["lines"][whose].is_string(), "{whose}"); }
         // It has the tools every AI has, by their names.
         let tools: Vec<String> = crate::mcp_stdio::tool_definitions().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect();
-        let words = SAYS["page"].to_string() + says("right_now");
+        let words = cfg["page"].to_string() + &says("right_now");
         for name in words.split(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_').filter(|word| word.starts_with("xdive_")) { assert!(tools.iter().any(|tool| tool == name), "{name}"); }
-        let claude = &SAYS["programs"]["claude-code"];
+        let claude = resolve_program_row(None, "claude-code").expect("claude-code resolves from wake.json");
+        let antigravity = resolve_program_row(None, "antigravity").expect("antigravity resolves from wake.json");
+        assert!(antigravity["run"].is_array());
+        // live-half.json itself carries no hardcoded program launch rows; they come from wake.json or external runtime DATA.
+        let raw_live_half: Value = serde_json::from_str(EMBEDDED_LIVE_HALF_JSON).unwrap();
+        assert!(raw_live_half["programs"].get("claude-code").is_none());
+        assert!(raw_live_half["programs"].get("antigravity").is_none());
         // It may do unasked what a woken chat may, and its program asks for the rest.
         let run: Vec<String> = claude["run"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().to_string()).collect();
         let run = crate::wake::interpolate_argv(&run, &["page", "sign_in"].map(|name| (name.to_string(), format!("/{name}"))).into(), true);
@@ -2400,10 +2490,61 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
     }
 
     #[test]
+    fn external_runtime_data_and_wake_json_register_new_harnesses_without_recompiling() {
+        let dir = std::env::temp_dir().join(format!("xdive-live-half-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 1. An external wake.json in data_dir can register Codex or any custom harness via routes[*].live_half.
+        std::fs::write(
+            dir.join("wake.json"),
+            json!({
+                "routes": [{
+                    "id": "codex-session",
+                    "harness_id": "codex",
+                    "aliases": ["cli:codex"],
+                    "run": ["codex", "exec", "resume"],
+                    "live_half": {
+                        "talks": "acp",
+                        "run": ["codex", "acp", "--dir", "{alone}"],
+                        "model": "gpt-5-codex-mini"
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let codex = resolve_program_row(Some(&dir), "codex").expect("codex resolves from external wake.json");
+        assert_eq!(codex["model"], "gpt-5-codex-mini");
+        assert!(resolve_program_row(Some(&dir), "cli:codex").is_some());
+        // 2. An external live-half.json in data_dir overrides wording and adds another harness at runtime.
+        std::fs::write(
+            dir.join("live-half.json"),
+            json!({
+                "begins": "[Custom greeting]",
+                "programs": {
+                    "custom-harness": {
+                        "talks": "acp",
+                        "run": ["my-harness", "--alone", "{alone}"],
+                        "model": "fast-1"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cfg = load_config(Some(&dir));
+        assert_eq!(cfg["begins"], "[Custom greeting]");
+        let custom = resolve_program_row(Some(&dir), "custom-harness").expect("custom harness resolves from external live-half.json");
+        assert_eq!(custom["model"], "fast-1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn what_keeps_watch_over_the_hands_of_its_chat_keeps_watch_over_its_own() {
         let dir = std::env::temp_dir().join(format!("xdive-live-half-watch-{}", std::process::id()));
         let (first, second) = (dir.join("first"), dir.join("second"));
-        let row = json!({ "files": [[format!("{}/own.json", dir.display()), dir], ["{folder}/.claude/settings.json", "{folder}"], ["{root}/.claude/settings.local.json", "{folder}"]], "keys": SAYS["programs"]["claude-code"]["sign_in"]["keys"], "watch": SAYS["programs"]["claude-code"]["sign_in"]["watch"] });
+        let claude = row_of("claude-code");
+        let row = json!({ "files": [[format!("{}/own.json", dir.display()), dir], ["{folder}/.claude/settings.json", "{folder}"], ["{root}/.claude/settings.local.json", "{folder}"]], "keys": claude["sign_in"]["keys"], "watch": claude["sign_in"]["watch"] });
         let comes = |folder: &Path| -> Value { serde_json::from_str(&signs_in_with(&row, folder)).unwrap() };
         assert_eq!(comes(&second), json!({}));
         for (file, is) in [
