@@ -24,7 +24,7 @@
         "default_host": "127.0.0.1:8080",
         "max_frame_bytes": 6291456
       },
-      "allows_live_start": true,
+      "allows_live_start": false,
       "duplex": true,
       "local_voice": true,
       "vision": true,

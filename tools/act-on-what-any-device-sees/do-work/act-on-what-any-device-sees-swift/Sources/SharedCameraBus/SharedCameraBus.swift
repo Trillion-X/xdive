@@ -736,9 +736,14 @@ public final class SharedCameraBus: @unchecked Sendable {
                 let packet = CameraFramePacket(sequence: self.sequenceCounter, timestampMs: captured.acquisitionMs,
                                                deviceUID: captured.deviceUID, pixelBuffer: captured.pixelBuffer,
                                                arrivalMs: captured.arrivalMs)
-                let handlers = self.subscribers.values.map(\.handler)
+                let pairs = self.subscribers.map { ($0.key, $0.value.handler) }
                 self.perceptionQueue.async {
-                    for handler in handlers { handler(packet) }
+                    for (subID, handler) in pairs {
+                        let stillLive = self.stateQueue.sync {
+                            self.captureGeneration == generation && self.subscribers[subID] != nil
+                        }
+                        if stillLive { handler(packet) }
+                    }
                 }
             }
         }

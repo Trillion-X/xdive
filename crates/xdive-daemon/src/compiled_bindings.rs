@@ -319,6 +319,16 @@ impl CompiledLease {
                 "phases must name at least one permitted phase",
             ));
         }
+        if self.phases.iter().any(|p| p == "down") && !self.phases.iter().any(|p| p == "up") {
+            return Err(lease_request(
+                "phases containing 'down' must also permit its balancing 'up'",
+            ));
+        }
+        if self.phases.iter().any(|p| p == "begin") && !self.phases.iter().any(|p| p == "end") {
+            return Err(lease_request(
+                "phases containing 'begin' must also permit its balancing 'end'",
+            ));
+        }
         evidence(&self.basis)?;
         validate_deadline(self.expires_ms, now_ms)
     }

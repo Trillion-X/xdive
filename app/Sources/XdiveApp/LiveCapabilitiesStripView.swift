@@ -103,9 +103,11 @@ struct LiveCapabilitiesStripView: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: ScreenLookControlMetrics.fontSize, weight: .medium))
                         .foregroundStyle(P.ink3)
+                        .opacity(0.72)
                         .frame(width: ScreenLookControlMetrics.height, height: ScreenLookControlMetrics.height)
                         .contentShape(Rectangle())
                 }
+                .tint(P.ink3)
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()

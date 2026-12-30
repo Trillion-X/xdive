@@ -213,16 +213,18 @@ public final class DirectPlaneRuntime: ObservableObject {
                   !(keepMouseEnforced && Self.movesMouse(action.actionID)),
                   !Self.movesMouse(action.actionID) || inputMonitoringAvailable,
                   Self.validPayload(action.payload) else { return false }
+            let isDown = action.phase == "down" || (action.phase == "begin" && action.actionID == "overlay.ink_stroke")
+            let isUp = action.phase == "up" || action.phase == "end"
+            let isBalancingRelease = isUp && heldDowns[action.bindingID]?.action.actionID == action.actionID
             if let lease {
+                let phaseAllowed = action.phase.map(lease.phases.contains) == true || isBalancingRelease
                 guard inputMonitoringAvailable, leases[lease.leaseID] == lease,
                       action.bindingID == lease.leaseID, action.actionID == lease.targetAction,
-                      action.phase.map(lease.phases.contains) == true else { return false }
-            } else if physicalTakeover, frameMs != nil || Self.movesMouse(action.actionID) {
+                      phaseAllowed else { return false }
+            } else if physicalTakeover, !isBalancingRelease, frameMs != nil || Self.movesMouse(action.actionID) {
                 return false
             }
 
-            let isDown = action.phase == "down" || (action.phase == "begin" && action.actionID == "overlay.ink_stroke")
-            let isUp = action.phase == "up" || action.phase == "end"
             if isDown && actuator.cleanup == nil { return false }
             if action.phase == "cancel", action.actionID == "overlay.ink_stroke" {
                 releaseLocked(action.bindingID)
@@ -289,6 +291,8 @@ public final class DirectPlaneRuntime: ObservableObject {
     private var toggleHandlers: [String: CapabilityToggleHandler] = [:]
     private var lastPublishedCapabilityFingerprint: String = ""
     private var lastPublishedFramesBucket: Int = -1
+    private var capabilityPublishInFlight: Bool = false
+    private var capabilityRetryTask: Task<Void, Never>?
     private var bindingObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
     private var focusObserver: NSObjectProtocol?
@@ -442,18 +446,31 @@ public final class DirectPlaneRuntime: ObservableObject {
         publishLocalCapabilitiesToDaemonIfChanged(local)
     }
 
+    /// Clears the publish cache and forces an immediate republish of local capabilities to the daemon
+    /// (e.g., right after daemon reconnect/startup).
+    public func republishCapabilitiesToDaemon() {
+        lastPublishedCapabilityFingerprint = ""
+        lastPublishedFramesBucket = -1
+        refreshCapabilities()
+    }
+
     private func publishLocalCapabilitiesToDaemonIfChanged(_ local: [CapabilityDescriptor]) {
-        guard !local.isEmpty else { return }
+        guard !local.isEmpty, !capabilityPublishInFlight else { return }
         let frames = VisionMultimodalTracker.shared.framesProcessed
         let framesBucket = Int(frames == 0 ? 0 : (frames < 10 ? 1 : (frames / 30) + 2))
         let fp = local.map { "\($0.id)|\($0.telemetryState.rawValue)|\($0.telemetryReason ?? "")|\($0.activeSourceLabel ?? "")" }.joined(separator: ";")
         guard fp != lastPublishedCapabilityFingerprint || framesBucket != lastPublishedFramesBucket else { return }
-        lastPublishedCapabilityFingerprint = fp
-        lastPublishedFramesBucket = framesBucket
+        capabilityPublishInFlight = true
+        capabilityRetryTask?.cancel()
+        capabilityRetryTask = nil
         let snapshot = local
         let frameCount = frames
-        Task.detached(priority: .utility) {
-            guard let url = URL(string: "http://127.0.0.1:8765/v1/capabilities") else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            guard let url = URL(string: "http://127.0.0.1:8765/v1/capabilities") else {
+                await MainActor.run { self?.capabilityPublishInFlight = false }
+                return
+            }
+            var allSucceeded = true
             for cap in snapshot {
                 var descriptor: [String: Any] = [
                     "schema": "capabilities.v1",
@@ -486,7 +503,30 @@ public final class DirectPlaneRuntime: ObservableObject {
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.timeoutInterval = 1.5
                 req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-                _ = try? await URLSession.shared.data(for: req)
+                do {
+                    let (_, resp) = try await URLSession.shared.data(for: req)
+                    guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        allSucceeded = false
+                        break
+                    }
+                } catch {
+                    allSucceeded = false
+                    break
+                }
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.capabilityPublishInFlight = false
+                if allSucceeded {
+                    self.lastPublishedCapabilityFingerprint = fp
+                    self.lastPublishedFramesBucket = framesBucket
+                } else {
+                    self.capabilityRetryTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        guard !Task.isCancelled else { return }
+                        self?.refreshCapabilities()
+                    }
+                }
             }
         }
     }
@@ -690,6 +730,37 @@ public final class DirectPlaneRuntime: ObservableObject {
             hot.revokeLocked()
         }
         publishEmergencyStop()
+    }
+
+    /// Synchronously clears all in-memory leases and releases held downs on Stop or session disconnect from ANY thread.
+    /// Pass `resetEpoch: true` on disconnect/reconnect so a restarted daemon's new epoch is never stranded.
+    public nonisolated func revokeAllLeases(resetEpoch: Bool = false) {
+        hot.lock.withLock {
+            hot.revokeLocked()
+            if resetEpoch {
+                hot.leaseEpoch = nil
+                hot.leaseGeneration = 0
+                hot.locallyRevoked.removeAll()
+            }
+        }
+        Task { @MainActor [weak self] in
+            self?.refreshCapabilities()
+        }
+    }
+
+    /// Returns true when any active binding or lease matches `modality.key` or `key` (even if policy/safety rejects dispatch).
+    public func hasMatchingDiscreteSignal(modality: String, key: String) -> Bool {
+        let compound = "\(modality).\(key)"
+        return hot.lock.withLock {
+            hot.bindings.contains { $0.enabled && ($0.sourceFeature == compound || $0.sourceFeature == key) }
+                || hot.leases.values.contains { $0.sourceFeature == compound || $0.sourceFeature == key }
+        }
+    }
+
+    /// Evaluates `WindowPolicyStore` directly at the exact screen coordinate `point`.
+    public nonisolated static func windowPolicyAllowsPoint(_ point: CGPoint) -> Bool {
+        guard let hit = Self.hit(at: point) else { return true }
+        return WindowPolicyStore.shared.evaluate(target: hit.target, actorScope: "owner_ai").act != .block
     }
 
     private func publishEmergencyStop() {

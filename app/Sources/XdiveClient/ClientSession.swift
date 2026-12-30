@@ -430,6 +430,7 @@ public final class ClientSession {
     public func close() {
         dropStickers()
         stopped = true
+        DirectPlaneRuntime.shared.revokeAllLeases(resetEpoch: true)
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -799,6 +800,7 @@ public final class ClientSession {
            picked.mode.postsInput || newMode == picked.mode {
             config.mode = newMode
             executor.mode = newMode
+            MainActor.assumeIsolated { DirectPlaneRuntime.shared.setKeepMouseEnforced(newMode != .drive) }
         }
         var captureNeedsRestart = false
         let actorID = (c.actor_id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "default"
@@ -2208,6 +2210,7 @@ public final class ClientSession {
 
     public func userStop() {
         stopped = true
+        DirectPlaneRuntime.shared.revokeAllLeases(resetEpoch: false)
         halt(nack: .escape)
     }
 

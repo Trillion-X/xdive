@@ -4004,6 +4004,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        DirectPlaneRuntime.shared.revokeAllLeases(resetEpoch: false)
         stopProfileRecording.send()
         Moments.appStops(self)
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
@@ -5965,7 +5966,10 @@ final class AppState: ObservableObject {
     @MainActor
     private func applyUserSettings(_ data: JSONValue) {
         guard let revision = data["revision"]?.double, let values = data["values"]?.object else { return }
-        if data["initial"]?.bool == true { lastUserSettingsReport = nil }
+        if data["initial"]?.bool == true {
+            lastUserSettingsReport = nil
+            DirectPlaneRuntime.shared.republishCapabilitiesToDaemon()
+        }
         userSettingsRevision = revision
         if let keep = values["keep_mouse"]?.bool {
             DirectPlaneRuntime.shared.setKeepMouseEnforced(keep)
@@ -6173,8 +6177,14 @@ final class AppState: ObservableObject {
             guard let self else { return false }
             return MainActor.assumeIsolated { self.clickAtGaze(.right, count: 1) }
         }
-        // Register open-DATA on-screen ink actuator so ANY binding targeting `overlay.ink_stroke` draws live visible strokes on screen.
-        dp.registerActuator(actionID: "overlay.ink_stroke") { [weak self] action in
+        // Register open-DATA on-screen ink actuator WITH a cleanup handler so `begin -> append -> end` works cleanly.
+        dp.registerActuator(actionID: "overlay.ink_stroke", cleanup: { [weak self] action in
+            let bindingID = action.bindingID.isEmpty ? "direct-ink" : action.bindingID
+            Task { @MainActor [weak self] in
+                self?.ingestDirectOverlayInk(point: .zero, phase: "cancel", strokeKey: bindingID)
+            }
+            return true
+        }) { [weak self] action in
             guard case .vec2(let pt) = action.payload else { return false }
             let phase = action.phase ?? "move"
             let bindingID = action.bindingID.isEmpty ? "direct-ink" : action.bindingID
@@ -6197,15 +6207,17 @@ final class AppState: ObservableObject {
             return
         }
         let stale = (activeDirectInkLastAt[strokeKey].map { now - $0 > 0.45 }) ?? false
-        var pts = (phase == "down" || stale) ? [] : (activeDirectInkPoints[strokeKey] ?? [])
-        if let last = pts.last, hypot(point.x - last.x, point.y - last.y) < 3.0, phase != "up" {
+        let isStart = phase == "down" || phase == "begin"
+        let isFinish = phase == "up" || phase == "end"
+        var pts = (isStart || stale) ? [] : (activeDirectInkPoints[strokeKey] ?? [])
+        if let last = pts.last, hypot(point.x - last.x, point.y - last.y) < 3.0, !isFinish {
             activeDirectInkLastAt[strokeKey] = now
             return
         }
         pts.append(point)
         if pts.count > 160 { pts.removeFirst(pts.count - 160) }
         activeDirectInkLastAt[strokeKey] = now
-        activeDirectInkPoints[strokeKey] = (phase == "up") ? nil : pts
+        activeDirectInkPoints[strokeKey] = isFinish ? nil : pts
         guard pts.count >= 2 else { return }
         let minX = pts.map(\.x).min() ?? point.x
         let maxX = pts.map(\.x).max() ?? point.x
@@ -6264,8 +6276,10 @@ final class AppState: ObservableObject {
     @MainActor
     @discardableResult
     private func clickAtGaze(_ button: MouseButton = .left, count: Int = 1) -> Bool {
-        guard !DirectPlaneRuntime.shared.keepMouseEnforced else { return false }
-        guard let at = GazeCursorState.shared.clickPoint else { return false }
+        guard DirectPlaneRuntime.shared.directControlEnabled,
+              !DirectPlaneRuntime.shared.keepMouseEnforced,
+              let at = GazeCursorState.shared.clickPoint,
+              DirectPlaneRuntime.windowPolicyAllowsPoint(at) else { return false }
         var events = [OSEvent(.mouseMove, x: at.x, y: at.y)]
         for n in 1...count {
             events.append(OSEvent(.mouseDown, x: at.x, y: at.y, button: button, clickState: n))
@@ -6299,6 +6313,11 @@ final class AppState: ObservableObject {
             return
         }
         // ONE canonical open-DATA dispatch through DirectPlaneRuntime (zero hardcoded gesture-to-action checks).
+        // If Direct Plane matched a binding/lease (even if rejected by safety/policy), never fall through to legacy triggers.
+        if DirectPlaneRuntime.shared.hasMatchingDiscreteSignal(modality: event.modality, key: event.id) {
+            _ = DirectPlaneRuntime.shared.dispatchDiscreteSignal(modality: event.modality, key: event.id, confidence: event.confidence)
+            return
+        }
         if DirectPlaneRuntime.shared.dispatchDiscreteSignal(modality: event.modality, key: event.id, confidence: event.confidence) {
             return
         }
