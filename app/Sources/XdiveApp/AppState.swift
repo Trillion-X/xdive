@@ -3429,7 +3429,7 @@ final class AppState: ObservableObject {
     }
 
     private func applyHydratedActors(_ parsed: [ActorSeen]) {
-        let snapshot = HarnessSessionMetadataResolver.shared.currentSnapshotAndRefreshIfNeeded { [weak self] fresh in
+        let snapshot = HarnessSessionMetadataResolver.shared.currentSnapshotAndRefreshIfNeeded(for: parsed.map(\.id)) { [weak self] fresh in
             Task { @MainActor [weak self] in
                 guard let self, !self.actors.isEmpty else { return }
                 let updated = ActiveActors.presentable(self.actors, metadata: fresh)

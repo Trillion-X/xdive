@@ -783,22 +783,24 @@ import XdiveCore
         }
         #expect(store.newAISortMode == .off)
 
+        /// A busy Mac needs longer than a moment to save it.
+        func until(_ isSo: () -> Bool) async throws { for _ in 0..<200 where !isSo() { try await Task.sleep(for: .milliseconds(20)) } }
         store.setNewAISortMode(.eachOwnProvider)
-        try await Task.sleep(for: .milliseconds(50))
+        try await until { sent.count == 1 && CapabilitiesSettingsStore(fileURL: file).newAISortMode == .eachOwnProvider }
         #expect(store.newAISortMode == .eachOwnProvider)
         #expect(CapabilitiesSettingsStore(fileURL: file).newAISortMode == .eachOwnProvider)
         #expect(sent.last?["op"] as? String == "capabilities_set_preferences")
         #expect(sent.last?["new_ais_are_sorted_by"] as? Bool == true)
 
         store.setNewAISortMode(.onlyProgram("claude-code"))
-        try await Task.sleep(for: .milliseconds(50))
+        try await until { sent.count == 2 && CapabilitiesSettingsStore(fileURL: file).newAISortMode == .onlyProgram("claude-code") }
         #expect(CapabilitiesSettingsStore(fileURL: file).newAISortMode == .onlyProgram("claude-code"))
         #expect(sent.last?["new_ais_are_sorted_by"] as? String == "claude-code")
 
         // When the service refuses the change, the store rolls back cleanly.
         let refused = CapabilitiesSettingsStore(fileURL: file) { _ in ["ok": false] }
         refused.setNewAISortMode(.off)
-        try await Task.sleep(for: .milliseconds(50))
+        try await until { refused.problem != nil }
         #expect(refused.newAISortMode == .onlyProgram("claude-code"))
         #expect(refused.problem == AppState.notSaved)
     }

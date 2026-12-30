@@ -54,23 +54,32 @@ public final class HarnessSessionMetadataResolver: @unchecked Sendable {
     private var lastRefresh: Date = .distantPast
     private var isRefreshing: Bool = false
     private var cache: [String: HarnessSessionMetadata] = [:]
+    /// Since when each AI on the list is there.
+    private var here: [String: Date] = [:]
     private let ttl: TimeInterval
+    private let rest: TimeInterval
+    private let load: @Sendable () -> [String: HarnessSessionMetadata]
 
-    public init(ttl: TimeInterval = 6.0) {
-        self.ttl = ttl
+    /// A program's database can be many gigabytes, and all of its titles are read each time. So they are read every `ttl` only
+    /// while somebody came in the last minute, whose chat often gets its title a little later, and every `rest` otherwise.
+    public init(ttl: TimeInterval = 6, rest: TimeInterval = 30,
+                load: (@Sendable () -> [String: HarnessSessionMetadata])? = nil) {
+        (self.ttl, self.rest, self.load) = (ttl, rest, load ?? { Self.loadAllMetadata(homeDir: NSHomeDirectory()) })
     }
 
     /// Returns the latest cached snapshot immediately (never blocks the caller) and kicks off
-    /// a background refresh whenever `ttl` has elapsed.
+    /// a background refresh when one is due for these AIs.
     public func currentSnapshotAndRefreshIfNeeded(
+        for ids: [String], now: Date = Date(),
         onUpdated: (@Sendable ([String: HarnessSessionMetadata]) -> Void)? = nil
     ) -> [String: HarnessSessionMetadata] {
-        let now = Date()
         let shouldStart: Bool
         let current: [String: HarnessSessionMetadata]
         lock.lock()
         current = cache
-        if !isRefreshing && now.timeIntervalSince(lastRefresh) >= ttl {
+        here = Dictionary(ids.map { ($0, here[$0] ?? now) }, uniquingKeysWith: { first, _ in first })
+        let somebodyIsNew = here.values.contains { now.timeIntervalSince($0) < 60 }
+        if !isRefreshing && now.timeIntervalSince(lastRefresh) >= (somebodyIsNew ? ttl : rest) {
             isRefreshing = true
             shouldStart = true
         } else {
@@ -81,10 +90,10 @@ public final class HarnessSessionMetadataResolver: @unchecked Sendable {
         if shouldStart {
             Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
-                let fresh = Self.loadAllMetadata(homeDir: NSHomeDirectory())
+                let fresh = self.load()
                 self.lock.lock()
                 self.cache = fresh
-                self.lastRefresh = Date()
+                self.lastRefresh = max(now, Date())
                 self.isRefreshing = false
                 self.lock.unlock()
                 if !fresh.isEmpty {
