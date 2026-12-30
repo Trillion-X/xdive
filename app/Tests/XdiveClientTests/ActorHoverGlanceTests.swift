@@ -572,7 +572,7 @@ import XdiveCore
         #expect(ActorHoverGlanceCard.doing("Standing by", title: nil, hasPicture: false, isAtWork: true) == nil, "its cursor says what it does")
     }
 
-    @Test("ActorHoverGlanceCard expanded message composer renders borderless multi-line + voice tray in light & dark modes")
+    @Test("ActorHoverGlanceCard makes room for the shared message box in light & dark modes")
     @MainActor
     func hoverCardExpandedMessageComposerRendersInLightAndDark() throws {
         let steps = ActorSeen(
@@ -587,6 +587,10 @@ import XdiveCore
             idleSeconds: 120
         )
         let proofDir = ProcessInfo.processInfo.environment["XDIVE_HOVER_PROOF_DIR"]
+        // The app gives the card the box to write in, the one it shares with every other place.
+        let previousBar = ActorHoverGlanceCard.talkBar
+        ActorHoverGlanceCard.talkBar = { _, _, _ in AnyView(Color.clear.frame(height: 90)) }
+        defer { ActorHoverGlanceCard.talkBar = previousBar }
         for (label, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
             let card = ActorHoverGlanceCard(
                 actor: steps,

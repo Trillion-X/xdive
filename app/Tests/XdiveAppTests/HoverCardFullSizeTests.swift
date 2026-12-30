@@ -199,6 +199,13 @@ struct HoverCardFullSizeTests {
     }
 
     private func watchACardGetSmaller() async throws {
+        let suite = "ai.xdive.tests.hover-card-smaller.\(UUID().uuidString)"
+        let app = try OpenedScreensTests().sampleState(in: suite), previousBar = ActorHoverGlanceCard.talkBar
+        app.installTalkBar()  // the box to write in is the one the whole app shares
+        defer {
+            withExtendedLifetime(app) { ActorHoverGlanceCard.talkBar = previousBar }
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
         let glance = try Self.controller(picturesAfter: .milliseconds(20))
         defer { glance.dismissImmediately() }
         try await Self.rest(glance, on: Self.agents[0], anchor: try Self.anchor(1))
