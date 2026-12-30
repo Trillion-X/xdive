@@ -832,17 +832,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         do {
             // `onScreenWindowsOnly: false` discovers occluded/background windows cleanly without raising them.
             let content = try await ScreenCapturer.screenContent(desktop: false)
-            return content.windows.compactMap { win in
-                guard let app = win.owningApplication else { return nil }
-                return ActorSurfaceWindowCandidate(
-                    windowID: win.windowID,
-                    appName: app.applicationName,
-                    bundleIdentifier: app.bundleIdentifier,
-                    title: win.title ?? "",
-                    bounds: win.frame,
-                    isOnScreen: win.isOnScreen
-                )
-            }
+            return ActorSurfaceWindowCandidate.all(in: content)
         } catch {
             return []
         }

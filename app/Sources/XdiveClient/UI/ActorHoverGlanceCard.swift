@@ -491,6 +491,33 @@ public struct ActorSurfaceWindowCandidate: Equatable, Sendable {
     }
 }
 
+extension ActorSurfaceWindowCandidate {
+    /// The windows a person would call windows. macOS also lists what its helpers keep behind the scenes.
+    static func all(in content: SCShareableContent) -> [ActorSurfaceWindowCandidate] {
+        let kinds = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0.activationPolicy) }) { first, _ in first }
+        return content.windows.compactMap { win in
+            guard let app = win.owningApplication else { return nil }
+            let window = ActorSurfaceWindowCandidate(
+                windowID: win.windowID, appName: app.applicationName, bundleIdentifier: app.bundleIdentifier,
+                title: win.title ?? "", bounds: win.frame, isOnScreen: win.isOnScreen
+            )
+            return window.isForPeople(layer: win.windowLayer, kind: kinds[app.processID]) ? window : nil
+        }
+    }
+
+    /// An app from the Dock counts with every window that has a name or is on the screen. One without a place there, such as
+    /// a menu bar app, only with a named window on the screen. Menus, small dots and helpers without an app never do.
+    func isForPeople(layer: Int, kind: NSApplication.ActivationPolicy?) -> Bool {
+        guard layer == 0, bounds.width >= 120, bounds.height >= 80, !appName.isEmpty else { return false }
+        let isNamed = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        switch kind {
+        case .regular: return isNamed || isOnScreen
+        case .accessory: return isNamed && isOnScreen
+        default: return false
+        }
+    }
+}
+
 /// Pure, deterministic matcher binding an `ActorSeen` to an eligible desktop-independent window.
 public enum ActorSurfaceWindowMatcher {
     private static let minimumWidth: CGFloat = 180
@@ -1027,23 +1054,7 @@ public enum ActorSurfaceGlanceCapturer {
     public static func windows() async -> [ActorSurfaceWindowCandidate] {
         guard CGPreflightScreenCaptureAccess(),
               let content = try? await ScreenCapturer.screenContent(desktop: false) else { return [] }
-        return windows(of: content)
-    }
-
-    private static func windows(of content: SCShareableContent) -> [ActorSurfaceWindowCandidate] {
-        content.windows.compactMap { win in
-            guard let app = win.owningApplication else { return nil }
-            // Exclude tiny status/dot helper windows (e.g. ChatGPT Dot) that produce stale black boxes.
-            guard win.frame.width >= 120, win.frame.height >= 80 else { return nil }
-            return ActorSurfaceWindowCandidate(
-                windowID: win.windowID,
-                appName: app.applicationName,
-                bundleIdentifier: app.bundleIdentifier,
-                title: win.title ?? "",
-                bounds: win.frame,
-                isOnScreen: win.isOnScreen
-            )
-        }
+        return ActorSurfaceWindowCandidate.all(in: content)
     }
 
     /// The window that shows an AI's work: the one it was given, else the one that fits it best.

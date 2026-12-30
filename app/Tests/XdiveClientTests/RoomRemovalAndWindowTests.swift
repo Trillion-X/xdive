@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -56,4 +57,23 @@ private func window(_ id: CGWindowID, app: String, bundle: String? = nil, title:
     )
     #expect(RoomWindowChoice.pick("5", in: windows, excludingBundleID: "ai.xdive.app", policy: hiddenPolicy) == nil)
     #expect(RoomWindowChoice.pick("5", in: windows, excludingBundleID: "ai.xdive.app", policy: openPolicy)?.windowID == 5)
+}
+
+/// Seen on a Mac: eighteen helpers and hidden leftovers stood above the window somebody was looking for.
+@Test func onlyWhatAPersonCallsAWindowIsOffered() {
+    func isOffered(_ title: String, _ kind: NSApplication.ActivationPolicy?, there: Bool, layer: Int = 0, size: CGSize = CGSize(width: 900, height: 600), app: String = "Notes") -> Bool {
+        ActorSurfaceWindowCandidate(windowID: 1, appName: app, title: title, bounds: CGRect(origin: .zero, size: size), isOnScreen: there).isForPeople(layer: layer, kind: kind)
+    }
+    #expect(isOffered("Shopping", .regular, there: true))
+    #expect(isOffered("Shopping", .regular, there: false), "on another desktop, or behind others")
+    #expect(isOffered("", .regular, there: true), "some apps give their window no name")
+    #expect(isOffered("Trial", .accessory, there: true), "a window of a menu bar app")
+    #expect(!isOffered("", .regular, there: false), "a leftover nobody can see")
+    #expect(!isOffered("", .accessory, there: true))
+    #expect(!isOffered("Trial", .accessory, there: false))
+    #expect(!isOffered("Panel", .prohibited, there: true), "a helper of macOS")
+    #expect(!isOffered("Panel", nil, there: true), "a helper that isn't an app at all")
+    #expect(!isOffered("Item-0", .regular, there: true, layer: 25), "a sign in the menu bar")
+    #expect(!isOffered("Dot", .regular, there: true, size: CGSize(width: 40, height: 40)))
+    #expect(!isOffered("Screen Recording", .regular, there: true, app: ""))
 }
