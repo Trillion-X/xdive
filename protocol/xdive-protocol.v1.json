@@ -2540,7 +2540,10 @@
           "description": "The brain accepts routines.set from this client."
         },
         "live_adapter": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Live adapter selected in Settings for the recipient in goes_to."
         },
         "voice_local": {
@@ -4784,7 +4787,29 @@
           "type": "string",
           "maxLength": 400
         },
-        "did": { "description": "The last thing it did, and a new number for each. null: nothing just now.", "type": ["object", "null"], "required": ["what", "run"], "additionalProperties": false, "properties": { "what": { "type": "string", "pattern": "^[a-z-]{1,24}$" }, "run": { "type": "integer", "minimum": 0, "maximum": 1000000000 } } },
+        "did": {
+          "description": "The last thing it did, and a new number for each. null: nothing just now.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "what",
+            "run"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "what": {
+              "type": "string",
+              "pattern": "^[a-z-]{1,24}$"
+            },
+            "run": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000000
+            }
+          }
+        },
         "gone": {
           "type": "boolean"
         }
@@ -5072,23 +5097,98 @@
           "minLength": 1,
           "maxLength": 64
         },
-        "u": { "type": ["number", "null"] },
-        "v": { "type": ["number", "null"] },
-        "u2": { "type": ["number", "null"] },
-        "v2": { "type": ["number", "null"] },
-        "screen_x": { "type": ["number", "null"] },
-        "screen_y": { "type": ["number", "null"] },
-        "screen_x2": { "type": ["number", "null"] },
-        "screen_y2": { "type": ["number", "null"] },
-        "button": { "type": ["string", "null"] },
-        "clicks": { "type": ["integer", "null"] },
-        "dx": { "type": ["integer", "null"] },
-        "dy": { "type": ["integer", "null"] },
-        "key": { "type": ["string", "null"] },
-        "text": { "type": ["string", "null"] },
+        "u": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "v": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "u2": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "v2": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screen_x": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screen_y": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screen_x2": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screen_y2": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "button": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clicks": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dx": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dy": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "modifiers": {
-          "type": ["array", "null"],
-          "items": { "type": "string" }
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -5413,6 +5513,213 @@
           ]
         }
       ]
+    },
+    "ActiveIntention": {
+      "type": "object",
+      "required": [
+        "schema",
+        "intention_id",
+        "status",
+        "locus",
+        "active_direct_bindings",
+        "perception_routes",
+        "participants",
+        "involvement",
+        "fragments",
+        "revision"
+      ],
+      "properties": {
+        "schema": {
+          "const": "activity-field.v1"
+        },
+        "intention_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "evolving",
+            "active",
+            "paused",
+            "settled"
+          ]
+        },
+        "locus": {
+          "type": "object"
+        },
+        "active_direct_bindings": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "perception_routes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "participants": {
+          "type": "array"
+        },
+        "involvement": {
+          "enum": [
+            "solo",
+            "assist",
+            "collaborate",
+            "delegate",
+            "observe"
+          ]
+        },
+        "fragments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntentionFragment"
+          }
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "IntentionFragment": {
+      "type": "object",
+      "required": [
+        "id",
+        "capability_id",
+        "modality",
+        "at_ms",
+        "committed"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capability_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modality": {
+          "type": "string",
+          "minLength": 1
+        },
+        "at_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "committed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "CapabilityDescriptor": {
+      "type": "object",
+      "required": [
+        "schema",
+        "capability_id",
+        "freedom",
+        "kind",
+        "label",
+        "device_id",
+        "signals_in",
+        "signals_out",
+        "telemetry_state",
+        "latency_class"
+      ],
+      "properties": {
+        "schema": {
+          "const": "capabilities.v1"
+        },
+        "capability_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "freedom": {
+          "enum": [
+            "expression",
+            "perception",
+            "action",
+            "participation"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signals_in": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "signals_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "telemetry_state": {
+          "enum": [
+            "unavailable",
+            "available",
+            "enabled",
+            "tracking",
+            "recognizing",
+            "acting",
+            "interrupted"
+          ]
+        },
+        "telemetry_reason": {
+          "type": "string"
+        },
+        "latency_class": {
+          "enum": [
+            "hardware_direct",
+            "fast_intelligence"
+          ]
+        }
+      }
+    },
+    "IntentionUpdated": {
+      "type": "object",
+      "required": [
+        "intention_id",
+        "revision"
+      ],
+      "properties": {
+        "intention_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "CapabilitiesUpdated": {
+      "type": "object",
+      "required": [
+        "capability_id"
+      ],
+      "properties": {
+        "capability_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

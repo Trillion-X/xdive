@@ -2247,6 +2247,7 @@ pub struct DaemonState {
     ws_subscribers: Arc<Mutex<Vec<WsSubscriber>>>,
     screen_items: RwLock<crate::screen_items_ops::ItemsMarksStore>,
     screen_drafts: RwLock<crate::screen_drafts::DraftsPatchesStore>,
+    pub(crate) capabilities: Mutex<crate::activity_field::CapabilityRegistry>,
     screen_safety: RwLock<crate::screen_safety_a11y::SafetyA11yStore>,
     screen_audio: RwLock<crate::screen_audio_share::AudioShareStore>,
     /// Who was found on this computer, and until when that is good enough.
@@ -2512,6 +2513,7 @@ impl DaemonState {
             ws_subscribers,
             screen_items: RwLock::new(crate::screen_items_ops::ItemsMarksStore::default()),
             screen_drafts: RwLock::new(crate::screen_drafts::DraftsPatchesStore::default()),
+            capabilities: Mutex::default(),
             screen_safety: RwLock::new(crate::screen_safety_a11y::SafetyA11yStore::default()),
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
             discovered_actors_cache: Mutex::new((None, Vec::new())),

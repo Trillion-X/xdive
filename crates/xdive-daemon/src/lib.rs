@@ -49,6 +49,7 @@ pub mod profiles;
 pub mod programs;
 pub mod screen_audio_share;
 pub mod screen_drafts;
+mod activity_field;
 pub mod screen_items_ops;
 pub mod screen_layer;
 pub mod screen_pages;

@@ -100,7 +100,7 @@
       "always": {
         "marks_by": "xdive_mark"
       },
-      "description": "In the background, choose an app with xdive_set_target or name a control from xdive_elements. Further input stays in that window for this chat while it is open. Coordinates alone do not choose a window. On your own desktop you can use its windows directly. Only Take over sends unnamed input to the person’s front window. Give one line for each step, in order, and name what you see: click \"Send\". type \"hello\" into \"Search\". press cmd+s. scroll down in \"Messages\". drag \"notes.txt\" to \"Trash\". double \"notes.txt\". right_click \"notes.txt\". open \"Safari\". wait 500. A number from xdive_elements works as a name: click #7. Within your chosen window, use x y for what has no name: click 640 400. Each line tells you what it did. The first one that does not work ends the call and says why.",
+      "description": "In the background, choose an app with xdive_set_target or name a control from xdive_elements. Further input stays in that window for this chat while it is open. Coordinates alone do not choose a window. On your own desktop you can use its windows directly. Only Take over sends unnamed input to the person\u2019s front window. Give one line for each step, in order, and name what you see: click \"Send\". type \"hello\" into \"Search\". press cmd+s. scroll down in \"Messages\". drag \"notes.txt\" to \"Trash\". double \"notes.txt\". right_click \"notes.txt\". open \"Safari\". wait 500. A number from xdive_elements works as a name: click #7. Within your chosen window, use x y for what has no name: click 640 400. Each line tells you what it did. The first one that does not work ends the call and says why.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -504,7 +504,7 @@
       "id": "xdive_change_ai",
       "service_action": "change_ai",
       "mcp_exposed": true,
-      "description": "Gives an AI, or you, another name or face, when the person asks for it. What the person’s own pointer should wear is a moment: xdive_moments.",
+      "description": "Gives an AI, or you, another name or face, when the person asks for it. What the person\u2019s own pointer should wear is a moment: xdive_moments.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -518,7 +518,7 @@
           },
           "face": {
             "type": "string",
-            "description": "Like flat-cool-animals/fox or emoji/🦊. Just fox is enough too. \"\" takes it back."
+            "description": "Like flat-cool-animals/fox or emoji/\ud83e\udd8a. Just fox is enough too. \"\" takes it back."
           }
         }
       },
@@ -1392,7 +1392,7 @@
       "id": "xdive_moments",
       "service_action": "moments_{do}",
       "mcp_exposed": true,
-      "description": "Moments: whatever should happen on the person's screen by itself, to see, to hear or to play with. A sentence like “when a guest comes, roll out a red carpet”, “every morning at seven a rooster”, “a cat that sleeps in the corner until I pet it”, “a crown on my pointer until tonight”, “a little game with darts” or “a mode for reading” is a wish for one, also when it names something xDive has already, such as a knock, a cursor or a sound. Make it as soon as they ask, and only when they ask. xDive waits for what starts it: never wait, listen or watch for it yourself. To make one, do \"make\" with `words`, their whole wish in their own words. You get back how a moment is written, and those that come close. Then do \"make\" again with your `row`. To change one: \"find\" it, then \"change\" it with its `id` and their `words`, and send the whole `row` back the same way. Mend what comes back as wrong. It stays off until the person switches it on, so end by telling them its name and that it waits in xDive's menu.",
+      "description": "Moments: whatever should happen on the person's screen by itself, to see, to hear or to play with. A sentence like \u201cwhen a guest comes, roll out a red carpet\u201d, \u201cevery morning at seven a rooster\u201d, \u201ca cat that sleeps in the corner until I pet it\u201d, \u201ca crown on my pointer until tonight\u201d, \u201ca little game with darts\u201d or \u201ca mode for reading\u201d is a wish for one, also when it names something xDive has already, such as a knock, a cursor or a sound. Make it as soon as they ask, and only when they ask. xDive waits for what starts it: never wait, listen or watch for it yourself. To make one, do \"make\" with `words`, their whole wish in their own words. You get back how a moment is written, and those that come close. Then do \"make\" again with your `row`. To change one: \"find\" it, then \"change\" it with its `id` and their `words`, and send the whole `row` back the same way. Mend what comes back as wrong. It stays off until the person switches it on, so end by telling them its name and that it waits in xDive's menu.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -1482,7 +1482,7 @@
       "id": "shelf__inspect",
       "service_action": "shelf_inspect",
       "mcp_exposed": true,
-      "description": "Shows this device’s local model recommendations and which of the catalog’s speech servers are answering here.",
+      "description": "Shows this device\u2019s local model recommendations and which of the catalog\u2019s speech servers are answering here.",
       "inputSchema": {
         "type": "object",
         "properties": {}
@@ -2021,6 +2021,79 @@
               "type": "object"
             },
             "description": "Full replacement rules array when action is replace."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "id": "xdive_activity_field",
+      "service_action": "activity_field",
+      "mcp_exposed": true,
+      "description": "Read intentions, change their context, or append and undo fragments.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "upsert",
+              "append_fragment",
+              "undo_last_fragment"
+            ],
+            "description": "List or read an intention, change its context, append a fragment, or undo the latest fragment."
+          },
+          "intention_id": {
+            "type": "string",
+            "description": "Stable intention ID. Omit on get to list intentions."
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Revision read before editing. Required for undo. Use 0 for a new intention."
+          },
+          "context": {
+            "type": "object",
+            "description": "Fields to set: status, locus, active_direct_bindings, perception_routes, participants, or involvement."
+          },
+          "fragment": {
+            "type": "object",
+            "description": "Fragment with id, capability_id, modality, at_ms, committed, and any data from that modality."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "id": "xdive_capabilities",
+      "service_action": "capabilities",
+      "mcp_exposed": true,
+      "description": "Read registered capabilities or report a capability and its current telemetry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "upsert"
+            ],
+            "description": "Get capabilities or upsert a descriptor and its telemetry."
+          },
+          "capability_id": {
+            "type": "string",
+            "description": "Stable provider capability ID. Omit on get to list capabilities."
+          },
+          "descriptor": {
+            "type": "object",
+            "description": "Fields to register or update. A new capability needs freedom, kind, label, device_id, telemetry_state, and latency_class."
           }
         }
       },

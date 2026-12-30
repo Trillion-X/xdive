@@ -687,6 +687,31 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         ("GET", "/status") => (200, state.status_payload()),
         ("GET", "/metrics") => (200, state.metrics_payload()),
         ("GET", "/api/state") => (200, state.http_state_snapshot()),
+        (method @ ("GET" | "POST"), path @ ("/v1/intentions" | "/v1/capabilities")) => {
+            let intentions = path == "/v1/intentions";
+            let mut args = serde_json::Map::new();
+            if method == "GET" {
+                let id_key = if intentions { "intention_id" } else { "capability_id" };
+                if let Some(id) = req.query.get(id_key) {
+                    args.insert(id_key.to_owned(), json!(id));
+                }
+            } else {
+                let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&req.body) else {
+                    return (400, json!({ "ok": false, "error": "body must be a JSON object" }));
+                };
+                args = body;
+                args.entry("action").or_insert_with(|| json!("upsert"));
+            }
+            let result = if intentions {
+                crate::activity_field::op_activity_field(state, &args)
+            } else {
+                crate::activity_field::op_capabilities(state, &args)
+            };
+            match result {
+                Ok(payload) => (200, payload),
+                Err(error) => (error.http_status(), json!({ "ok": false, "error": error.message() })),
+            }
+        }
         ("GET", "/api/voice/settings") | ("GET", "/v1/voice/settings") => {
             (200, state.voice_runtime().voice_settings_get())
         }

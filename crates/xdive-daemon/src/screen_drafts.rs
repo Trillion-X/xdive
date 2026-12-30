@@ -71,6 +71,7 @@ pub struct SpokenDraftState {
 
 #[derive(Debug, Default)]
 pub struct DraftsPatchesStore {
+    pub(crate) intentions: BTreeMap<String, crate::activity_field::ActiveIntention>,
     pub recipe_trees: BTreeMap<String, RecipeVersionTree>,
     pub drafts: BTreeMap<String, SpokenDraftState>,
     pub finished_jobs: BTreeMap<String, Value>,

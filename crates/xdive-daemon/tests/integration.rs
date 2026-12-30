@@ -113,6 +113,51 @@ fn http_request(port: u16, method: &str, path: &str, body: Option<&Value>) -> (u
 }
 
 #[test]
+fn activity_field_routes_share_live_state_with_the_control_socket() {
+    let harness = TempHarness::start(false);
+    let port = harness.http_port();
+    let id = "intent:wire-check";
+    let intentions = "/v1/intentions?intention_id=intent%3Awire-check";
+    let create = json!({
+        "intention_id": id,
+        "context": { "participants": [], "locus": { "device_id": "test" } }
+    });
+    let (status, response) = http_request(port, "POST", "/v1/intentions", Some(&create));
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["intention"]["participants"], json!([]));
+
+    let send = send_socket(harness.sock(), &json!({
+        "op": "activity_field", "action": "append_fragment", "intention_id": id,
+        "fragment": {
+            "id": "first", "capability_id": "cap:test:keyboard", "modality": "typed",
+            "at_ms": 10, "committed": true, "text": "Test"
+        }
+    }));
+    assert_eq!(send["value"]["intention"]["revision"], 2, "{send}");
+    let (status, response) = http_request(port, "GET", intentions, None);
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["intention"], send["value"]["intention"]);
+
+    let register = json!({
+        "capability_id": "cap:test:projector",
+        "descriptor": {
+            "freedom": "perception", "kind": "custom_projector", "label": "Projector",
+            "device_id": "test", "telemetry_state": "available", "latency_class": "hardware_direct"
+        }
+    });
+    let (status, response) = http_request(port, "POST", "/v1/capabilities", Some(&register));
+    assert_eq!(status, 200, "{response}");
+    let updated = send_socket(harness.sock(), &json!({
+        "op": "capabilities", "action": "upsert", "capability_id": "cap:test:projector",
+        "descriptor": { "telemetry_state": "acting" }
+    }));
+    assert_eq!(updated["value"]["capability"]["telemetry_state"], "acting", "{updated}");
+    let (status, response) = http_request(port, "GET", "/v1/capabilities", None);
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["capabilities"], json!([updated["value"]["capability"]]));
+}
+
+#[test]
 fn status_hello_and_http_health() {
     let h = TempHarness::start(true);
 

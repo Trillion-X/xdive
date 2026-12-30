@@ -121,8 +121,245 @@
       "linux": "TODO: not implemented; same as Windows."
     }
   },
+  "x-activity-field": {
+      "lifetime": "Intention records and capability reports belong to the running daemon.",
+      "events": "Both /ws and the active /v1/session send change notices with IDs and, for intentions, the current revision. Read the current record after a notice or reconnect.",
+      "intentions": {
+        "path": "/v1/intentions",
+        "socket_op": "activity_field",
+        "record": {
+          "$ref": "#/$defs/ActiveIntention"
+        },
+        "get": "Omit intention_id to list {ok, schema, intentions}; supply it to read {ok, intention}.",
+        "post": "Every mutation takes intention_id. POST defaults to upsert. Socket calls default to get.",
+        "upsert": "Set supplied context fields. Locus keys merge; supplied lists replace their previous values. A new intention starts at revision 1.",
+        "append_fragment": "Supply one fragment. An identical fragment ID replay is a no-op; changing an existing fragment ID is rejected.",
+        "undo_last_fragment": "Supply expected_revision to remove the newest fragment. Context stays in place and revision advances.",
+        "revision": "An optional expected_revision guards any mutation. Use 0 to require creation.",
+        "mutation_response": "{ok, changed, intention}"
+      },
+      "capabilities": {
+        "path": "/v1/capabilities",
+        "socket_op": "capabilities",
+        "record": {
+          "$ref": "#/$defs/CapabilityDescriptor"
+        },
+        "get": "Omit capability_id to list {ok, schema, capabilities}; supply it to read {ok, capability}.",
+        "post": "Supply capability_id and a descriptor object. POST defaults to upsert. Socket calls default to get.",
+        "upsert": "On registration supply freedom, kind, label, device_id, telemetry_state, and latency_class. Later reports may supply only changed fields.",
+        "telemetry": "Providers report observed state. A new telemetry_state clears the previous telemetry_reason unless the report supplies one.",
+        "mutation_response": "{ok, changed, capability}"
+      }
+    },
   "$ref": "#/$defs/Envelope",
   "$defs": {
+    "ActiveIntention": {
+        "type": "object",
+        "required": [
+          "schema",
+          "intention_id",
+          "status",
+          "locus",
+          "active_direct_bindings",
+          "perception_routes",
+          "participants",
+          "involvement",
+          "fragments",
+          "revision"
+        ],
+        "properties": {
+          "schema": {
+            "const": "activity-field.v1"
+          },
+          "intention_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "enum": [
+              "evolving",
+              "active",
+              "paused",
+              "settled"
+            ]
+          },
+          "locus": {
+            "type": "object"
+          },
+          "active_direct_bindings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "perception_routes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "participants": {
+            "type": "array"
+          },
+          "involvement": {
+            "enum": [
+              "solo",
+              "assist",
+              "collaborate",
+              "delegate",
+              "observe"
+            ]
+          },
+          "fragments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/IntentionFragment"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "IntentionFragment": {
+        "type": "object",
+        "required": [
+          "id",
+          "capability_id",
+          "modality",
+          "at_ms",
+          "committed"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "capability_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "modality": {
+            "type": "string",
+            "minLength": 1
+          },
+          "at_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "committed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CapabilityDescriptor": {
+        "type": "object",
+        "required": [
+          "schema",
+          "capability_id",
+          "freedom",
+          "kind",
+          "label",
+          "device_id",
+          "signals_in",
+          "signals_out",
+          "telemetry_state",
+          "latency_class"
+        ],
+        "properties": {
+          "schema": {
+            "const": "capabilities.v1"
+          },
+          "capability_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "freedom": {
+            "enum": [
+              "expression",
+              "perception",
+              "action",
+              "participation"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "signals_in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "signals_out": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "telemetry_state": {
+            "enum": [
+              "unavailable",
+              "available",
+              "enabled",
+              "tracking",
+              "recognizing",
+              "acting",
+              "interrupted"
+            ]
+          },
+          "telemetry_reason": {
+            "type": "string"
+          },
+          "latency_class": {
+            "enum": [
+              "hardware_direct",
+              "fast_intelligence"
+            ]
+          }
+        }
+      },
+      "IntentionUpdated": {
+        "type": "object",
+        "required": [
+          "intention_id",
+          "revision"
+        ],
+        "properties": {
+          "intention_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CapabilitiesUpdated": {
+        "type": "object",
+        "required": [
+          "capability_id"
+        ],
+        "properties": {
+          "capability_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
     "Envelope": {
       "type": "object",
       "required": [
@@ -198,6 +435,8 @@
             "desktop.look",
             "desktop.rest",
             "room.cursor.forget",
+            "capabilities.updated",
+            "intention.updated",
             "mark.show",
             "mark.clear"
           ]
@@ -1224,6 +1463,40 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/DesktopRef"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "intention.updated"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/IntentionUpdated"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "capabilities.updated"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/CapabilitiesUpdated"
               }
             }
           }

@@ -1074,6 +1074,8 @@ fn dispatch_op_inner(
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
         "compiled_bindings" => crate::compiled_bindings::op_compiled_bindings(state, req),
         "window_policy" => crate::window_policy::op_window_policy(state, req),
+        "activity_field" => crate::activity_field::op_activity_field(state, req),
+        "capabilities" => crate::activity_field::op_capabilities(state, req),
         "mode" | "set_mode" => state.computer_rpc().op_mode(req),
         "cancel" | "stop" => {
             let mut asked = req.clone();
