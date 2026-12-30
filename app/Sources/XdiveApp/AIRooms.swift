@@ -572,12 +572,14 @@ private struct CountBadge: View {
 struct GivesWay: Layout {
     let most: CGFloat
 
+    // The last AI may just have gone, and then there is nothing inside.
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let wants = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        return wants.height > most ? subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: most)) : wants
+        guard let inside = subviews.first else { return .zero }
+        let wants = inside.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return wants.height > most ? inside.sizeThatFits(ProposedViewSize(width: proposal.width, height: most)) : wants
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
