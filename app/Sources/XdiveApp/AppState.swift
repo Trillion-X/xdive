@@ -4336,11 +4336,12 @@ final class AppState: ObservableObject {
         whoGotIt = nil
         guard voiceCaptureMode != .turnDictate else { return }  // a message being dictated goes on
         if ids.isEmpty { stayedClosed = false }
-        if ids.isEmpty, voiceCaptureMode == .turnTalk {
+        if ids.isEmpty, voiceCaptureMode.isLive {
             closedByHand()
             return stopTalking(keepsLastWords: true)
         }
         guard pressedAFace, ids.count == 1 || (opensForGroup && !ids.isEmpty) else { return }
+        liveVoicePartialText = ""
         // Whoever turned it off turns it on again. A click on an AI doesn't.
         guard !isMicMuted, !listeningOff else { return peerDispatchError = Self.turnedOff }
         peerDispatchError = nil

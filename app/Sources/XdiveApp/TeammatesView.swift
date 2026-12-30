@@ -46,7 +46,7 @@ typealias TeammatesView = OrganizedActorsView
 struct OrganizedActorsView: View {
     /// Filter only the projection. Pins, nested folders and resting actors survive in the list.
     static func available(_ actors: [ActorSeen]) -> [ActorSeen] {
-        ActiveActors.awake(ActiveActors.strip(from: actors).visible).filter { actor in
+        ActiveActors.strip(from: actors).visible.filter { actor in
             !["retired", "archived", "dormant"].contains(actor.lifecycle?.lowercased() ?? "") &&
             [actor.name, actor.sessionTitle ?? ""].allSatisfy {
                 $0.range(of: #"\(\s*retired\b"#, options: [.regularExpression, .caseInsensitive]) == nil
@@ -59,6 +59,7 @@ struct OrganizedActorsView: View {
     @ViewState private var browsing: String?
 
     let actors: [ActorSeen]
+    let audienceActors: [ActorSeen]?
     /// The person's order and groups, and every way to change them.
     @ObservedObject var list: AIList
     /// Everybody who waits for the person, and what they ask, by their ids.
@@ -113,6 +114,7 @@ struct OrganizedActorsView: View {
     @MainActor init(
         actors: [ActorSeen],
         list: AIList? = nil,
+        audienceActors: [ActorSeen]? = nil,
         wall: SurfaceViewerController? = nil,
         needing: Set<String> = [],
         questions: [String: CoordinatorDecisionItem] = [:],
@@ -152,6 +154,7 @@ struct OrganizedActorsView: View {
         onDropNote: ((ActorSeen) -> Void)? = nil
     ) {
         self.actors = actors
+        self.audienceActors = audienceActors
         self.wall = wall
         _list = ObservedObject(wrappedValue: list ?? AIList())
         self.needing = needing
@@ -263,7 +266,10 @@ struct OrganizedActorsView: View {
     // MARK: Who hears you
 
     /// As the list says it. Read when it is asked for: a row that wasn't built again still has the hands it was built with.
-    private var hearers: [String] { list.hearers(among: Set(memory.here.keys)).compactMap { memory.here[$0]?.id } }
+    private var hearers: [String] {
+        if let audienceActors { return list.ids(among: audienceActors) ?? [] }
+        return list.hearers(among: Set(memory.here.keys)).compactMap { memory.here[$0]?.id }
+    }
 
     /// It is for somebody, and none of them is here.
     private var isNobody: Bool { list.whoHears != .everybody && hearers.isEmpty }
@@ -299,13 +305,18 @@ struct OrganizedActorsView: View {
     private func others(chose ids: [String]) {
         guard ids != memory.said else { return }
         memory.said = ids
-        list.hears(ids.compactMap { id in memory.here.first { $0.value.id == id }?.key })
+        if let audienceActors {
+            let chosen = Set(ids)
+            list.hears(audienceActors.filter { chosen.contains($0.id) }.map(AIList.key(of:)))
+        } else {
+            list.hears(ids.compactMap { id in memory.here.first { $0.value.id == id }?.key })
+        }
     }
 
     private func press(_ key: String, with modifiers: NSEvent.ModifierFlags = []) {
         let wasSearching = list.search != nil
         pressed {
-            list.press(ai: key, adding: modifiers.contains(.command), through: modifiers.contains(.shift), of: memory.order, opens: presence != nil || opensMicrophone())
+            list.press(ai: key, adding: modifiers.contains(.command), through: modifiers.contains(.shift), of: memory.order, opens: opensMicrophone())
             if modifiers.intersection([.command, .shift]).isEmpty { list.search = nil }
         }
         // Found, so the next thing is what to say.

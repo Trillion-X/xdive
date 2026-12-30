@@ -61,6 +61,8 @@ struct UniversalTalkBar: View {
     var pickerChanged: ((Bool) -> Void)?
     var registerDismiss: ((@escaping () -> Void) -> Void)?
     var chat: (() -> Void)?
+    var roomTalkStatus: String?
+    var roomHearingBlocked = false
     var deliver: ((ActorSeen, String) async -> Bool)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -99,9 +101,13 @@ struct UniversalTalkBar: View {
     private var dictating: Bool { room ? state.voiceCaptureMode == .turnDictate : dictation.isListening }
     private var canSend: Bool { ready && !sending && (attachment != nil || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
     private var placeholder: String {
-        if room && state.voiceCaptureMode == .turnTalk && !state.liveVoicePartialText.isEmpty { return state.liveVoicePartialText }
-        if room, let got = state.whoGotIt { return got }
-        return audience.name.isEmpty ? "Choose who to talk to" : "Message \(audience.name)…"
+        audience.name.isEmpty ? "Choose who to talk to" : "Message \(audience.name)…"
+    }
+
+    private var partialSpeech: String? {
+        guard room, state.voiceCaptureMode == .turnTalk, !roomHearingBlocked else { return nil }
+        let words = state.liveVoicePartialText
+        return words.isEmpty ? nil : words
     }
 
     var body: some View {
@@ -112,8 +118,8 @@ struct UniversalTalkBar: View {
             if addresses != audience.ids {
                 Text("To \(TalkAudience(targets).name)").font(T.body)
             }
-            if !dictating { Hearing(model: state.overlay.model) }
-            if live || (room && dictating) {
+            if !room && !dictating { Hearing(model: state.overlay.model) }
+            if (!room && live) || (room && dictating) {
                 PopoverLiveWaveView(meter: state.overlay.model.audioMeter, active: true, silent: state.isMicOff,
                                     shortcutWords: state.companion.talk.words, reduceMotion: Theme.Motion.reduce,
                                     shotStatic: shotStatic, height: 22) {
@@ -181,12 +187,12 @@ struct UniversalTalkBar: View {
 
     @ViewBuilder private var input: some View {
         if shotStatic || dictation.isListening {
-            let shown = dictation.isListening ? Self.appendedDraft(base: draft, spoken: dictation.partialText) : (draft.isEmpty ? placeholder : draft)
-            Text(shown.isEmpty ? placeholder : shown)
+            let shown = dictation.isListening ? Self.appendedDraft(base: draft, spoken: dictation.partialText) : draft
+            Text(shown.isEmpty ? roomTalkStatus ?? placeholder : shown)
                 .font(T.body).foregroundStyle(shown.isEmpty ? P.ink2 : P.ink)
                 .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
         } else {
-            TextField(placeholder, text: $draft, axis: .vertical)
+            TextField(roomTalkStatus == nil ? placeholder : "", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(P.ink)
@@ -237,7 +243,18 @@ struct UniversalTalkBar: View {
                     send()
                     return .handled
                 }
-                .accessibilityLabel(placeholder)
+                .accessibilityLabel(roomTalkStatus ?? placeholder)
+                .overlay(alignment: .leading) {
+                    if draft.isEmpty, let line = partialSpeech ?? roomTalkStatus {
+                        Text(line)
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(P.ink3)
+                            .lineLimit(1)
+                            .truncationMode(partialSpeech == nil ? .tail : .head)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
         }
     }
 
@@ -265,8 +282,14 @@ struct UniversalTalkBar: View {
                 ScreenLookTactileButton(symbol: "doc.on.clipboard", variant: .subtle, accessibilityLabelText: "Paste", action: paste)
                 if let chat { ScreenLookTactileButton(symbol: "bubble.left.and.bubble.right", variant: .subtle, accessibilityLabelText: "Room messages", action: chat) }
                 Spacer(minLength: 0)
-                ScreenLookTactileButton(title: live ? "End live" : "Live", symbol: "waveform", variant: .subtle, isActive: live, action: toggleLive)
-                    .disabled(!live && !ready)
+                if room && live {
+                    PopoverLiveWaveView(meter: state.overlay.model.audioMeter, active: true, silent: state.isMicOff || roomHearingBlocked,
+                                        shortcutWords: state.companion.talk.words, reduceMotion: Theme.Motion.reduce,
+                                        shotStatic: shotStatic, height: ScreenLookControlMetrics.height, onTap: toggleLive)
+                } else {
+                    ScreenLookTactileButton(title: live ? "End live" : "Live", symbol: "waveform", variant: .subtle, isActive: live, action: toggleLive)
+                        .disabled(!live && !ready)
+                }
                 if live {
                     ScreenLookTactileButton(symbol: state.isMicOff ? "mic.slash.fill" : "mic.fill", variant: .subtle, accessibilityLabelText: PopoverView.micMuteTooltip(isMicMuted: state.isMicOff)) {
                         if !state.isReplayedInput() { state.toggleMicMute() }

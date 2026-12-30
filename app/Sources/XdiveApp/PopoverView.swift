@@ -1035,7 +1035,7 @@ struct PopoverView: View {
                 }
             }
             .onChange(of: aiList.whoHears, initial: true) { _, _ in
-                targetedActorIDs = aiList.ids(among: available) ?? []
+                targetedActorIDs = aiList.ids(among: roomAudience) ?? []
             }
             .onChange(of: roomPlace) { _, _ in choseRoom = false; suggestedID = nil }
             .onChange(of: canSearchList, initial: true) { _, allowed in
@@ -1234,12 +1234,16 @@ struct PopoverView: View {
         !isCutOff && !state.moments.makerOpen && !showsConversation
     }
 
+    private var roomAudience: [ActorSeen] {
+        OrganizedActorsView.available(state.liveAgents)
+    }
+
     private var available: [ActorSeen] {
-        OrganizedActorsView.available(RoomKindFilter.filter(state.liveAgents, selectedKind: selectedKindFilter))
+        RoomKindFilter.filter(roomAudience, selectedKind: selectedKindFilter)
     }
 
     private var suggestion: ActorSeen? {
-        let actors = available
+        let actors = ActiveActors.awake(available)
         if let suggestedID { return actors.first { $0.id == suggestedID } }
         let pinned = aiList.arrangement.rows.filter(\.isPinned).map(\.key)
         return actors.first { $0.speaking } ?? actors.first { $0.hasStreamSlot == true }
@@ -1248,9 +1252,9 @@ struct PopoverView: View {
     }
 
     var conversation: TalkAudience {
-        let actors = OrganizedActorsView.available(state.liveAgents)
+        let actors = roomAudience
         if aiList.whoHears == .everybody {
-            if choseRoom { return TalkAudience(actors, name: state.showsAllRooms ? "All rooms" : "Everyone in \(state.activeRoomDisplayName)") }
+            if choseRoom { return TalkAudience(ActiveActors.awake(actors), name: state.showsAllRooms ? "All rooms" : "Everyone in \(state.activeRoomDisplayName)") }
             return TalkAudience(suggestion.map { [$0] } ?? [], name: suggestion == nil ? "Choose someone" : nil)
         }
         let ids = Set(aiList.ids(among: actors) ?? [])
@@ -1856,6 +1860,7 @@ struct PopoverView: View {
             OrganizedActorsView(
                 actors: availableToBring,
                 list: aiList,
+                audienceActors: roomAudience,
                 needing: waiting,
                 questions: questions,
                 rooms: knownRooms,
@@ -1902,16 +1907,7 @@ struct PopoverView: View {
                     pressed?.cancel()
                     focusChatHere(for: actor)
                 },
-                onSelectTargets: { nextTargets in
-                    choseRoom = false
-                    let toTalkWith = aiList.toTalkWith(nextTargets)
-                    if !toTalkWith.isEmpty {
-                        choosing = false
-                        hoverPopoverGroup.dismissAll()
-                    }
-                    syncTargetedActorsToBrain(nextTargets)
-                    talk(with: toTalkWith, opensForGroup: true)
-                },
+                onSelectTargets: chooseHearers,
                 opensMicrophone: { inlineChatDraft.isEmpty && state.aPressOpensTheMicrophone },
                 onFollow: { syncTargetedActorsToBrain($0) },
                 onViewSurface: AIDesktops.areOn ? { actor in
@@ -1954,18 +1950,22 @@ struct PopoverView: View {
     }
 
     private func actorInRoom(_ actor: ActorSeen, face: String, hears: Bool) -> some View {
-        let focus = { talkToPerson(actor) }
+        let key = AIList.key(of: actor)
+        let focus = { pressPerson(key) }
         let screen = { openSurfaceViewer([actor]) }
         let actions = [("Talk", focus), ("Step out", { state.leaveCall(for: actor) })]
             + (hasLiveScreen(actor) ? [("Screen", screen)] : [])
+        let name = AIInList.name(for: actor)
         let activity = actor.speaking ? "Speaking" : hears ? "Hears you" : "In \(state.activeRoomDisplayName)"
-        return PresenceActionRow(actions: actions) {
+        return PresenceActionRow(isSelected: aiList.isLit(key), actions: actions) {
             Button(action: focus) {
-                PresenceRowLabel(name: AIInList.name(for: actor), activity: activity) {
+                PresenceRowLabel(name: name, activity: activity) {
                     LivingActorAvatar(actorId: face, size: 32, speaking: actor.speaking)
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("\(name), \(activity)")
+            .accessibilityAddTraits(aiList.isLit(key) ? .isSelected : [])
             .draggable(actor.id)
         }
     }
@@ -2002,15 +2002,23 @@ struct PopoverView: View {
         AIDesktops.areOn && state.actorSurfaceHub.screenTruth(for: actor).hasOwnScreen
     }
 
-    private func talkToPerson(_ actor: ActorSeen) {
-        aiList.hears([AIList.key(of: actor)])
-        targetedActorIDs = [actor.id]
-        focusedActorID = actor.id
+    private func pressPerson(_ key: String) {
+        aiList.press(ai: key, opens: inlineChatDraft.isEmpty && state.aPressOpensTheMicrophone)
+        let ids = aiList.ids(among: roomAudience) ?? []
+        targetedActorIDs = ids
+        focusedActorID = aiList.picked.count == 1 ? ids.first : nil
+        chooseHearers(ids)
+    }
+
+    private func chooseHearers(_ ids: [String]) {
         choseRoom = false
-        choosing = false
-        hoverPopoverGroup.dismissAll()
-        syncTargetedActorsToBrain([actor.id])
-        talk(with: [actor.id])
+        let toTalkWith = aiList.toTalkWith(ids)
+        if !toTalkWith.isEmpty || aiList.letGoOfTheLast {
+            choosing = false
+            hoverPopoverGroup.dismissAll()
+        }
+        syncTargetedActorsToBrain(ids)
+        talk(with: toTalkWith, opensForGroup: true)
     }
 
     private func bringIntoConversation(_ actors: [ActorSeen]) {
@@ -2181,8 +2189,17 @@ struct PopoverView: View {
             UniversalTalkBar(state: state, draft: $inlineChatDraft, focus: $inlineComposerFocused,
                              audience: conversation, room: true, initiallyPicking: initialMentionPickerOpen,
                              pickerChanged: onMentionPickerOpenChanged, registerDismiss: registerDismissMentionPicker,
-                             chat: visibleRoomMessages.isEmpty ? nil : { coordinatorChatExpanded.toggle() })
+                             chat: visibleRoomMessages.isEmpty ? nil : { coordinatorChatExpanded.toggle() },
+                             roomTalkStatus: roomTalkStatus, roomHearingBlocked: hearingProblem != nil)
         }
+    }
+
+    private var roomTalkStatus: String? {
+        if let problem = hearingProblem { return problem }
+        if state.listening, let soon = state.hearsSoon { return soon }
+        if let receipt = state.whoGotIt { return receipt }
+        if state.voiceCaptureMode == .turnTalk { return Self.whoHears(targetedActors.map(\.name)) }
+        return isLiveOn || state.listening ? state.overlay.model.hears?.words : nil
     }
 
     private var speakingActor: ActorSeen? {

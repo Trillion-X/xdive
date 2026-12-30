@@ -814,7 +814,7 @@ extension ActorListScrollTests {
                 try await XdiveAppTests.press(button, in: stage.window.contentView)
                 try await stage.wait(300)
             }
-            try await presses("Live")
+            try await presses("Stop listening")
             try await presses(PopoverView.micMuteTooltip(isMicMuted: false))
             #expect(stage.mic.isOpen && stage.state.live && !stage.state.isMicMuted)
             stage.state.setLive(false)
