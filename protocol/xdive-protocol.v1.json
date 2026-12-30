@@ -201,6 +201,7 @@
             "room.cursor.forget",
             "room.control.input",
             "compiled_bindings.updated",
+            "compiled_leases.updated",
             "window_policy.updated",
             "user_settings.updated",
             "mark.show",
@@ -1297,6 +1298,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/CompiledBindingsUpdated"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "compiled_leases.updated"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/CompiledLeasesUpdated"
               }
             }
           }
@@ -5066,6 +5084,120 @@
         "capabilityLevel": {
           "type": "string",
           "description": "Capability level such as L1_operate, L2_augment, or L3_compose."
+        }
+      }
+    },
+    "CompiledLeasesUpdated": {
+      "description": "Every direct-plane lease that holds now, sent whenever that changes.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "compiled_leases.updated"
+      ],
+      "type": "object",
+      "required": [
+        "schema",
+        "round",
+        "generation",
+        "leases"
+      ],
+      "properties": {
+        "schema": {
+          "const": "compiled_leases.v1"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "leases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "lease_id",
+              "round",
+              "generation",
+              "actor",
+              "track",
+              "activity_ref",
+              "surface",
+              "grant_revision",
+              "resource",
+              "expires_ms",
+              "source_feature",
+              "target_action",
+              "phases",
+              "basis",
+              "transfer",
+              "window_bundle_filter"
+            ],
+            "properties": {
+              "lease_id": {
+                "type": "string"
+              },
+              "round": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "actor": {
+                "type": "string"
+              },
+              "track": {
+                "type": "string"
+              },
+              "activity_ref": {
+                "type": "string"
+              },
+              "surface": {
+                "type": "string"
+              },
+              "grant_revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "resource": {
+                "type": "string"
+              },
+              "expires_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "source_feature": {
+                "type": "string"
+              },
+              "target_action": {
+                "type": "string"
+              },
+              "phases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "basis": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "transfer": {
+                "$ref": "#/$defs/CompiledBinding/properties/transfer"
+              },
+              "window_bundle_filter": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
         }
       }
     },

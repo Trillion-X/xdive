@@ -220,9 +220,8 @@ pub(crate) fn op_public_mode(state: &ServiceState, req: &Values) -> Result<Value
     if let Some(wanted) = req.get("mode").and_then(Value::as_str).map(str::trim) {
         let hub = state.computer_rpc();
         if wanted == "drive" || hub.op_mode(&Values::new())?["mode"] == "drive" {
-            return Err(ServiceError::Forbidden(
-                "Only the person can change 'keep_mouse'.".into(),
-            ));
+            let why = if wanted == "drive" { crate::computer_rpc::ONLY_THE_PERSON_ALLOWS_DRIVE } else { crate::computer_rpc::HOW_THE_PERSON_ENDS_IT };
+            return Err(ServiceError::Forbidden(why.into()));
         }
     }
     state.computer_rpc().op_mode(req)

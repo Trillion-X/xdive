@@ -56,6 +56,8 @@ struct Pretended {
     looked_in: Value,
     /// Why it does not draw the next marks.
     draws_not: VecDeque<Value>,
+    /// The marks that reached it since the last answer.
+    marked: Vec<String>,
     /// How big the picture is that the last mark was measured in.
     measured_in: Value,
     /// The person hasn't let it read names yet.
@@ -169,7 +171,12 @@ impl App {
         // Its marks count up for everybody, so a test reads them as "m".
         let told = told.map_or_else(|e| format!("no: {}", e.message()), |told| told.as_str().unwrap().to_string());
         let words: Vec<String> = told.split('"').map(|part| if part.strip_prefix('m').is_some_and(|n| n.parse::<u64>().is_ok()) { "m".to_string() } else { part.to_string() }).collect();
-        (words.join("\""), self.seen())
+        let mut told = words.join("\"");
+        // Its receipt names each mark that reached the app: "m1" is the first of this call.
+        for (n, id) in (1..).zip(std::mem::take(&mut self.is().marked)) {
+            told = told.replace(&format!(" {id}: "), &format!(" m{n}: "));
+        }
+        (told, self.seen())
     }
 
     /// What an AI is told when it changes cursors, and what the app was asked for.
@@ -260,6 +267,7 @@ impl Pretended {
             "mark.show" => {
                 let marks: Vec<Value> = data["marks"].as_array().unwrap().iter().map(|mark| {
                     self.seen.push(drawn(mark));
+                    self.marked.push(mark["id"].as_str().unwrap().to_string());
                     self.measured_in = mark["at"][0]["of"].clone();
                     let mut answer = self.draws_not.pop_front().unwrap_or(json!({ "ok": true }));
                     answer["id"] = mark["id"].clone();
@@ -1085,7 +1093,7 @@ fn one_step_that_takes_too_long_pauses_a_worker_too() {
 #[test]
 fn a_thing_is_marked_by_its_name_and_the_answer_says_what_it_is() {
     let app = App::open(bank());
-    let goes = |did: &str| format!("{did}\nIt goes away in 6 seconds.");
+    let goes = |did: &str| format!("{did}\nIt goes away in 6 seconds.\nMarks: m1: accepted (6s).");
     for (ask, told, reached) in [
         (json!({ "at": "Next" }), goes("Circled \"Next\", a button."), "circle 100 200 80 30 #2"),
         (json!({ "at": "#1" }), "no: #1 is no number you were given. Name the thing as you see it, or call xdive_elements for the numbers.".to_string(), ""),
@@ -1097,7 +1105,7 @@ fn a_thing_is_marked_by_its_name_and_the_answer_says_what_it_is() {
         (json!({ "at": "Next", "kind": "highlight" }), goes("Highlighted \"Next\", text."), "highlight 110 205 40 20 #6"),
         (json!({ "at": "130 215" }), goes("Circled \"Next\", a button."), "circle 100 200 80 30 #2"),
         (json!({ "at": [600, 300] }), goes("Circled the place at 600 300."), "circle 578 278 44 44"),
-        (json!({ "box": [50, 0, 50, 100] }), goes("Drew a box round that part of the screen."), "box 500 0 500 800"),
+        (json!({ "box": [50, 0, 50, 100] }), goes("Drew a box round that part of the screen."), "box 864 0 864 1117"),
         (json!({ "at": "Notes", "box": [0, 0, 50, 100], "kind": "underline" }), goes("Underlined that part of \"Notes\", a field."), "underline 100 300 100 30 #3"),
         (json!({ "at": "Next", "kind": "strikethrough" }), goes("Crossed out \"Next\", text."), "cross 110 205 40 20 #6"),
         (json!({ "at": "Notes", "kind": "line" }), goes("Crossed out \"Notes\", a field."), "cross 100 300 200 30 #3"),
@@ -1105,10 +1113,10 @@ fn a_thing_is_marked_by_its_name_and_the_answer_says_what_it_is() {
         (json!({ "text": "Look at this" }), goes("Wrote \"Look at this\" on the screen."), "label text \"Look at this\""),
         (json!({ "text": "Your name", "at": "Notes", "kind": "note" }), goes("Wrote \"Your name\" beside \"Notes\", a field."), "label 100 300 200 30 #3 text \"Your name\""),
         (json!({ "draw": "M 0 0 L 10 10", "at": "Notes" }), goes("Drew it over \"Notes\", a field."), "draw 100 300 200 30 #3 draw \"M 0 0 L 10 10\""),
-        (json!({ "at": "Next", "keep": true }), "Circled \"Next\", a button.\nIt stays until you clear it: clear \"m\".".to_string(), "circle 100 200 80 30 #2 keep"),
+        (json!({ "at": "Next", "keep": true }), "Circled \"Next\", a button.\nIt stays until you clear it: clear \"m\".\nMarks: m1: accepted (keep).".to_string(), "circle 100 200 80 30 #2 keep"),
         (
             json!({ "at": "Next", "kind": "cover" }),
-            "Covered \"Next\", a button.\nIt stays until you clear it: clear \"m\".\nPeople who watch in xDive see black there. If the person shares only one window in another program, the cover is not in that picture.".to_string(),
+            "Covered \"Next\", a button.\nIt stays until you clear it: clear \"m\".\nMarks: m1: accepted (keep).\nPeople who watch in xDive see black there. If the person shares only one window in another program, the cover is not in that picture.".to_string(),
             "cover 100 200 80 30 #2 keep",
         ),
     ] {
@@ -1122,18 +1130,18 @@ fn a_thing_is_marked_by_its_name_and_the_answer_says_what_it_is() {
 fn several_things_are_marked_in_one_call() {
     let app = App::open(bank());
     let (told, drawn) = app.mark(json!({ "at": ["Notes", "Zebra", "Next"], "kind": "step" }));
-    assert_eq!(told, "Put 1 on \"Notes\", a field.\nNothing on the screen is named \"Zebra\". For its number, give text \"2\".\nPut 3 on \"Next\", a button.\nThey go away in 6 seconds.");
+    assert_eq!(told, "Put 1 on \"Notes\", a field.\nNothing on the screen is named \"Zebra\". For its number, give text \"2\".\nPut 3 on \"Next\", a button.\nThey go away in 6 seconds.\nMarks: m1: accepted (6s); m2: accepted (6s).");
     assert_eq!(drawn, ["step 100 300 200 30 #3 number 1", "step 100 200 80 30 #2 number 3"]);
     assert_eq!(app.mark(json!({ "at": "Delete account", "kind": "step", "text": "2" })).1, ["step 100 100 120 30 #1 number 2"]);
 
     let (told, drawn) = app.mark(json!({ "at": ["Notes", "Next"], "kind": "box" }));
-    assert_eq!(told, "Drew a box round 2 things: \"Notes\", a field; \"Next\", a button.\nIt goes away in 6 seconds.");
+    assert_eq!(told, "Drew a box round 2 things: \"Notes\", a field; \"Next\", a button.\nIt goes away in 6 seconds.\nMarks: m1: accepted (6s).");
     assert_eq!(drawn, ["box 100 300 200 30 #3 + 100 200 80 30 #2"]);
     assert_eq!(app.mark(json!({ "at": ["Notes", "Next", "Trash"], "kind": "arrow" })).1, ["arrow 100 300 200 30 #3 to 100 200 80 30 #2", "arrow 100 200 80 30 #2 to 900 700 40 40 #9"]);
 
     // What a mark in the list leaves out, the call gives.
     let (told, drawn) = app.mark(json!({ "marks": [{ "at": "Notes" }, { "at": "Next", "keep": false }, "Trash"], "kind": "underline", "keep": true }));
-    assert!(told.ends_with("stay until you clear them. The others go away in 6 seconds."), "{told}");
+    assert!(told.ends_with("stay until you clear them. The others go away in 6 seconds.\nMarks: m1: accepted (keep); m2: accepted (6s); m3: accepted (keep)."), "{told}");
     assert_eq!(drawn, ["underline 100 300 200 30 #3 keep", "underline 110 205 40 20 #6", "underline 900 700 40 40 #9 keep"]);
 
     let (told, drawn) = app.mark(json!({ "marks": vec![json!({ "at": "Next" }); 20] }));
@@ -1306,13 +1314,24 @@ fn only_the_persons_own_app_may_show_a_screen() {
 #[test]
 fn a_place_says_how_big_the_picture_is_that_it_was_measured_in() {
     let right_half = json!({ "draw": "M 0 0 L 9 9", "box": [50, 0, 50, 100] });
-    for (reads_no_names, [wide, high]) in [(false, [1000, 800]), (true, [1728, 1117])] {
+    // A part of the screen is measured in the picture there is, whether names can be read or not.
+    for (reads_no_names, picture) in [(false, None), (true, None), (false, Some([1280, 827]))] {
         let app = App::open(bank());
         app.is().reads_no_names = reads_no_names;
+        if let Some([wide, high]) = picture {
+            let hub = app.state.computer_rpc();
+            hub.record_jpeg_frame(1, vec![1; 64]);
+            hub.update_frame_meta(1, Some(wide), Some(high));
+        }
+        let [wide, high] = picture.unwrap_or([1728, 1117]);
         let (told, drew) = app.mark(right_half.clone());
         assert_eq!(drew, [format!("draw {} 0 {} {high} draw \"M 0 0 L 9 9\"", wide / 2, wide / 2)], "{told}");
         assert_eq!(app.is().measured_in, json!([wide, high]));
     }
+    // A thing with a name is measured where its name was read.
+    let app = App::open(bank());
+    assert_eq!(app.mark(json!({ "draw": "M 0 0 L 9 9", "at": "Notes" })).1, ["draw 100 300 200 30 #3 draw \"M 0 0 L 9 9\""]);
+    assert_eq!(app.is().measured_in, json!([1000, 800]));
 }
 
 #[test]

@@ -56,3 +56,15 @@ tools/share-live-screens-and-surfaces/do-work/rust/tests/make_browser_fixtures.m
 tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-browser.json:generic-api-key:3
 873eb8e990f9ffeb235e52b0d202dbd014d14d77:crates/xdive-daemon/src/surfaces_party.rs:generic-api-key:5697
 bb5c8e8ea13416085f5eb5f9a129ee563219efb2:crates/xdive-daemon/src/voice/mod.rs:generic-api-key:2742
+crates/xdive-service/src/http.rs:generic-api-key:2548
+crates/xdive-service/src/http.rs:generic-api-key:2752
+crates/xdive-service/src/room_bridge.rs:generic-api-key:739
+crates/xdive-service/tests/voice_reply_to_the_end.rs:generic-api-key:219
+crates/xdive-service/tests/truthful_delivery_receipt.rs:generic-api-key:1119
+crates/xdive-service/tests/truthful_delivery_receipt.rs:generic-api-key:1407
+3b51caa124e10e0c533f1ef1a0545fa9997f5cc0:crates/xdive-service/src/http.rs:generic-api-key:2548
+251e266ba483403c48c8b5e8e1ee487acda0821e:crates/xdive-service/tests/voice_reply_to_the_end.rs:generic-api-key:219
+c39e85a913af190a016fbccf2b342925152a55f6:crates/xdive-daemon/src/http.rs:generic-api-key:2542
+b5210e2a84eac4b26ac2302b4976c82c3dfc4bf5:crates/xdive-daemon/src/room_bridge.rs:generic-api-key:739
+e9cbbfda9781107293b08da88cefd93da8bde510:crates/xdive-daemon/tests/truthful_delivery_receipt.rs:generic-api-key:1119
+e9cbbfda9781107293b08da88cefd93da8bde510:crates/xdive-daemon/tests/truthful_delivery_receipt.rs:generic-api-key:1407

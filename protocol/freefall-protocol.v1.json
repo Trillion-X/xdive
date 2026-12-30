@@ -153,6 +153,443 @@
     },
   "$ref": "#/$defs/Envelope",
   "$defs": {
+    "CompiledBindingsUpdated": {
+      "description": "Full updated direct-plane binding document from ~/.xdive/compiled-bindings.json.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "compiled_bindings.updated"
+      ],
+      "type": "object",
+      "required": [
+        "schema",
+        "bindings"
+      ],
+      "properties": {
+        "schema": {
+          "const": "compiled-binding.v1"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CompiledBinding"
+          }
+        }
+      }
+    },
+    "CompiledBinding": {
+      "type": "object",
+      "description": "Full binding for upsert using the compiled-binding.v1 field names.",
+      "required": [
+        "id",
+        "label",
+        "enabled",
+        "sourceFeature",
+        "targetAction",
+        "transfer",
+        "capabilityLevel"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable identifier used to update or remove this binding."
+        },
+        "label": {
+          "type": "string",
+          "description": "Human-readable name shown for this binding."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the direct plane should evaluate this binding."
+        },
+        "sourceFeature": {
+          "type": "string",
+          "description": "Input feature path such as hand.index_tip."
+        },
+        "targetAction": {
+          "type": "string",
+          "description": "Action identifier such as os.pointer_move."
+        },
+        "windowBundleFilter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional app bundle identifier that limits where the binding is active."
+        },
+        "transfer": {
+          "type": "object",
+          "description": "Parameters that map source motion to the target action.",
+          "required": [
+            "gain",
+            "deadzone",
+            "marginInset",
+            "mirrorX",
+            "minCutoffHz",
+            "beta",
+            "fidelity",
+            "anticipateAbortSafe"
+          ],
+          "properties": {
+            "gain": {
+              "type": "number",
+              "description": "Multiplier for source motion."
+            },
+            "deadzone": {
+              "type": "number",
+              "description": "Movement threshold below which motion is ignored."
+            },
+            "marginInset": {
+              "type": "number",
+              "description": "Fraction of the camera frame inset from each edge."
+            },
+            "mirrorX": {
+              "type": "boolean",
+              "description": "Whether to mirror the horizontal camera coordinate."
+            },
+            "minCutoffHz": {
+              "type": "number",
+              "description": "Minimum smoothing cutoff in hertz."
+            },
+            "beta": {
+              "type": "number",
+              "description": "How strongly smoothing adapts to movement speed."
+            },
+            "fidelity": {
+              "type": "string",
+              "description": "Motion fidelity such as actual, assisted, or intended."
+            },
+            "anticipateAbortSafe": {
+              "type": "boolean",
+              "description": "Whether the binding allows abort-safe anticipation."
+            }
+          }
+        },
+        "capabilityLevel": {
+          "type": "string",
+          "description": "Capability level such as L1_operate, L2_augment, or L3_compose."
+        }
+      }
+    },
+    "CompiledLeasesUpdated": {
+      "description": "Every direct-plane lease that holds now, sent whenever that changes.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "compiled_leases.updated"
+      ],
+      "type": "object",
+      "required": [
+        "schema",
+        "round",
+        "generation",
+        "leases"
+      ],
+      "properties": {
+        "schema": {
+          "const": "compiled_leases.v1"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "leases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "lease_id",
+              "round",
+              "generation",
+              "actor",
+              "track",
+              "activity_ref",
+              "surface",
+              "grant_revision",
+              "resource",
+              "expires_ms",
+              "source_feature",
+              "target_action",
+              "phases",
+              "basis",
+              "transfer",
+              "window_bundle_filter"
+            ],
+            "properties": {
+              "lease_id": {
+                "type": "string"
+              },
+              "round": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "actor": {
+                "type": "string"
+              },
+              "track": {
+                "type": "string"
+              },
+              "activity_ref": {
+                "type": "string"
+              },
+              "surface": {
+                "type": "string"
+              },
+              "grant_revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "resource": {
+                "type": "string"
+              },
+              "expires_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "source_feature": {
+                "type": "string"
+              },
+              "target_action": {
+                "type": "string"
+              },
+              "phases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "basis": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "transfer": {
+                "$ref": "#/$defs/CompiledBinding/properties/transfer"
+              },
+              "window_bundle_filter": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "UserSettingsUpdated": {
+      "description": "Committed setting values or the initial saved preferences.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "user_settings.updated"
+      ],
+      "type": "object",
+      "required": [
+        "revision",
+        "values"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "values": {
+          "type": "object"
+        },
+        "initial": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UserSettingsReport": {
+      "description": "Live setting values reported by the authenticated owner app.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "user_settings.report"
+      ],
+      "type": "object",
+      "required": [
+        "revision",
+        "values"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "values": {
+          "type": "object"
+        }
+      }
+    },
+    "WindowPolicyUpdated": {
+      "description": "Updated generic user-configurable protected apps & windows policy (~/.xdive/window-policy.json).",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "window_policy.updated"
+      ],
+      "type": "object",
+      "required": [
+        "version",
+        "rules"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "version": {
+          "type": "integer"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "RoomControlInput": {
+      "description": "Host-approved guest control input forwarded by the service through ONE Door to the owner's Mac app.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "room.control.input"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "surface_id",
+        "from_actor",
+        "stop_generation",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "surface_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "from_actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "stop_generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "u": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "v": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "u2": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "v2": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screen_x": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screen_y": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screen_x2": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "screen_y2": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "button": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clicks": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dx": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dy": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modifiers": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "ActiveIntention": {
         "type": "object",
         "required": [

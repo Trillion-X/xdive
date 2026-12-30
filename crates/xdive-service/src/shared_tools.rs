@@ -7,7 +7,7 @@
 
 use crate::endpoint_cfg::{simple_json_request, NoAnswer};
 use crate::mcp_ops::{build_control_request, format_listen_result, unwrap_control_response};
-use crate::state::ServiceState;
+use crate::state::{ServiceError, ServiceState};
 use crate::voice::session_ws::realtime::transport::{LiveToolSpec, TransportAdapterDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1338,14 +1338,12 @@ pub fn run_tool_with_catalog(
     let client = caller.client_id.as_deref();
     let kind = caller.kind.as_deref();
 
-    let answer: Result<Value, String> = match tool_name {
+    let answer: Result<Value, ServiceError> = match tool_name {
         "xdive_listen" => crate::socket::dispatch_op(state, "listen", &ask, client, kind)
-            .map(|heard| format_listen_result(&heard))
-            .map_err(|e| e.message().to_string()),
+            .map(|heard| format_listen_result(&heard)),
         "xdive_say" => run_say_tool(state, ask, client, kind),
         "xdive_decisions" => run_decisions_tool(state, &ask, client, kind),
-        _ => crate::socket::dispatch_op(state, &op, &ask, client, kind)
-            .map_err(|e| e.message().to_string()),
+        _ => crate::socket::dispatch_op(state, &op, &ask, client, kind),
     };
 
     let run_ms = started.elapsed().as_millis() as u64;
@@ -1368,7 +1366,7 @@ pub fn run_tool_with_catalog(
             }
         }
         Err(why) if tool_name == MAY_I_TOOL_NAME => {
-            let val = json!({ "behavior": "deny", "message": why });
+            let val = json!({ "behavior": "deny", "message": why.message() });
             let (parts, raw_value) = extract_content_parts(val);
             ToolRunOutcome {
                 tool_name: tool_name.to_string(),
@@ -1382,14 +1380,14 @@ pub fn run_tool_with_catalog(
             }
         }
         Err(why) => {
-            let denied = is_policy_or_user_denial_msg(&why);
+            let denied = matches!(why, ServiceError::Forbidden(_)) || is_policy_or_user_denial_msg(why.message());
             ToolRunOutcome {
                 tool_name: tool_name.to_string(),
                 ok: false,
                 is_error: true,
                 is_policy_denial: denied,
-                parts: vec![ContentPart::Text(why.clone())],
-                raw_value: json!({ "ok": false, "error": why }),
+                parts: vec![ContentPart::Text(why.message().to_string())],
+                raw_value: json!({ "ok": false, "error": why.message() }),
                 coerce_us,
                 run_ms,
             }
@@ -1420,21 +1418,19 @@ fn run_say_tool(
     mut ask: Map<String, Value>,
     client: Option<&str>,
     kind: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, ServiceError> {
     let wait = ask.remove("wait_s").filter(|w| !w.is_null());
     if ask.get("synthesize_only") != Some(&Value::Bool(true)) {
         if let Some(answer) = client.and_then(|id| state.is_answered_for(id)) {
             return Ok(answer);
         }
     }
-    let mut said = crate::socket::dispatch_op(state, "say", &ask, client, kind)
-        .map_err(|e| e.message().to_string())?;
+    let mut said = crate::socket::dispatch_op(state, "say", &ask, client, kind)?;
     let Some(wait) = wait.filter(|_| said["kicked"] != true && said["answered"] != true) else {
         return Ok(said);
     };
     let listen_ask = Map::from_iter([("timeout_s".to_string(), wait)]);
-    let heard = crate::socket::dispatch_op(state, "listen", &listen_ask, client, kind)
-        .map_err(|e| e.message().to_string())?;
+    let heard = crate::socket::dispatch_op(state, "listen", &listen_ask, client, kind)?;
     let answer = heard["text"].as_str().map_or_else(
         || "Nobody has answered yet. What they say later reaches you as a message.".to_string(),
         |text| {
@@ -1454,15 +1450,13 @@ fn run_decisions_tool(
     ask: &Map<String, Value>,
     client: Option<&str>,
     kind: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, ServiceError> {
     let has = |key: &str| ask.contains_key(key);
     if has("decision_id") && (has("choice_id") || has("decision")) {
-        return crate::socket::dispatch_op(state, "decision_respond", ask, client, kind)
-            .map_err(|e| e.message().to_string());
+        return crate::socket::dispatch_op(state, "decision_respond", ask, client, kind);
     }
     if !has("title") && !has("options") && !has("question") {
-        return crate::socket::dispatch_op(state, "decisions_list", ask, client, kind)
-            .map_err(|e| e.message().to_string());
+        return crate::socket::dispatch_op(state, "decisions_list", ask, client, kind);
     }
     let mut asked = crate::state::question_in_words(ask);
     if let Some(cid) = client {
@@ -1471,7 +1465,6 @@ fn run_decisions_tool(
         }
     }
     crate::socket::dispatch_op(state, "decision_put", &asked, client, kind)
-        .map_err(|e| e.message().to_string())
 }
 
 /// 5. Format a `ToolRunOutcome` into MCP / Chat Completions / Realtime / JSON wire format.

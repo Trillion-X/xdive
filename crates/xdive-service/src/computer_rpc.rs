@@ -40,7 +40,7 @@ pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
 fn held_by_the_person(picked: &str) -> Option<&'static str> {
     match picked { "dry-run" => Some("Preview"), "guide" => Some("Guide"), _ => None }
 }
-const HOW_THE_PERSON_ENDS_IT: &str =
+pub(crate) const HOW_THE_PERSON_ENDS_IT: &str =
     "Only the person can change this, in xDive's Settings, \"General and colors\", How they click and type, by choosing \"In the background\". Ask them.";
 const HOW_THE_PERSON_SHOWS_MORE: &str =
     "Only the person can change this, in xDive's Settings, \"What AIs see and know\", What they see. Ask them.";

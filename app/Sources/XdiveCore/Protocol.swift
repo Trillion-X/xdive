@@ -39,6 +39,7 @@ public enum EventType {
     public static let roomMessageIn = "room.message.in"
     public static let roomPersonLeft = "room.person.left"
     public static let roomItemLocal = "room.item.local"
+    public static let userSettingsReport = "user_settings.report"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -94,7 +95,6 @@ public enum EventType {
     public static let roomCursorForget = "room.cursor.forget"
     public static let roomControlInput = "room.control.input"
     public static let userSettingsUpdated = "user_settings.updated"
-    public static let userSettingsReport = "user_settings.report"
     public static let windowPolicyUpdated = "window_policy.updated"
     public static let compiledBindingsUpdated = "compiled_bindings.updated"
     public static let compiledLeasesUpdated = "compiled_leases.updated"
