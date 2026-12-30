@@ -654,7 +654,7 @@ public final class RoomVideoSender {
 
     /// The room answered: this Mac is in it.
     public var ready: Bool { !selfID.isEmpty && roster[selfID] != nil }
-    /// How long a share waits for that. Much later a screen that shows up would be a surprise.
+    /// How long a share or a voice waits for that. Much later a screen that shows up would be a surprise.
     var readyWait = 10.0
     /// A share that still waits is in no list. From these it reads that everything was stopped, or that something else is kept out now.
     private var stops = 0, choices = 0, newestKeepOut = ScreenKeepOutInputs()
@@ -743,14 +743,21 @@ public final class RoomVideoSender {
         return true
     }
 
+    /// Whoever presses Share or Talk right after joining is a little early, so this waits for the room.
+    /// False when it doesn't answer, or when it ended or everything was stopped meanwhile.
+    public func isReadySoon() async -> Bool {
+        let asked = run, until = Date().addingTimeInterval(readyWait), stopped = stops
+        var isTheSame: Bool { isRunning && asked == run && stopped == stops && !Task.isCancelled }
+        while isTheSame, !ready, Date() < until { try? await Task.sleep(for: .milliseconds(20)) }
+        return isTheSame && ready
+    }
+
     /// Shares one more window or display in the room this Mac is in, as its host or as a guest who may draw.
     /// nil, and nothing is sent, when it is not there or the room does not take it. Otherwise its surface id.
     public func share(scopeID: String, scopeTarget: String?, title: String, keepOut: ScreenKeepOutInputs = ScreenKeepOutInputs(),
                       onEnded: @escaping @MainActor (String) -> Void) async -> String? {
-        // Whoever presses Share right after joining is a little early.
-        let asked = self.run, until = Date().addingTimeInterval(readyWait), stopped = stops, chosen = choices
-        while isRunning, asked == self.run, stopped == stops, !ready, Date() < until, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
-        guard isRunning, ready, asked == self.run, stopped == stops, !Task.isCancelled, mayPoint || !isGuest, let target, let run else { return nil }
+        let chosen = choices
+        guard await isReadySoon(), mayPoint || !isGuest, let target, let run else { return nil }
         let keepOut = scopeID == "window" || chosen == choices ? keepOut : newestKeepOut
         let id = "surf-\(UUID().uuidString.prefix(8).lowercased())"
         let started = await capture(id, scopeID: scopeID, scopeTarget: scopeTarget, keepOut: keepOut) { [weak self] why in

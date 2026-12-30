@@ -11,10 +11,11 @@ import struct XdiveRoomKit.RoomFragmentLink
 
 // MARK: - Hermetic Test Doubles for Live Media Producer
 
-/// A friend's room that lets this Mac in and lets it draw. It keeps what it was asked.
+/// A friend's room that lets this Mac in, to draw or only to watch. It keeps what it was asked.
 private final class FriendsRoom: RoomVideoRoomTransport, @unchecked Sendable {
     private let lock = NSLock()
-    private let member = ["actor_id": "ben", "acl_mode": "draw", "session_id": "visit-1"]
+    private let member: [String: String]
+    init(lets mode: String = "draw") { member = ["actor_id": "ben", "acl_mode": mode, "session_id": "visit-1"] }
     private var calls: [String] = []
     var asked: [String] { lock.withLock { calls } }
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
@@ -576,7 +577,7 @@ private let roomKey = String(repeating: "A", count: 43)
     @MainActor
     @Test func talkingNeedsTheMicrophoneAndALinkThatLetsYouJoinIn() async {
         var mayHearMe = false
-        let guest = RoomVideoSender(room: QuietRoom())
+        let guest = RoomVideoSender(room: FriendsRoom(lets: "view"))
         guest.readyWait = 30
         let share = LiveSurfaceShareController(
             guestRoom: guest, mayHearMe: { mayHearMe }, transport: { _ in [:] }, openURL: { _ in false })
@@ -586,13 +587,25 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(share.joinSharedScreen())
         await share.toggleTalking()
         #expect(!share.isTalking && share.joinError?.contains("microphone") == true)
-        // The room has not said that this person may join in.
+        // Pressed before the room has answered: it waits, and then says why not.
         mayHearMe = true
         await share.toggleTalking()
         #expect(!share.isTalking && share.joinError?.contains("only lets you watch") == true)
         share.joinError = nil
         await share.toggleSharingInRoom()
         #expect(share.sharedInRoom == nil && share.joinError?.contains("only lets you watch") == true)
+        share.leaveRoom()
+    }
+
+    @MainActor
+    @Test func talkingInARoomThatNeverAnswersSaysSo() async {
+        let guest = RoomVideoSender(room: QuietRoom())
+        guest.readyWait = 0.1
+        let share = LiveSurfaceShareController(guestRoom: guest, mayHearMe: { true }, transport: { _ in [:] }, openURL: { _ in false })
+        share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+        #expect(share.joinSharedScreen())
+        await share.toggleTalking()
+        #expect(!share.isTalking && share.joinError?.contains("doesn't answer") == true)
         share.leaveRoom()
     }
 

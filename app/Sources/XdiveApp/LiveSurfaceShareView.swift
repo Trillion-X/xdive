@@ -1279,12 +1279,14 @@ final class LiveSurfaceShareController: ObservableObject {
 
     func talkInRoom(host: Bool) async {
         let room = host ? videoSender : guestRoom
-        guard room.ready, !room.isTalking else { return }
+        guard room.isRunning, !room.isTalking else { return }
         guard await mayHearMe() else {
             joinError = "xdive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
             return
         }
-        guard room.ready, appState?.isBehindTheLock != true else { return }
+        let isReady = await room.isReadySoon()
+        guard room.isRunning, appState?.isBehindTheLock != true else { return }  // left meanwhile
+        guard isReady else { return joinError = "The room doesn't answer. Check that you're online, then try again." }
         let other = host ? guestRoom : videoSender
         other.setTalking(false)
         room.onTalking = { [weak self] _ in self?.refreshTalking() }

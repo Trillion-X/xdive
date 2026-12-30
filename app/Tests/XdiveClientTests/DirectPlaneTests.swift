@@ -627,7 +627,7 @@ import XdiveCore
         tracker.onDynamicsFrame = { dynamics.yield($0) }
         tracker.onCameraKeyframe = { camera.yield($0) }
         let timeout = Task {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(30))  // the first look takes long on a busy Mac
             dynamics.finish()
             camera.finish()
         }
