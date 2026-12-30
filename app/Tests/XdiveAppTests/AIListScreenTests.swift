@@ -137,7 +137,7 @@ private final class PretendMic: MicrophoneStreaming {
                             chosen.targets.append(ids)
                         } else {
                             state.saveAudience(state.aiList.told(ids))
-                            if !state.isReplayedInput() { state.talk(with: ids) }
+                            if !state.isReplayedInput() { state.talk(with: state.aiList.toTalkWith(ids)) }
                         }
                     },
                     opensMicrophone: { !listen && state.aPressOpensTheMicrophone },

@@ -1007,6 +1007,8 @@ enum WhoHears: Equatable {
     }
     /// The last press let the only one go. In a group everybody in it is chosen again then, but nobody was pressed to talk with.
     private(set) var letGoOfTheLast = false
+    /// Whom that press was meant to talk with. Nobody closes the microphone.
+    func toTalkWith(_ hearers: [String]) -> [String] { letGoOfTheLast ? [] : hearers }
 
     /// Everybody hears you again.
     func letGo() {

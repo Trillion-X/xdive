@@ -1903,15 +1903,13 @@ struct PopoverView: View {
                 },
                 onSelectTargets: { nextTargets in
                     choseRoom = false
-                    if nextTargets.isEmpty {
-                        syncTargetedActorsToBrain([])
-                        talk(with: [])
-                        return
+                    let toTalkWith = aiList.toTalkWith(nextTargets)
+                    if !toTalkWith.isEmpty {
+                        choosing = false
+                        hoverPopoverGroup.dismissAll()
                     }
-                    choosing = false
-                    hoverPopoverGroup.dismissAll()
                     syncTargetedActorsToBrain(nextTargets)
-                    talk(with: nextTargets, opensForGroup: true)
+                    talk(with: toTalkWith, opensForGroup: true)
                 },
                 opensMicrophone: { inlineChatDraft.isEmpty && state.aPressOpensTheMicrophone },
                 onFollow: { syncTargetedActorsToBrain($0) },
