@@ -93,13 +93,60 @@ struct TalkAndPeopleTests {
         root.dismissAll()
         #expect(root.submenu.activeID == nil)
     }
+
+    /// A panel is measured on a copy of what is in it, again with every change. The copy goes away and leaves the real rows as they are.
+    @Test func measuringAPanelLeavesItsRowsAsTheyAre() async throws {
+        let state = try EveryScreenPictures().state(), stamp = Stamp()
+        let group = ScreenLookHoverPopoverGroup(coldDwellMs: 0)
+        group.ordersPanelFront = false
+        var walls = 0
+        state.onWallSign = { group, _ in
+            group.register(id: SurfaceViewerWindowController.sign, onPresent: { walls += 1 }, onDismiss: {})
+        }
+        let window = hidden(PanelInAPanel(state: state, group: group, stamp: stamp), size: CGSize(width: 200, height: 100))
+        defer { group.dismissAll(); window.close() }
+        try await settle(window)
+        // As the keyboard and a screen reader open them: no pointer comes over the row first.
+        group.toggleClickPin(id: "outer")
+        try await settle(window)
+        group.submenu.toggleClickPin(id: "inner")
+        try await settle(window)
+        let isThere = { NSApp.windows.contains { $0 is ScreenLookHoverPopoverPanel && $0.frame.width > 700 } }
+        #expect(group.submenu.activeID == "inner" && isThere())
+        stamp.count += 1
+        try await settle(window)
+        #expect(group.activeID == "outer" && group.submenu.activeID == "inner", "What was open in it closed")
+        group.submenu.beginHover(id: SurfaceViewerWindowController.sign)
+        #expect(walls == 1)
+    }
+
+    private final class Stamp: ObservableObject { @Published var count = 0 }
+
+    private struct PanelInAPanel: View {
+        let state: AppState
+        let group: ScreenLookHoverPopoverGroup
+        @ObservedObject var stamp: Stamp
+
+        var body: some View {
+            Color.clear.frame(width: 80, height: 24)
+                .screenLookHoverPopover(id: "outer", group: group, handlesTap: false, contentStamp: stamp.count) {
+                    VStack {
+                        Color.clear.frame(width: 120, height: 24)
+                            .screenLookHoverPopover(id: "inner", group: group.submenu, handlesTap: false) { Color.clear.frame(width: 700, height: 24) }
+                        WallSign(state: state, group: group.submenu) {}
+                    }
+                }
+        }
+    }
 }
 
 extension EveryScreenPictures {
     @Test func conversationPictures() async throws {
         let drew = Self.ai("Drew", "openai", "Checking the latest recording", speaking: true)
         let linda = Self.ai("Linda", "claude", "Reviewing today’s edit")
-        let people = [drew, linda, Self.ada, Self.theo, Self.mina] + Self.eight.dropFirst(3)
+        var people = [drew, linda, Self.ada, Self.theo, Self.mina] + Self.eight.dropFirst(3)
+        // The People panel shows a group while somebody in it can still be brought in, so who doesn't speak isn't on the call yet.
+        for at in people.indices where !people[at].speaking { people[at].on_call = false }
         let app = try state(Array(people))
         let key = AIList.key(of:)
         let rows: [[String: Any]] = [
@@ -172,12 +219,8 @@ extension EveryScreenPictures {
                     !old.contains(ObjectIdentifier($0)) && !$0.ordersFront && $0.triggerScreenRect.intersects(origin.frame)
                 }
             }
-            // A row that isn't drawn yet has no panel to open, so the pointer comes again until it is.
-            for _ in 0..<100 where itsPanel() == nil {
-                level.dismissAll()
-                level.beginHover(id: id)
-                try await settle(origin, 2)
-            }
+            // A crowded Mac takes longer than the eight turns above.
+            for _ in 0..<100 where itsPanel() == nil { try await settle(origin, 1) }
             let panel = try #require(itsPanel(), "No hidden panel for \(id)")
             #expect(!panel.isVisible && bounds.contains(panel.frame))
             try await settle(panel)

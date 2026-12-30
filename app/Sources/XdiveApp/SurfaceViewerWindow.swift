@@ -1416,13 +1416,14 @@ struct WallSign: View {
     var title: String? = nil
     let open: () -> Void
     @ViewState private var place = OnScreen.Place()
+    @Environment(\.isBeingMeasured) private var isBeingMeasured
 
     var body: some View {
         let id = SurfaceViewerWindowController.sign
         ScreenLookMenuRow(label: title ?? "Screens", symbol: "square.grid.2x2", trailingSymbol: "chevron.right", action: open)
             .background(OnScreen(place: place) { $0 ? group.beginHover(id: id) : group.endHover(id: id) })
-            .onAppear { state.onWallSign?(group) { [place] in place.frame } }
-            .onDisappear { group.unregister(id: id) }
+            .onAppear { if !isBeingMeasured { state.onWallSign?(group) { [place] in place.frame } } }
+            .onDisappear { if !isBeingMeasured { group.unregister(id: id) } }
     }
 }
 

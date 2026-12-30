@@ -964,7 +964,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         let maxW = max(80, visibleFrame.width - currentEdgeMargin * 2)
         let maxH = max(80, visibleFrame.height - currentEdgeMargin * 2)
 
-        let sizer = NSHostingController(rootView: chrome)
+        let sizer = NSHostingController(rootView: chrome.environment(\.isBeingMeasured, true))
         sizer.sizingOptions = []
         let fitted = sizer.sizeThatFits(in: CGSize(width: maxW, height: maxH))
         let bubbleSize = CGSize(
@@ -1334,6 +1334,7 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
     let popoverContent: () -> PopoverContent
 
     @StateObject private var controller = ScreenLookHoverPopoverInstanceController()
+    @Environment(\.isBeingMeasured) private var isBeingMeasured
 
     func body(content: Content) -> some View {
         let base = content
@@ -1345,7 +1346,6 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
                             controller.attachAnchorView(view)
                         },
                         onMouseEntered: { rect in
-                            // A measuring host can disappear after the real anchor mounts.
                             // Bind the actual trigger before beginning a nested hover.
                             registerWithGroup()
                             controller.updateTriggerRect(rect)
@@ -1399,6 +1399,7 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
             }
         }
             .onAppear {
+                guard !isBeingMeasured else { return }
                 controller.setLatestContent(popoverContent)
                 registerWithGroup()
                 if isClickPinned?.wrappedValue == true {
@@ -1406,6 +1407,7 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
                 }
             }
             .onDisappear {
+                guard !isBeingMeasured else { return }
                 controller.dismiss()
                 group.unregister(id: id)
             }
@@ -1505,6 +1507,12 @@ private struct ScreenLookScreenHoverModifier: ViewModifier {
                 }
             }
     }
+}
+
+public extension EnvironmentValues {
+    /// True in the copy of a panel's content that only tells its size. It comes and goes beside the real one,
+    /// so what appears and disappears in it must not sign anything on or off.
+    @Entry var isBeingMeasured = false
 }
 
 public extension View {
