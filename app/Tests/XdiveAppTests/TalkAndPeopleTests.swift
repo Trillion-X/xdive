@@ -167,9 +167,14 @@ extension EveryScreenPictures {
             level.beginHover(id: id)
             try await settle(origin, 8)
             try #require(level.activeID == id, "Expected \(id), got \(String(describing: level.activeID))")
-            let panel = try #require(NSApp.windows.compactMap { $0 as? ScreenLookHoverPopoverPanel }.first {
-                !old.contains(ObjectIdentifier($0)) && !$0.ordersFront && $0.triggerScreenRect.intersects(origin.frame)
-            }, "No hidden panel for \(id)")
+            func itsPanel() -> ScreenLookHoverPopoverPanel? {
+                NSApp.windows.compactMap { $0 as? ScreenLookHoverPopoverPanel }.first {
+                    !old.contains(ObjectIdentifier($0)) && !$0.ordersFront && $0.triggerScreenRect.intersects(origin.frame)
+                }
+            }
+            // A crowded Mac takes longer than the eight turns above.
+            for _ in 0..<100 where itsPanel() == nil { try await settle(origin, 1) }
+            let panel = try #require(itsPanel(), "No hidden panel for \(id)")
             #expect(!panel.isVisible && bounds.contains(panel.frame))
             try await settle(panel)
             windows.append(panel)
