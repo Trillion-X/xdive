@@ -1,9 +1,4 @@
-// Phase 3.3 Settings Panel: Shared OBS-Safe Camera Bus, Ridge Eye Gaze, Hard/Double/Triple/N-Blink,
-// Face/Head/Hand Detectors, 5-Point 5-Second Calibration, and Toggleable ON/OFF Eye Cursor.
-//
-// Separate file — does NOT touch PopoverView.swift, AppState.swift, ProviderLogoView.swift, or SoundFeedbackEngine.swift.
-// 100% open JSON DATA (trillion.gesture-bindings.v3 + trillion.camera-bus.v1 + trillion.gaze-cursor.v1) — ZERO closed enums,
-// ZERO hardcoded HOME paths!
+// Shared camera settings, gaze cursor preferences, and gaze calibration.
 
 import AppKit
 import AVFoundation
@@ -87,7 +82,6 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     private static let gazeCursorRelativePath = ".xdive/gaze-cursor.json"
     private static let gazeGesturesRelativePath = ".xdive/gaze-gestures.json"
     private static let cameraBusRelativePath = ".xdive/camera-bus.json"
-    private static let defaultGesturesToolPath = "tools/share-cursors-between-people-and-computers/read-data/default-gestures.json"
     private static let cursorCollectionToolPath = "tools/agent-cursor/read-data/cursor-collection.json"
     private static let cameraBusToolPath = "tools/act-on-what-any-device-sees/read-data/camera-bus.json"
 
@@ -144,21 +138,6 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         loadCursorSkinsFromData()
         loadGazeCursorStateFromDisk()
         loadDetectorsFromData()
-        syncVisionBindings()
-    }
-
-    private func syncVisionBindings() {
-        visionTracker.updateBindings(
-            detectors.map {
-                MultimodalGestureBinding(
-                    id: $0.id,
-                    evaluator: $0.evaluator,
-                    action: $0.action,
-                    enabled: $0.enabled,
-                    blinkCount: $0.blinkCount
-                )
-            }
-        )
     }
 
     func setHandGesturesEnabled(_ enabled: Bool) {
@@ -228,7 +207,6 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     func toggleDetector(id: String, enabled: Bool) {
         guard let idx = detectors.firstIndex(where: { $0.id == id }) else { return }
         detectors[idx].enabled = enabled
-        syncVisionBindings()
         saveDetectorsToDisk()
     }
 
@@ -252,7 +230,6 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         } else {
             detectors.append(row)
         }
-        syncVisionBindings()
         saveDetectorsToDisk()
         statusNote = "Added \(count)-blink action: \(TriggerAction.name(of: action))"
     }
@@ -327,48 +304,10 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     }
 
     private func loadDetectorsFromData() {
-        var rows: [OpenMultimodalDetectorRow] = []
-        if let data = OpenToolDataLocator.discoverJSON(relativePath: Self.defaultGesturesToolPath),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let dict = json["detectors"] as? [String: [String: Any]] {
-            for (id, spec) in dict.sorted(by: { $0.key < $1.key }) {
-                let label = (spec["label"] as? String) ?? id.replacingOccurrences(of: "_", with: " ").capitalized
-                let modality = (spec["modality"] as? String) ?? "eye"
-                let evaluator = (spec["evaluator"] as? String) ?? "custom"
-                let action = (spec["action"] as? String) ?? ""
-                let enabled = (spec["enabled"] as? Bool) ?? true
-                let count = spec["count"] as? Int
-                rows.append(OpenMultimodalDetectorRow(
-                    id: id,
-                    label: label,
-                    modality: modality,
-                    evaluator: evaluator,
-                    action: action,
-                    enabled: enabled,
-                    blinkCount: count
-                ))
-            }
-        }
-        if rows.isEmpty {
-            rows = [
-                OpenMultimodalDetectorRow(id: "hard_blink", label: "Hard blink", modality: "eye", evaluator: "blink_hold", action: "pointer.click_at_gaze", enabled: true, blinkCount: nil),
-                OpenMultimodalDetectorRow(id: "double_blink", label: "Double blink", modality: "eye", evaluator: "blink_sequence", action: "pointer.double_click_at_gaze", enabled: true, blinkCount: 2),
-                OpenMultimodalDetectorRow(id: "triple_blink", label: "Triple blink", modality: "eye", evaluator: "blink_sequence", action: "decision.approve", enabled: true, blinkCount: 3),
-                OpenMultimodalDetectorRow(id: "left_wink", label: "Left wink", modality: "eye", evaluator: "wink", action: "pointer.secondary_click_at_gaze", enabled: true, blinkCount: nil),
-            ]
-        }
-        if let savedData = try? Data(contentsOf: gesturesFileURL),
-           let savedDoc = try? JSONDecoder().decode(GazeGesturesPersistenceDocument.self, from: savedData) {
-            for savedRow in savedDoc.detectors {
-                if let idx = rows.firstIndex(where: { $0.id == savedRow.id }) {
-                    rows[idx] = savedRow
-                } else {
-                    rows.append(savedRow)
-                }
-            }
-        }
-        // The shared file also names gestures no xdive can see yet. A switch for one would do nothing.
-        detectors = rows.filter { VisionMultimodalTracker.sees.contains($0.evaluator) }
+        // Preserve legacy saved rows on disk without registering them as live camera detectors.
+        detectors = (try? Data(contentsOf: gesturesFileURL))
+            .flatMap { try? JSONDecoder().decode(GazeGesturesPersistenceDocument.self, from: $0) }?
+            .detectors ?? []
     }
 
     private func saveDetectorsToDisk() {
@@ -423,7 +362,6 @@ final class MultimodalGazeGesturesStore: ObservableObject {
 struct MultimodalGazeGesturesSection: View {
     @ObservedObject private var store = MultimodalGazeGesturesStore.shared
     @ObservedWhileSeen private var gaze: GazeCursorState = .shared
-    @ViewState private var showingAddBlinkForm = false
 
     static func allCursorSkinOptions(from skins: [GazeCursorSkinOption]) -> [(value: String, label: String)] {
         skins.map { ($0.id, MultimodalGazeLabels.skinLabel(for: $0)) }
@@ -587,67 +525,5 @@ struct MultimodalGazeGesturesSection: View {
             }
         }
         .refreshesWhenSeen(store.refresh)
-
-        SettingsSection(title: "What blinks and faces do") {
-            ForEach(store.detectors) { det in
-                SettingsToggleRow(
-                    title: det.label,
-                    subtitle: TriggerAction.name(of: det.action),
-                    isOn: Binding(
-                        get: { det.enabled },
-                        set: { store.toggleDetector(id: det.id, enabled: $0) }
-                    )
-                )
-            }
-
-            if showingAddBlinkForm {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        SettingsStepperControl(
-                            value: $store.customBlinkCount,
-                            range: 2...9,
-                            valueText: "\(store.customBlinkCount)×",
-                            accessibilityLabel: "How many blinks"
-                        )
-                        ScreenLookDropdown(
-                            selection: $store.customBlinkAction,
-                            options: TriggerAction.options(now: store.customBlinkAction),
-                            placeholder: "What happens",
-                            maxWidth: .infinity,
-                            popoverMinWidth: 280,
-                            accessibilityLabel: "What happens"
-                        )
-                        ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                            showingAddBlinkForm = false
-                        }
-                        ScreenLookTactileButton(title: "Add", variant: .primary) {
-                            store.addCustomNBlinkDetector()
-                            store.customBlinkAction = ""
-                            showingAddBlinkForm = false
-                        }
-                        .disabled(store.customBlinkAction.isEmpty)
-                    }
-                }
-                .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
-                .padding(.vertical, 10)
-            } else {
-                SettingsRow(
-                    title: "Your own"
-                ) {
-                    ScreenLookTactileButton(
-                        title: "Add blink",
-                        symbol: "plus",
-                        variant: .secondary,
-                        tooltip: "Choose what several blinks do"
-                    ) {
-                        withAnimation(Theme.Motion.snappy) {
-                            showingAddBlinkForm = true
-                        }
-                    }
-                }
-            }
-        }
-        .disabled(!gaze.gazeEnabled)
-        .grayscale(gaze.gazeEnabled ? 0 : 1)
     }
 }

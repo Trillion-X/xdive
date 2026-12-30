@@ -499,7 +499,7 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<ServiceState>, shutd
         return;
     }
 
-    if matches!(req.path.as_str(), "/v1/settings" | "/api/settings" | "/v1/leases")
+    if matches!(req.path.as_str(), "/v1/settings" | "/api/settings" | "/v1/leases" | "/v1/omni/unit")
         && !stream.peer_addr().is_ok_and(|peer| peer.ip().to_canonical().is_loopback())
     {
         write_json_response(&mut stream, 403, &json!({"ok": false, "error": "This endpoint only answers on this computer."}));
@@ -518,7 +518,7 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<ServiceState>, shutd
         return;
     }
 
-    let controls_output = matches!(req.path.as_str(), "/v1/sinks" | "/v1/output/plan" | "/v1/leases"
+    let controls_output = matches!(req.path.as_str(), "/v1/sinks" | "/v1/output/plan" | "/v1/leases" | "/v1/omni/unit"
         | "/v1/sources" | "/v1/sources/lease"
         | "/api/devices/attention" | "/v1/devices/attention"
         | "/api/devices/reply-follow" | "/v1/devices/reply-follow")
@@ -763,6 +763,15 @@ fn route_http(state: &Arc<ServiceState>, req: &HttpRequest) -> (u16, Value) {
             match crate::user_settings::op_user_settings(state, &settings) {
                 Ok(value) => (200, value),
                 Err(err) => (err.http_status(), json!({"ok": false, "error": err.message()})),
+            }
+        }
+        ("POST", "/v1/omni/unit") => {
+            if state.owner_token().is_none() || !is_its_app(state, req) {
+                return (403, json!({"ok": false, "error": "Only the authorized local app can submit aligned units."}));
+            }
+            match crate::voice::session_ws::submit_omni_unit(state, &req.body) {
+                Ok(receipt) => (200, json!({"ok": true, "receipt": receipt})),
+                Err(error) => (error.http_status(), json!({"ok": false, "error": error.message()})),
             }
         }
         ("GET" | "POST", "/v1/leases") => {
@@ -1927,6 +1936,7 @@ fn route_http(state: &Arc<ServiceState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/settings")
         | (_, "/v1/settings")
         | (_, "/v1/leases")
+        | (_, "/v1/omni/unit")
         | (_, "/api/settings/compiled-bindings")
         | (_, "/v1/settings/compiled-bindings")
         | (_, "/api/settings/window-policy")
@@ -2503,6 +2513,206 @@ mod context_http_tests {
         (code, head.to_string(), resp_body.to_string())
     }
 
+
+    #[test]
+    fn omni_unit_http_scopes_media_and_compiles_only_volatile_leases() {
+        use crate::compiled_bindings::host_ns;
+        use crate::voice::session_ws::realtime::{
+            base64_encode,
+            tests::{fc_json, fc_ready, fc_send, server_read_client_frame, start_mock_ws},
+        };
+        use crate::ws::{owner_proof, read_ws_frame_ex, write_ws_frame, WsFrameEx};
+
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xomni-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let owner = "synthetic-omni-owner";
+        let mut service = crate::ServiceHandle::start(crate::state::ServiceConfig {
+            enable_native_engines: false,
+            http_port: 0,
+            socket_path: dir.join("c.sock"),
+            auto_approve_rules_path: dir.join("rules.json"),
+            owner_token: Some(owner.into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let addr = service.http_addr();
+        let auth = format!("Bearer {owner}");
+        let http = |method, path, body: &str| {
+            let (status, _, body) =
+                raw_http_call(addr, method, path, &[("Authorization", &auth)], body);
+            (status, serde_json::from_str::<Value>(&body).unwrap())
+        };
+        let mut app = TcpStream::connect(addr).unwrap();
+        app.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(app, "GET /v1/session HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+        let mut response = Vec::new();
+        while !response.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            app.read_exact(&mut byte).unwrap();
+            response.push(byte[0]);
+        }
+        assert!(response.starts_with(b"HTTP/1.1 101"));
+        let hello = json!({"type": "session.create", "data": {
+            "client": "omni harness", "owner_nonce": "omni-harness",
+            "owner_proof": owner_proof(owner, "xdive owner app\n", "omni-harness")
+        }});
+        write_ws_frame(&mut app, 0x1, hello.to_string().as_bytes()).unwrap();
+        let round = loop {
+            let Some(WsFrameEx::Text(text)) = read_ws_frame_ex(&mut app).unwrap() else {
+                panic!("did not receive the authenticated lease session");
+            };
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value["type"] == "compiled_leases.updated" {
+                break value["data"]["round"].as_u64().unwrap();
+            }
+        };
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 80)
+            .encode(&[10, 20, 30], 1, 1, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let encoded = base64_encode(&jpeg);
+        let payload = |id: &str| {
+            let end = host_ns().unwrap();
+            json!({
+                "session_round": round, "input_id": id,
+                "capture_start_ns": end - 1_000_000_000, "capture_end_ns": end, "skew_ms": 33,
+                "mic_absent": true, "composite_jpeg_b64": encoded,
+                "neutral_facts": {"front_app": "private-facts-canary", "binding_scope": {
+                    "actor": "local", "track": "camera/2", "activity_ref": "activity",
+                    "surface": "display@1", "grant_revision": 1, "source_feature": "sample.position"
+                }},
+            })
+        };
+        let path = "/v1/omni/unit";
+        assert_eq!(raw_http_call(addr, "POST", path, &[], "{}").0, 403);
+        let mut invalid = payload("invalid");
+        invalid["skew_ms"] = json!(33.1);
+        assert_eq!(http("POST", path, &invalid.to_string()).0, 400);
+        invalid["skew_ms"] = json!(33);
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .remove("composite_jpeg_b64");
+        assert_eq!(http("POST", path, &invalid.to_string()).0, 400);
+        invalid["composite_jpeg_b64"] = json!(base64_encode(&jpeg.repeat(2)));
+        assert_eq!(http("POST", path, &invalid.to_string()).0, 400);
+        invalid["composite_jpeg_b64"] = json!([encoded, encoded]);
+        assert_eq!(http("POST", path, &invalid.to_string()).0, 400);
+        let mut stale = payload("stale-session");
+        stale["session_round"] = json!(round + 1);
+        assert_eq!(http("POST", path, &stale.to_string()).0, 403);
+
+        for (id, intent, mode, status, outcome, wire_status) in [
+            ("observe", "draw", None, 200, "observed", "ok"),
+            (
+                "draw",
+                "draw",
+                Some("propose_leases"),
+                200,
+                "installed",
+                "ok",
+            ),
+            ("aim", "aim", Some("propose_leases"), 403, "denied", "error"),
+            ("rest", "rest", Some("propose_leases"), 200, "rest", "ok"),
+        ] {
+            let mock_encoded = encoded.clone();
+            let (url, mock) = start_mock_ws(move |mut socket, request| {
+                assert!(request.starts_with("GET /backend "));
+                let setup = fc_json(&mut socket);
+                assert_eq!(setup["payload"]["fc_duplex"], true);
+                assert!(setup["payload"]["system"]["segments"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("private-facts-canary"));
+                fc_ready(&mut socket);
+                let unit = fc_json(&mut socket);
+                assert_eq!(unit["input"]["input_id"], id);
+                assert_eq!(unit["input"]["video_frames"], json!([mock_encoded]));
+                assert_eq!(unit["input"]["audio"], base64_encode(&[0; 64_000]));
+                fc_send(
+                    &mut socket,
+                    json!({"type": "response.unit.started", "unit_index": 0, "input_id": id}),
+                );
+                fc_send(
+                    &mut socket,
+                    json!({
+                        "type": "response.tool_call.done", "unit_index": 0, "tool_call_id": "fc_call_000000",
+                        "call": {"name": "propose_reversible_intent", "arguments": {"intent": intent}}
+                    }),
+                );
+                fc_send(
+                    &mut socket,
+                    json!({"type": "response.unit.committed", "unit_index": 0}),
+                );
+                assert_eq!(
+                    fc_json(&mut socket),
+                    json!({
+                        "type": "input.tool_result", "tool_call_id": "fc_call_000000",
+                        "content": {"status": wire_status}
+                    })
+                );
+                let (opcode, echo) = server_read_client_frame(&mut socket).unwrap();
+                assert_eq!(opcode, 0x9);
+                write_ws_frame(&mut socket, 0xA, &echo).unwrap();
+                let _ = server_read_client_frame(&mut socket);
+            });
+            // This is the only test that opts the HTTP pipeline into FC.
+            let endpoint_var = "XDIVE_LLAMA_CPP_OMNI_FC_URL";
+            let previous = std::env::var_os(endpoint_var);
+            std::env::set_var(endpoint_var, url.replace("/v1/realtime", "/backend"));
+            let mut body = payload(id);
+            if let Some(mode) = mode {
+                body["mode"] = json!(mode);
+            }
+            let (code, result) = http("POST", path, &body.to_string());
+            if let Some(previous) = previous {
+                std::env::set_var(endpoint_var, previous);
+            } else {
+                std::env::remove_var(endpoint_var);
+            }
+            assert_eq!(code, status, "{id}: {result}");
+            mock.join().unwrap();
+
+            let (_, intentions) = http("GET", "/v1/intentions", "");
+            assert_eq!(intentions["schema"], "activity-field.v1");
+            let receipt = &intentions["intentions"][0]["locus"]["omni_receipt"];
+            assert_eq!(receipt["proposal"], intent);
+            assert_eq!(receipt["outcome"], outcome);
+            assert_eq!(receipt["backend_receipt_acknowledged"], true);
+            assert!(receipt["model_latency_ms"].as_u64().is_some());
+            let recorded = intentions.to_string();
+            for secret in [
+                "audio_pcm_b64",
+                "composite_jpeg_b64",
+                "private-facts-canary",
+                &encoded,
+            ] {
+                assert!(!recorded.contains(secret));
+            }
+
+            let (_, leases) = http("GET", "/v1/leases", "");
+            if id == "draw" {
+                let lease = &leases["leases"][0];
+                assert_eq!(lease["target_action"], "overlay.ink_stroke");
+                assert_eq!(lease["phases"], json!(["begin", "move", "end"]));
+                assert!(
+                    lease["expires_ms"].as_u64().unwrap() - leases["now_ms"].as_u64().unwrap()
+                        <= 750
+                );
+            } else if id == "aim" {
+                assert_eq!(result["error"], "Keep Mouse is on.");
+                assert_eq!(leases["leases"].as_array().unwrap().len(), 1);
+                assert_eq!(leases["leases"][0]["target_action"], "overlay.ink_stroke");
+            } else {
+                assert_eq!(leases["leases"], json!([]));
+            }
+            assert!(!dir.join("compiled-bindings.json").exists());
+        }
+        drop(app);
+        service.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn lease_http_and_control_publish_to_both_websockets_and_keep_mouse_is_owner_only() {

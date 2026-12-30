@@ -135,6 +135,89 @@ import XdiveCore
         #expect(start.actions == [.init(actionID: "overlay.ink_stroke", phase: "begin", payload: .vec2(cursor), bindingID: "ink")])
     }
 
+    @Test(arguments: [false, true])
+    func customInkFeatureAppendsDistinctPointsAndCancelsOnLoss(usingLease: Bool) throws {
+        let mapper = DirectPlaneMapper()
+        let cursor = CGPoint(x: screen.midX, y: screen.midY)
+        let ink = CompiledBinding(id: "ink", label: "Ink", sourceFeature: "ring.tip", targetAction: "overlay.ink_stroke")
+        let clock = Clock()
+        let recorder = Recorder()
+        let hot = box(clock: clock, recorder: recorder)
+        let record: DirectPlaneRuntime.ActuatorHandler = { recorder.post($0) }
+
+        func step(_ time: Double, x: Double) -> [DirectPlaneAction] {
+            let frame = DynamicsFrame(sourceID: "ring", timestampMs: time,
+                                      customSignals: ["ring.tip": .vec2(CGPoint(x: x, y: 0.5))])
+            return mapper.evaluate(frame, bindings: [ink], screenBounds: screen, currentPhysicalMouse: cursor).actions
+        }
+
+        let starts = step(1_000, x: 0.5)
+        let moves = step(1_020, x: 0.48)
+        #expect(starts.count == 1 && moves.count == 1)
+        let begin = try #require(starts.first)
+        var append = try #require(moves.first)
+        #expect(begin.phase == "begin" && begin.payload == .vec2(cursor))
+        #expect(append.phase == "move" && append.payload != begin.payload)
+        #expect(step(1_040, x: 0.48).isEmpty)
+        append.phase = "append" // The runtime translates the mapper's move into an ink append.
+
+        let grant = usingLease ? CompiledLease(leaseID: ink.id, round: 1, generation: 1, actor: "local",
+            track: "ring", activityRef: "session", surface: "display", grantRevision: 1, resource: "local-ink",
+            expiresMs: 1_500, sourceFeature: ink.sourceFeature, targetAction: ink.targetAction,
+            phases: ["begin", "move", "end"], basis: ["aligned/1"]) : nil
+        hot.lock.withLock {
+            hot.actuators[ink.targetAction] = .init(onMain: false, handler: record, cleanup: record)
+            if let grant { hot.applyLocked(snapshot(grant)) }
+            #expect(hot.dispatchLocked(begin, generation: hot.stopGeneration, lease: grant) { true })
+            #expect(hot.dispatchLocked(append, generation: hot.stopGeneration, lease: grant) { true })
+            hot.revokeLocked()
+            hot.revokeLocked()
+        }
+        #expect(recorder.actions.map(\.phase) == ["begin", "append", "cancel"])
+    }
+
+    @Test func explicitImpulseTransfersContactAndAbstainsWithoutIt() {
+        let mapper = DirectPlaneMapper()
+        let binding = CompiledBinding(id: "swing", label: "Swing", sourceFeature: "device.contact",
+                                      targetAction: "custom.impulse", transfer: .init(gain: 2, deadzone: 0.5))
+        let origin = CGPoint(x: 0.55, y: 0.65)
+        func step(_ time: Double, evidence: [String: SignalValue]) -> [DirectPlaneAction] {
+            let frame = DynamicsFrame(sourceID: "sensor", timestampMs: time, customSignals: evidence)
+            return mapper.evaluate(frame, bindings: [binding], screenBounds: screen).actions
+        }
+
+        #expect(step(0, evidence: ["device.velocity": .vec2(CGPoint(x: -0.8, y: 0))]).isEmpty)
+        #expect(step(16, evidence: [:]).isEmpty)
+        for (time, vector) in [(32.0, CGVector(dx: 2.25, dy: 0)), (48.0, CGVector(dx: 0, dy: 2.25))] {
+            let evidence = ["device.contact": SignalValue.impulse(origin: origin, vector: vector, magnitude: 2.25, leadMs: 3)]
+            let actions = step(time, evidence: evidence)
+            #expect(actions == [.init(actionID: "custom.impulse", phase: "trigger",
+                                     payload: .impulse(origin: origin, vector: CGVector(dx: vector.dx * 2, dy: vector.dy * 2),
+                                                       magnitude: 4.5, leadMs: 3), bindingID: "swing")])
+        }
+    }
+
+    @Test func continuousControlsAcceptOpenFeaturesWithoutAI() {
+        let scroll = CompiledBinding(id: "scroll", label: "Scroll", sourceFeature: "wheel.delta",
+                                     targetAction: "os.scroll", transfer: .init(gain: 2, deadzone: 0.1))
+        let display = CompiledBinding(id: "display", label: "Display", sourceFeature: "deck.pan_zoom",
+                                       targetAction: "perception.display_route", transfer: .init(gain: 2))
+        let audio = CompiledBinding(id: "audio", label: "Audio", sourceFeature: "deck.mixer",
+                                     targetAction: "perception.audio_level", transfer: .init(gain: 0.5))
+        let mapper = DirectPlaneMapper()
+        for (index, delta) in [0.125, 0.25, 0.0].enumerated() {
+            let frame = DynamicsFrame(sourceID: "deck", timestampMs: Double(index * 17), customSignals: [
+                "wheel.delta": .scalar(delta),
+                "deck.pan_zoom": .vec3(0.125, -0.25, 0.75),
+                "deck.mixer": .stream(id: "headphones", values: [1, -0.5]),
+            ])
+            let actions = mapper.evaluate(frame, bindings: [scroll, display, audio], screenBounds: screen).actions
+            #expect(actions.first { $0.bindingID == scroll.id }?.payload == (delta == 0 ? nil : .scalar(delta * 2)))
+            #expect(actions.first { $0.bindingID == display.id }?.payload == .vec3(0.25, -0.5, 1.5))
+            #expect(actions.first { $0.bindingID == audio.id }?.payload == .stream(id: "headphones", values: [0.5, -0.25]))
+        }
+    }
+
     private final class Recorder: @unchecked Sendable {
         private let lock = NSLock()
         private var recorded: [DirectPlaneAction] = []
@@ -354,6 +437,229 @@ import XdiveCore
         #expect(pixels[50 * image.width + 72] < 15)
         #expect(pixels[50 * image.width + 96] > 240)
         #expect(pixels[50 * image.width + 120] < 15)
+    }
+
+    private func omniPolicy(blocked: Bool = false) -> WindowPolicyStore {
+        let rules = blocked ? [
+            WindowPolicyRule(id: "private", label: "Private", match: .init(windowID: 42),
+                             actorScope: "owner_ai", see: .allow, act: .block)
+        ] : []
+        return WindowPolicyStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+                                 initial: WindowPolicyDocument(rules: rules))
+    }
+
+    private func omniUnit(skew: Double = 33, policy: WindowPolicyStore) throws -> OmniCapture.Unit? {
+        let pixels = try whiteBuffer()
+        let compositor = DuplexFrameCompositor(policy: policy, clock: { 1_100 })
+        let camera = CameraFramePacket(sequence: 1, timestampMs: 1_000, deviceUID: "camera", pixelBuffer: pixels, arrivalMs: 1_005)
+        let screen = DuplexFrameCompositor.ScreenFrame(pixels: pixels, acquisitionMs: 1_000 + skew,
+            displayBounds: CGRect(x: 0, y: 0, width: 64, height: 64), visibilityMs: 1_000 + skew,
+            visibleWindows: [], secureFields: [])
+        let excluded = ScreenKeepOutInputs()
+        guard compositor.submit(camera: camera, screen: screen, grantRevision: 1, actorScope: "owner_ai",
+                                excluded: excluded, cameraClearedForRecipient: true),
+              let image = compositor.takeLatest(grantRevision: 1, actorScope: "owner_ai", excluded: excluded) else { return nil }
+        var dynamics = sample(0.5, at: 1_000, source: "camera")
+        dynamics.face = .init(gazeScreenPoint: CGPoint(x: 14, y: 19), leftEAR: 0.22, rightEAR: 0.23)
+        return .init(image: image, dynamics: dynamics, display: .init(id: 1, x: 0, y: 0, widthPt: 64, heightPt: 64, scale: 1),
+                     policy: policy.current)
+    }
+
+    private static func omniBody(_ request: URLRequest) throws -> [String: Any] {
+        let body = try #require(request.httpBody)
+        return try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    }
+
+    private static func omniResponse(_ request: URLRequest, json: [String: Any]) throws -> (Data, URLResponse) {
+        let url = try #require(request.url)
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200,
+                                                   httpVersion: "HTTP/1.1", headerFields: nil))
+        return (try JSONSerialization.data(withJSONObject: json), response)
+    }
+
+    @Test @MainActor func omniPostsOneCompositeAndNeutralFactsInObserveModeByDefault() async throws {
+        let policy = omniPolicy()
+        #expect(try omniUnit(skew: 33.001, policy: policy) == nil)
+        var composed = try #require(try omniUnit(policy: policy))
+        composed.ax = .init(role: "AXButton", x: 10, y: 11, width: 25, height: 12)
+        let unit = composed
+        let hot = DirectPlaneRuntime.HotBox(clock: { 1_100 })
+        hot.inputMonitoringAvailable = true
+        let runtime = DirectPlaneRuntime(hot: hot)
+        runtime.applyRemoteLeases(.init(round: 7, generation: 1, leases: []))
+        let client = OmniUnitClient { request in
+            #expect(request.url?.absoluteString == "http://127.0.0.1:8765/v1/omni/unit")
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
+            #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+            let body = try Self.omniBody(request)
+            #expect(Set(body.keys) == ["session_round", "input_id", "capture_start_ns", "capture_end_ns",
+                                      "skew_ms", "mic_absent", "composite_jpeg_b64", "neutral_facts", "mode"])
+            #expect(body["session_round"] as? Int == 7)
+            #expect(UUID(uuidString: try #require(body["input_id"] as? String)) != nil)
+            #expect(body["capture_end_ns"] as? UInt64 == 1_033_000_000)
+            #expect(body["capture_start_ns"] as? UInt64 == 33_000_000)
+            #expect(body["skew_ms"] as? Double == 33)
+            #expect(body["mic_absent"] as? Bool == true)
+            #expect(body["mode"] as? String == "observe_only")
+            let encoded = try #require(body["composite_jpeg_b64"] as? String)
+            let jpeg = try #require(Data(base64Encoded: encoded))
+            #expect(jpeg == unit.image.jpeg)
+            let image = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+            #expect(CGImageSourceGetType(image) as String? == "public.jpeg")
+            #expect(CGImageSourceGetCount(image) == 1)
+            let facts = try #require(body["neutral_facts"] as? [String: Any])
+            #expect(Set(facts.keys) == ["gaze", "hand", "ear", "target_window_id", "ax"])
+            let ax = try #require(facts["ax"] as? [String: Any])
+            #expect(ax["role"] as? String == "AXButton")
+            #expect(ax["width"] as? Double == 25)
+            #expect(facts["gaze"] as? [String: Double] == ["x": 14, "y": 19])
+            #expect(facts["ear"] as? [String: Double] == ["left": 0.22, "right": 0.23])
+            #expect((facts["hand"] as? [String: [String: Double]])?["index_tip"] == ["x": 0.5, "y": 0.5])
+            return try Self.omniResponse(request, json: ["ok": true, "receipt": [
+                "outcome": "observed", "lease": ["status": "observed"],
+            ]])
+        }
+        let receipt = try await runtime.submitOmniUnit(unit, ownerToken: "fixture", activity: "session",
+                                                       target: .init(windowID: 42), policy: policy, client: client) { true }
+        #expect(receipt?.outcome == "observed")
+        #expect(hot.lock.withLock { hot.leases.isEmpty })
+    }
+
+    @Test(arguments: [(true, false, true), (false, true, true), (false, false, false), (false, false, true)])
+    @MainActor func omniLeaseModeRequiresDriveControlAndWindowPermission(keepMouse: Bool, blocked: Bool, enabled: Bool) async throws {
+        let policy = omniPolicy(blocked: blocked)
+        let unit = try #require(try omniUnit(policy: policy))
+        let hot = DirectPlaneRuntime.HotBox(clock: { 1_100 })
+        hot.inputMonitoringAvailable = true
+        hot.keepMouseEnforced = keepMouse
+        hot.enabled = enabled
+        let runtime = DirectPlaneRuntime(hot: hot)
+        runtime.applyRemoteLeases(.init(round: 7, generation: 1, leases: []))
+        let shouldPropose = enabled && !keepMouse && !blocked
+        let client = OmniUnitClient { request in
+            let body = try Self.omniBody(request)
+            let facts = try #require(body["neutral_facts"] as? [String: Any])
+            #expect(body["mode"] as? String == (shouldPropose ? "propose_leases" : "observe_only"))
+            #expect((facts["binding_scope"] != nil) == shouldPropose)
+            let status = shouldPropose ? "no_proposal" : "observed"
+            return try Self.omniResponse(request, json: ["ok": true, "receipt": [
+                "outcome": status, "lease": ["status": status],
+            ]])
+        }
+        let receipt = try await runtime.submitOmniUnit(unit, ownerToken: "fixture", activity: "session",
+                                                       target: .init(windowID: 42), policy: policy, client: client) { true }
+        #expect(receipt?.outcome == (shouldPropose ? "no_proposal" : "observed"))
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func omniAppliesTheReturnedLeaseSnapshotOnlyWhileTheSessionIsCurrent(disconnect: Bool) async throws {
+        let policy = omniPolicy()
+        let unit = try #require(try omniUnit(policy: policy))
+        let hot = DirectPlaneRuntime.HotBox(clock: { 1_100 })
+        hot.inputMonitoringAvailable = true
+        hot.keepMouseEnforced = false
+        let runtime = DirectPlaneRuntime(hot: hot)
+        runtime.applyRemoteLeases(.init(round: 7, generation: 1, leases: []))
+        let client = OmniUnitClient { request in
+            if request.httpMethod == "POST" {
+                let body = try Self.omniBody(request)
+                let facts = try #require(body["neutral_facts"] as? [String: Any])
+                let scope = try #require(facts["binding_scope"] as? [String: Any])
+                #expect(scope["actor"] as? String == "local")
+                #expect(scope["track"] as? String == "camera")
+                #expect(scope["activity_ref"] as? String == "session")
+                #expect(scope["surface"] as? String == "display@1")
+                #expect(scope["source_feature"] as? String == "hand.index_tip")
+                #expect(scope["grant_revision"] as? UInt64 == 1)
+                return try Self.omniResponse(request, json: ["ok": true, "receipt": [
+                    "outcome": "installed", "lease": ["status": "installed", "lease_id": "omni-7-1", "generation": 2],
+                ]])
+            }
+            #expect(request.url?.path == "/v1/leases")
+            #expect(request.httpMethod == "GET")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
+            if disconnect { runtime.revokeAllLeases(resetRound: true) }
+            let response: [String: Any] = ["ok": true, "schema": "compiled_leases.v1", "round": 7, "generation": 2,
+                "leases": [[
+                    "lease_id": "omni-7-1", "round": 7, "generation": 2, "actor": "local", "track": "camera",
+                    "activity_ref": "session", "surface": "display@1", "grant_revision": 1, "resource": "primary-pointer",
+                    "expires_ms": 1_700, "source_feature": "hand.index_tip", "target_action": "os.pointer_move",
+                    "phases": ["move"], "basis": ["aligned/1"], "transfer": [:],
+                ]]]
+            return try Self.omniResponse(request, json: response)
+        }
+        let receipt = try await runtime.submitOmniUnit(unit, ownerToken: "fixture", activity: "session",
+                                                       target: .init(windowID: 42), policy: policy, client: client) { true }
+        #expect(receipt?.outcome == "installed")
+        #expect(hot.lock.withLock { (hot.leases["omni-7-1"] != nil) == !disconnect })
+        #expect(hot.lock.withLock { hot.leaseGeneration } == (disconnect ? 0 : 2))
+    }
+
+    @Test func duplexDropsExpiredCameraAndMissingScreenEvidence() throws {
+        let pixels = try whiteBuffer()
+        let clock = Clock()
+        let policy = WindowPolicyStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+                                       initial: WindowPolicyDocument(rules: []))
+        let compositor = DuplexFrameCompositor(policy: policy, clock: { clock.now })
+        let packet = CameraFramePacket(sequence: 1, timestampMs: 995, deviceUID: "camera", pixelBuffer: pixels, arrivalMs: 998)
+        let excluded = ScreenKeepOutInputs()
+        func submit(secureFields: [CGRect]?) -> Bool {
+            let screen = DuplexFrameCompositor.ScreenFrame(pixels: pixels, acquisitionMs: 996,
+                displayBounds: CGRect(x: 0, y: 0, width: 64, height: 64), visibilityMs: 997,
+                visibleWindows: [], secureFields: secureFields)
+            return compositor.submit(camera: packet, screen: screen, grantRevision: 1, actorScope: "owner_ai",
+                                     excluded: excluded, cameraClearedForRecipient: true)
+        }
+
+        #expect(!submit(secureFields: nil))
+        #expect(compositor.takeLatest(grantRevision: 1, actorScope: "owner_ai", excluded: excluded) == nil)
+        #expect(submit(secureFields: []))
+        clock.now = 3_000
+        #expect(compositor.takeLatest(grantRevision: 1, actorScope: "owner_ai", excluded: excluded) == nil)
+        #expect(!submit(secureFields: []))
+    }
+
+    @Test @MainActor func blankCameraPublishesEvidenceWithoutAControlSignal() async throws {
+        let tracker = VisionMultimodalTracker()
+        let (frames, dynamics) = AsyncStream.makeStream(of: DynamicsFrame.self, bufferingPolicy: .bufferingNewest(1))
+        let (packets, camera) = AsyncStream.makeStream(of: CameraFramePacket.self, bufferingPolicy: .bufferingNewest(1))
+        tracker.onDynamicsFrame = { dynamics.yield($0) }
+        tracker.onCameraKeyframe = { camera.yield($0) }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(3))
+            dynamics.finish()
+            camera.finish()
+        }
+        defer { timeout.cancel() }
+
+        let pixels = try whiteBuffer()
+        tracker.ingestExternalFrame(pixels, timestampMs: 1_000, sourceID: "test-camera")
+        var receivedPackets = packets.makeAsyncIterator()
+        let packet = try #require(await receivedPackets.next())
+        #expect(packet.deviceUID == "test-camera" && packet.acquisitionMs == 1_000)
+        var receivedFrames = frames.makeAsyncIterator()
+        let frame = try #require(await receivedFrames.next())
+        #expect(frame.sourceID == packet.deviceUID && frame.timestampMs == packet.acquisitionMs)
+        #expect(frame.allSignals().isEmpty)
+        let result = DirectPlaneMapper().evaluate(frame, bindings: [], screenBounds: screen)
+        #expect(result.actions.isEmpty && result.unboundActiveFeatures.isEmpty)
+    }
+
+    @Test func malformedControlResultNeverReachesItsActuator() {
+        let clock = Clock()
+        let recorder = Recorder()
+        let hot = box(clock: clock, recorder: recorder)
+        let grant = lease()
+        hot.lock.withLock {
+            hot.applyLocked(snapshot(grant))
+            var malformed = down(grant)
+            malformed.payload = .vec2(CGPoint(x: Double.nan, y: 100))
+            #expect(!hot.dispatchLocked(malformed, generation: hot.stopGeneration, lease: grant) { true })
+            #expect(recorder.actions.isEmpty)
+            #expect(hot.dispatchLocked(down(grant), generation: hot.stopGeneration, lease: grant) { true })
+            #expect(recorder.actions == [down(grant)])
+        }
     }
 
     @Test func arbitraryOpenDataSignalsAndTargets() {

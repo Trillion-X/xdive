@@ -1,9 +1,10 @@
 //! Saved direct-plane preferences and the service-owned, volatile lease table.
 
 use crate::state::{ServiceError, ServiceState};
+use crate::voice::clause_fsm::TurnCancelToken;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
@@ -284,6 +285,8 @@ struct CompiledLease {
     window_bundle_filter: Option<String>,
     #[serde(default, skip_serializing)]
     explicit_user_control: bool,
+    #[serde(skip)]
+    inferred: bool,
 }
 
 impl CompiledLease {
@@ -319,15 +322,13 @@ impl CompiledLease {
                 "phases must name at least one permitted phase",
             ));
         }
-        if self.phases.iter().any(|p| p == "down") && !self.phases.iter().any(|p| p == "up") {
-            return Err(lease_request(
-                "phases containing 'down' must also permit its balancing 'up'",
-            ));
-        }
-        if self.phases.iter().any(|p| p == "begin") && !self.phases.iter().any(|p| p == "end") {
-            return Err(lease_request(
-                "phases containing 'begin' must also permit its balancing 'end'",
-            ));
+        for (start, end) in [("down", "up"), ("begin", "end")] {
+            let permits = |phase| self.phases.iter().any(|p| p == phase);
+            if permits(start) != permits(end) {
+                return Err(lease_request(format!(
+                    "phases must balance '{start}' and '{end}'"
+                )));
+            }
         }
         evidence(&self.basis)?;
         validate_deadline(self.expires_ms, now_ms)
@@ -370,6 +371,7 @@ enum LeaseRequest {
 pub(crate) struct CompiledLeaseTable {
     inner: Mutex<LeaseState>,
     changed: Condvar,
+    omni_changed: Condvar,
 }
 
 impl CompiledLeaseTable {
@@ -414,6 +416,10 @@ struct LeaseState {
     minimum_grant_generation: u64,
     leases: BTreeMap<String, CompiledLease>,
     session: Option<String>,
+    active_omni: Option<(u64, TurnCancelToken)>,
+    pending_omni: Option<u64>,
+    last_omni_capture_ns: Option<u64>,
+    recent_omni_inputs: VecDeque<String>,
 }
 
 impl Default for LeaseState {
@@ -424,6 +430,10 @@ impl Default for LeaseState {
             minimum_grant_generation: 0,
             leases: BTreeMap::new(),
             session: None,
+            active_omni: None,
+            pending_omni: None,
+            last_omni_capture_ns: None,
+            recent_omni_inputs: VecDeque::new(),
         }
     }
 }
@@ -444,7 +454,7 @@ fn next_round() -> u64 {
 }
 
 /// The absolute deadline uses the same host time domain as local frame capture.
-fn host_ms() -> Result<u64, ServiceError> {
+pub(crate) fn host_ns() -> Result<u64, ServiceError> {
     #[cfg(target_vendor = "apple")]
     let clock = libc::CLOCK_UPTIME_RAW;
     #[cfg(not(target_vendor = "apple"))]
@@ -457,7 +467,11 @@ fn host_ms() -> Result<u64, ServiceError> {
     if unsafe { libc::clock_gettime(clock, &mut time) } != 0 {
         return Err(ServiceError::Internal("read lease clock".into()));
     }
-    Ok(time.tv_sec as u64 * 1_000 + time.tv_nsec as u64 / 1_000_000)
+    Ok(time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64)
+}
+
+fn host_ms() -> Result<u64, ServiceError> {
+    Ok(host_ns()? / 1_000_000)
 }
 
 fn lease_request(message: impl Into<String>) -> ServiceError {
@@ -519,7 +533,17 @@ impl LeaseState {
         }
     }
 
+    fn cancel_omni(&mut self) {
+        self.pending_omni = None;
+        if let Some((_, cancel)) = &self.active_omni {
+            cancel.cancel("aligned input revoked");
+        }
+    }
+
     fn new_round(&mut self) {
+        self.cancel_omni();
+        self.last_omni_capture_ns = None;
+        self.recent_omni_inputs.clear();
         self.leases.clear();
         self.round = next_round();
         self.invalidate();
@@ -644,7 +668,7 @@ impl LeaseState {
                 let Some(lease) = self.leases.get_mut(&lease_id) else {
                     return Ok(Some("stale_lease"));
                 };
-                if generation != lease.generation {
+                if lease.inferred || generation != lease.generation {
                     return Ok(Some("stale_generation"));
                 }
                 let previous = evidence(&lease.basis)?;
@@ -698,6 +722,7 @@ impl LeaseState {
                             "all cannot be combined with a scoped selector",
                         ));
                     }
+                    self.cancel_omni();
                     self.leases.retain(|id, lease| {
                         !(lease_id.as_ref().is_none_or(|wanted| id == wanted)
                             && track.as_ref().is_none_or(|wanted| &lease.track == wanted)
@@ -713,6 +738,310 @@ impl LeaseState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum OmniIntent {
+    Aim,
+    Draw,
+    Rest,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OmniProposal {
+    pub(crate) intent: OmniIntent,
+}
+
+/// Supplied by the authenticated capture app. Model arguments never select
+/// or widen an actor, source feature, target surface or policy revision.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OmniLeaseScope {
+    actor: String,
+    track: String,
+    activity_ref: String,
+    surface: String,
+    grant_revision: u64,
+    source_feature: String,
+}
+
+struct ReversibleAction {
+    target: &'static str,
+    resource: &'static str,
+    phases: &'static [&'static str],
+    moves_mouse: bool,
+}
+
+// Mirror the local, reversible DirectPlane actuator contracts. The public
+// capability registry can describe a capability but cannot grant authority.
+impl OmniIntent {
+    fn local_action(self) -> Option<ReversibleAction> {
+        match self {
+            Self::Aim => Some(ReversibleAction {
+                target: "os.pointer_move",
+                resource: "primary-pointer",
+                phases: &["move"],
+                moves_mouse: true,
+            }),
+            Self::Draw => Some(ReversibleAction {
+                target: "overlay.ink_stroke",
+                resource: "local-ink",
+                phases: &["begin", "move", "end"],
+                moves_mouse: false,
+            }),
+            Self::Rest => None,
+        }
+    }
+}
+
+pub(crate) struct OmniSubmission<'a> {
+    state: &'a ServiceState,
+    round: u64,
+    sequence: u64,
+    capture_end_ns: u64,
+    mic_generation: Option<u64>,
+    pub(crate) cancel: TurnCancelToken,
+}
+
+impl CompiledLeaseTable {
+    pub(crate) fn begin_omni<'a>(
+        &'a self,
+        state: &'a ServiceState,
+        round: u64,
+        input_id: &str,
+        capture_end_ns: u64,
+        has_audio: bool,
+    ) -> Result<OmniSubmission<'a>, ServiceError> {
+        static NEXT_UNIT: AtomicU64 = AtomicU64::new(1);
+        let mut table = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        if table.round != round
+            || !table
+                .session
+                .as_deref()
+                .is_some_and(|id| state.has_live_session(id))
+        {
+            return Err(ServiceError::Forbidden(
+                "The aligned unit requires the current authenticated app session.".into(),
+            ));
+        }
+        let now_ns = host_ns()?;
+        if capture_end_ns > now_ns
+            || now_ns - capture_end_ns > 2_000_000_000
+            || table
+                .last_omni_capture_ns
+                .is_some_and(|last| capture_end_ns <= last)
+            || table.recent_omni_inputs.iter().any(|id| id == input_id)
+        {
+            return Err(lease_request(
+                "The aligned capture is stale or has already been submitted",
+            ));
+        }
+        let mic_generation = has_audio.then(|| state.live_input_generation());
+        if has_audio && state.is_mic_paused() {
+            return Err(ServiceError::Forbidden("The microphone is paused.".into()));
+        }
+        let sequence = NEXT_UNIT.fetch_add(1, Ordering::Relaxed);
+        table.last_omni_capture_ns = Some(capture_end_ns);
+        if table.recent_omni_inputs.len() == 64 {
+            table.recent_omni_inputs.pop_front();
+        }
+        table.recent_omni_inputs.push_back(input_id.to_owned());
+        if table.active_omni.is_some() || table.pending_omni.is_some() {
+            table.pending_omni = Some(sequence);
+            self.omni_changed.notify_all();
+            loop {
+                if table.pending_omni != Some(sequence) || table.round != round {
+                    return Err(lease_request(
+                        "The pending aligned unit was superseded or revoked",
+                    ));
+                }
+                let remaining =
+                    2_000_000_000_u64.saturating_sub(host_ns()?.saturating_sub(capture_end_ns));
+                if remaining == 0 {
+                    table.pending_omni = None;
+                    return Err(lease_request("The pending aligned capture is stale"));
+                }
+                if table.active_omni.is_none() {
+                    table.pending_omni = None;
+                    break;
+                }
+                table = self
+                    .omni_changed
+                    .wait_timeout(table, Duration::from_nanos(remaining))
+                    .unwrap_or_else(|err| err.into_inner())
+                    .0;
+            }
+        }
+        let cancel = TurnCancelToken::new();
+        table.active_omni = Some((sequence, cancel.clone()));
+        Ok(OmniSubmission {
+            state,
+            round,
+            sequence,
+            capture_end_ns,
+            mic_generation,
+            cancel,
+        })
+    }
+}
+
+/// Close a scoped input and any grants inferred from it on mic pause or call
+/// end. The same boundary retains explicit app controls.
+pub(crate) fn revoke_omni_for_session(state: &ServiceState, id: &str) {
+    let mut table = state
+        .compiled_leases
+        .inner
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if table.session.as_deref() == Some(id) {
+        table.cancel_omni();
+        state.compiled_leases.omni_changed.notify_all();
+        let count = table.leases.len();
+        table.leases.retain(|_, lease| !lease.inferred);
+        if table.leases.len() != count {
+            table.invalidate();
+            table.publish(state, &table.snapshot());
+            state.compiled_leases.changed.notify_one();
+        }
+    }
+}
+
+impl OmniSubmission<'_> {
+    fn check_input(&self) -> Result<(), ServiceError> {
+        if self.cancel.is_cancelled()
+            || self.mic_generation.is_some_and(|round| {
+                self.state.is_mic_paused() || self.state.live_input_generation() != round
+            })
+        {
+            self.cancel.cancel("aligned input revoked");
+            return Err(ServiceError::Forbidden(
+                "The aligned session input was revoked.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_session(&self, table: &LeaseState) -> Result<(), ServiceError> {
+        self.check_input()?;
+        if table.round != self.round
+            || !table
+                .session
+                .as_deref()
+                .is_some_and(|id| self.state.has_live_session(id))
+        {
+            return Err(ServiceError::Forbidden("The aligned session ended.".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_current(&self) -> Result<(), ServiceError> {
+        let table = self
+            .state
+            .compiled_leases
+            .inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        self.check_session(&table)
+    }
+
+    pub(crate) fn compile(
+        &self,
+        proposal: &OmniProposal,
+        scope: Option<&OmniLeaseScope>,
+    ) -> Result<Value, ServiceError> {
+        let leases = &self.state.compiled_leases;
+        let mut table = leases.inner.lock().unwrap_or_else(|err| err.into_inner());
+        self.check_session(&table)?;
+        let Some(action) = proposal.intent.local_action() else {
+            let removed = table.leases.len();
+            table.leases.retain(|_, lease| !lease.inferred);
+            if table.leases.len() != removed {
+                table.invalidate();
+                table.publish(self.state, &table.snapshot());
+                leases.changed.notify_one();
+            }
+            return Ok(json!({"status": "rest", "revoked": removed - table.leases.len()}));
+        };
+
+        if action.moves_mouse {
+            let mode = self.state.computer_rpc().op_mode(&Map::new())?;
+            if mode["mode"] != "drive" || mode["drive_consent"] != true {
+                return Err(ServiceError::Forbidden("Keep Mouse is on.".into()));
+            }
+        }
+        let scope = scope
+            .ok_or_else(|| lease_request("A reversible lease requires the app's binding_scope"))?;
+        let now_ns = host_ns()?;
+        let age_ns = now_ns.saturating_sub(self.capture_end_ns);
+        if age_ns > 500_000_000 {
+            return Ok(json!({"status": "rejected", "reason": "stale_evidence"}));
+        }
+        let now_ms = now_ns / 1_000_000;
+        let before = table.generation;
+        table.expire(now_ms);
+        let id = format!("omni-{}-{}", self.round, self.sequence);
+        let lease = CompiledLease {
+            lease_id: id.clone(),
+            round: self.round,
+            generation: table.generation,
+            actor: scope.actor.clone(),
+            track: scope.track.clone(),
+            activity_ref: scope.activity_ref.clone(),
+            surface: scope.surface.clone(),
+            grant_revision: scope.grant_revision,
+            resource: action.resource.into(),
+            expires_ms: self.capture_end_ns / 1_000_000 + MAX_LEASE_MS,
+            source_feature: scope.source_feature.clone(),
+            target_action: action.target.into(),
+            phases: action.phases.iter().map(|phase| (*phase).into()).collect(),
+            basis: vec![format!("aligned/{}", self.sequence)],
+            transfer: CompiledBindingTransfer::default(),
+            window_bundle_filter: None,
+            explicit_user_control: false,
+            inferred: true,
+        };
+        let replaces = table
+            .leases
+            .values()
+            .find(|old| {
+                old.inferred
+                    && old.actor == lease.actor
+                    && old.track == lease.track
+                    && old.activity_ref == lease.activity_ref
+            })
+            .map(|old| old.lease_id.clone());
+        let rejection = table.grant(lease, replaces.as_deref(), false, now_ms);
+        if table.generation != before {
+            table.publish(self.state, &table.snapshot());
+            leases.changed.notify_one();
+        }
+        Ok(match rejection? {
+            Some(reason) => json!({"status": "rejected", "reason": reason}),
+            None => json!({"status": "installed", "lease_id": id, "generation": table.generation}),
+        })
+    }
+}
+
+impl Drop for OmniSubmission<'_> {
+    fn drop(&mut self) {
+        let mut table = self
+            .state
+            .compiled_leases
+            .inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if table
+            .active_omni
+            .as_ref()
+            .is_some_and(|(sequence, _)| *sequence == self.sequence)
+        {
+            table.active_omni = None;
+            self.state.compiled_leases.omni_changed.notify_all();
+        }
+        self.cancel.cancel("aligned unit finished");
+    }
+}
+
 /// Opening an authenticated app session fences off every pre-reconnect lease.
 pub(crate) fn open_lease_session(state: &ServiceState, id: &str) {
     let mut table = state
@@ -721,27 +1050,30 @@ pub(crate) fn open_lease_session(state: &ServiceState, id: &str) {
         .lock()
         .unwrap_or_else(|err| err.into_inner());
     table.new_round();
+    state.compiled_leases.omni_changed.notify_all();
     table.session = Some(id.to_owned());
     let snapshot = table.snapshot();
     table.publish(state, &snapshot);
     state.compiled_leases.changed.notify_one();
 }
 
+pub(crate) fn close_lease_session(state: &ServiceState, id: &str) {
+    close_lease_session_if(state, |session| session == id);
+}
+
 pub(crate) fn close_disconnected_lease_session(state: &ServiceState) {
-    let mut table = state
-        .compiled_leases
-        .inner
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    if table
-        .session
-        .as_deref()
-        .is_some_and(|id| !state.has_live_session(id))
-    {
+    close_lease_session_if(state, |session| !state.has_live_session(session));
+}
+
+fn close_lease_session_if(state: &ServiceState, matches: impl FnOnce(&str) -> bool) {
+    let leases = &state.compiled_leases;
+    let mut table = leases.inner.lock().unwrap_or_else(|err| err.into_inner());
+    if table.session.as_deref().is_some_and(matches) {
         table.session = None;
         table.new_round();
         table.publish(state, &table.snapshot());
-        state.compiled_leases.changed.notify_one();
+        leases.changed.notify_one();
+        leases.omni_changed.notify_all();
     }
 }
 
@@ -769,7 +1101,11 @@ pub(crate) fn op_compiled_leases(
     let now_ms = host_ms()?;
     let before = table.generation;
     table.expire(now_ms);
+    let revoking = matches!(request, LeaseRequest::Revoke { .. });
     let result = table.apply(request, owner, now_ms);
+    if revoking {
+        state.compiled_leases.omni_changed.notify_all();
+    }
     let mut snapshot = table.snapshot();
     if table.generation != before {
         table.publish(state, &snapshot);

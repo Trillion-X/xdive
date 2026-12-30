@@ -3,11 +3,12 @@ import CoreGraphics
 import Foundation
 import Testing
 @testable import XdiveClient
+import XdiveCore
 
 @Suite("P0 Multimodal, Silent Speech, Locket Drops & QR Phone Join")
 struct P0MultimodalDropsQRTests {
 
-    // MARK: - 1. VisionMultimodalTracker: EAR, Blinks (2x/3x/5x), Winks, Head Nod/Shake, Hands & GazeCursorState
+    // MARK: - 1. VisionMultimodalTracker: eye and hand geometry, gaze
 
     @Test("EAR computes lower ratio for closed eyes and higher ratio for open eyes")
     func eyeAspectRatioOpenVsClosed() {
@@ -31,91 +32,12 @@ struct P0MultimodalDropsQRTests {
         #expect(EyeLandmarkGeometry.eyeAspectRatio(points: closedEye) < 0.08)
     }
 
-    @Test("Blink sequence classifier detects double (2x), triple (3x), and custom 5x blinks")
-    func blinkSequences2x3x5x() {
-        func runSequence(count: Int, customBindings: [MultimodalGestureBinding] = []) -> [MultimodalGestureEvent] {
-            let clf = BlinkAndHeadGestureClassifier(
-                earClosedThreshold: 0.19,
-                earOpenThreshold: 0.24,
-                hardBlinkHoldMs: 260,
-                maxBlinkTapMs: 240,
-                sequenceWindowMs: 420,
-                cooldownMs: 300
-            )
-            clf.bindings = customBindings
-            var events: [MultimodalGestureEvent] = []
-            var t = 100.0
-            for _ in 0..<count {
-                // Close for 100ms
-                events.append(contentsOf: clf.ingest(FaceSample(timestampMs: t, leftEAR: 0.10, rightEAR: 0.10)))
-                t += 100
-                // Open for 120ms
-                events.append(contentsOf: clf.ingest(FaceSample(timestampMs: t, leftEAR: 0.32, rightEAR: 0.32)))
-                t += 120
-            }
-            // Wait past sequenceWindowMs to flush
-            t += 500
-            events.append(contentsOf: clf.ingest(FaceSample(timestampMs: t, leftEAR: 0.32, rightEAR: 0.32)))
-            return events
-        }
-
-        let two = runSequence(count: 2)
-        #expect(two.contains { $0.id == "double_blink" && $0.blinkCount == 2 })
-
-        let three = runSequence(count: 3)
-        #expect(three.contains { $0.id == "triple_blink" && $0.blinkCount == 3 })
-
-        let custom5 = MultimodalGestureBinding(
-            id: "blink_5x",
-            evaluator: "blink_sequence",
-            action: "decision.approve",
-            enabled: true,
-            blinkCount: 5
-        )
-        let five = runSequence(count: 5, customBindings: [custom5])
-        #expect(five.contains { $0.id == "blink_5x" && $0.blinkCount == 5 && $0.action == "decision.approve" })
+    @Test func visionAdvertisesNoDiscreteGestureDetectors() {
+        #expect(VisionMultimodalTracker.sees.isEmpty)
     }
 
-    @Test("Wink classifier detects left wink and right wink independently")
-    func leftAndRightWinks() {
-        let clf = BlinkAndHeadGestureClassifier(winkHoldMs: 200, cooldownMs: 300)
-        var events: [MultimodalGestureEvent] = []
-        // Left wink
-        events.append(contentsOf: clf.ingest(FaceSample(timestampMs: 0, leftEAR: 0.10, rightEAR: 0.32)))
-        events.append(contentsOf: clf.ingest(FaceSample(timestampMs: 230, leftEAR: 0.10, rightEAR: 0.32)))
-        #expect(events.contains { $0.id == "left_wink" })
-
-        events.removeAll()
-        events.append(contentsOf: clf.ingest(FaceSample(timestampMs: 400, leftEAR: 0.32, rightEAR: 0.32)))
-        // Right wink
-        events.append(contentsOf: clf.ingest(FaceSample(timestampMs: 500, leftEAR: 0.32, rightEAR: 0.10)))
-        events.append(contentsOf: clf.ingest(FaceSample(timestampMs: 740, leftEAR: 0.32, rightEAR: 0.10)))
-        #expect(events.contains { $0.id == "right_wink" })
-    }
-
-    @Test("Head nod (yes) and head shake (no) detect pitch and yaw oscillations")
-    func headNodAndShake() {
-        let clf = BlinkAndHeadGestureClassifier(cooldownMs: 300, headOscillationThresholdRad: 0.14, headWindowMs: 1000)
-        let pitches: [Double] = [0.0, 0.22, -0.22, 0.20, 0.0]
-        var nodEvents: [MultimodalGestureEvent] = []
-        for (i, p) in pitches.enumerated() {
-            nodEvents.append(contentsOf: clf.ingest(FaceSample(timestampMs: Double(i) * 120, leftEAR: 0.32, rightEAR: 0.32, headYawRad: 0, headPitchRad: p)))
-        }
-        #expect(nodEvents.contains { $0.id == "head_nod_yes" })
-
-        clf.reset()
-        let yaws: [Double] = [0.0, 0.24, -0.24, 0.22, 0.0]
-        var shakeEvents: [MultimodalGestureEvent] = []
-        for (i, y) in yaws.enumerated() {
-            shakeEvents.append(contentsOf: clf.ingest(FaceSample(timestampMs: Double(i) * 120, leftEAR: 0.32, rightEAR: 0.32, headYawRad: y, headPitchRad: 0)))
-        }
-        #expect(shakeEvents.contains { $0.id == "head_shake_no" })
-    }
-
-    @Test("HandGestureClassifier detects pinch and open palm geometry")
-    func handPinchAndOpenPalm() {
-        let clf = HandGestureClassifier()
-        // Pinch: thumbTip very close to indexTip, other fingers curled
+    @Test func handGeometryMeasuresDistanceExtensionAndSourceScopedVelocity() {
+        var extractor = HandDynamicsExtractor()
         let pinchHand = HandJointsSnapshot(
             timestampMs: 100,
             wrist: CGPoint(x: 0.50, y: 0.20),
@@ -133,12 +55,15 @@ struct P0MultimodalDropsQRTests {
             littlePIP: CGPoint(x: 0.58, y: 0.35),
             littleTip: CGPoint(x: 0.58, y: 0.29)
         )
-        let pinchEvents = clf.ingest(pinchHand)
-        #expect(pinchEvents.contains { $0.id == "pinch" })
+        let close = extractor.ingest(pinchHand, sourceID: "first")
+        #expect(abs(close.pinchDistance - hypot(0.01, 0.01)) < 0.0001)
+        #expect(close.extendedFingers == 1)
+        #expect(close.velocity == .zero)
+        #expect(!close.isPinching)
 
-        // Open palm: all four fingers extended & thumb spread out
+        // Open hand with four extended fingers and the thumb spread out.
         let palmHand = HandJointsSnapshot(
-            timestampMs: 800,
+            timestampMs: 200,
             wrist: CGPoint(x: 0.50, y: 0.15),
             thumbTip: CGPoint(x: 0.30, y: 0.42),
             indexMCP: CGPoint(x: 0.43, y: 0.35),
@@ -154,8 +79,20 @@ struct P0MultimodalDropsQRTests {
             littlePIP: CGPoint(x: 0.66, y: 0.44),
             littleTip: CGPoint(x: 0.69, y: 0.56)
         )
-        let palmEvents = clf.ingest(palmHand)
-        #expect(palmEvents.contains { $0.id == "open_palm" })
+        let open = extractor.ingest(palmHand, sourceID: "first")
+        #expect(open.extendedFingers == 4)
+        #expect(open.pinchDistance > close.pinchDistance)
+        #expect(abs(open.velocity.x - (-0.5)) < 0.0001)
+        #expect(abs(open.velocity.y - 1.6) < 0.0001)
+        #expect(abs(open.wristAngleRad - .pi / 2) < 0.0001)
+        #expect(!open.isPinching)
+        #expect(extractor.ingest(pinchHand, sourceID: "second").velocity == .zero)
+        extractor.reset()
+        #expect(extractor.ingest(palmHand, sourceID: "second").velocity == .zero)
+
+        let frame = DynamicsFrame(sourceID: "first", timestampMs: palmHand.timestampMs, hand: open)
+        let control = DirectPlaneMapper().evaluate(frame, bindings: [], screenBounds: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        #expect(control.actions.isEmpty && control.unboundActiveFeatures.isEmpty)
     }
 
     @Test("GazeCursorState ingests live mapped gaze points when gazeEnabled is true")

@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
@@ -107,8 +107,18 @@ pub struct OmniUnit {
 #[derive(Debug, Clone)]
 pub enum OmniAudio {
     Captured(AudioChunk),
+    /// One second of little-endian float32 PCM, validated at the capture boundary.
+    Float32Le(Vec<u8>),
     /// The microphone was physically off or absent. No captured audio is used.
     MicAbsent,
+}
+
+pub(crate) fn valid_omni_input_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
 }
 
 impl OmniUnit {
@@ -1478,6 +1488,195 @@ impl RealtimeSessionMetrics {
 
 pub type RealtimeEventReceiver = std::sync::mpsc::Receiver<RealtimeEvent>;
 
+/// A correlated event for the aligned-unit session. A commit follows all of
+/// that unit's tool calls, including when the unit produced no proposal.
+#[derive(Debug)]
+pub enum OmniEvent {
+    Event(RealtimeEvent),
+    Committed { input_id: String },
+}
+
+struct QueuedOmniEvent {
+    event: OmniEvent,
+    lifetime: Option<OmniInputLifetime>,
+    generation: Option<u64>,
+}
+
+#[derive(Default)]
+struct OmniQueue {
+    events: VecDeque<QueuedOmniEvent>,
+    finished: bool,
+}
+
+pub(super) struct OmniEventQueue {
+    queue: Mutex<OmniQueue>,
+    ready: Condvar,
+    generation: AtomicU64,
+    cancel: TurnCancelToken,
+}
+
+impl OmniEventQueue {
+    const CAPACITY: usize = 64;
+
+    pub(super) fn new(cancel: TurnCancelToken) -> (Arc<Self>, OmniEventReceiver) {
+        let queue = Arc::new(Self {
+            queue: Mutex::default(),
+            ready: Condvar::new(),
+            generation: AtomicU64::new(0),
+            cancel,
+        });
+        (queue.clone(), OmniEventReceiver(queue))
+    }
+
+    pub(super) fn push(&self, event: OmniEvent, lifetime: Option<OmniInputLifetime>) -> bool {
+        self.push_batch(std::iter::once(event), lifetime)
+    }
+
+    pub(super) fn push_unit(
+        &self,
+        events: impl Iterator<Item = OmniEvent>,
+        lifetime: OmniInputLifetime,
+    ) -> bool {
+        self.push_batch(events, Some(lifetime))
+    }
+
+    fn push_batch(
+        &self,
+        events: impl Iterator<Item = OmniEvent>,
+        lifetime: Option<OmniInputLifetime>,
+    ) -> bool {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = self.generation.load(Ordering::Acquire);
+        fn audio(event: &OmniEvent) -> bool {
+            matches!(event, OmniEvent::Event(RealtimeEvent::AudioOut { .. }))
+        }
+        fn state(event: &OmniEvent) -> bool {
+            matches!(event, OmniEvent::Event(RealtimeEvent::UserActivity { .. }))
+        }
+        for event in events {
+            let terminal = matches!(
+                event,
+                OmniEvent::Event(
+                    RealtimeEvent::Closed { .. } | RealtimeEvent::Error { fatal: true, .. }
+                )
+            );
+            if queue.finished || (!terminal && (generation != 0 || self.cancel.is_cancelled())) {
+                return false;
+            }
+            if state(&event) {
+                queue.events.retain(|queued| !state(&queued.event));
+            }
+            if queue.events.len() == Self::CAPACITY {
+                if let Some(oldest_audio) =
+                    queue.events.iter().position(|queued| audio(&queued.event))
+                {
+                    queue.events.remove(oldest_audio);
+                } else if audio(&event) || state(&event) {
+                    continue;
+                } else {
+                    // Losing a transcript, proposal or commit would be ambiguous.
+                    // Discard every scoped event before the receiver can dequeue.
+                    self.generation.fetch_add(1, Ordering::AcqRel);
+                    queue.events.retain(|queued| queued.generation.is_none());
+                    return false;
+                }
+            }
+            queue.events.push_back(QueuedOmniEvent {
+                event,
+                lifetime: lifetime.clone(),
+                generation: (!terminal).then_some(generation),
+            });
+        }
+        self.ready.notify_one();
+        true
+    }
+
+    pub(super) fn revoke(&self) {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        queue.events.retain(|queued| queued.generation.is_none());
+        self.ready.notify_one();
+    }
+
+    pub(super) fn finish(&self) {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.finished = true;
+        self.ready.notify_one();
+    }
+}
+
+pub struct OmniEventReceiver(Arc<OmniEventQueue>);
+
+impl std::fmt::Debug for OmniEventReceiver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OmniEventReceiver").finish_non_exhaustive()
+    }
+}
+
+impl OmniEventReceiver {
+    pub(crate) fn is_current(&self) -> bool {
+        self.0.generation.load(Ordering::Acquire) == 0 && !self.0.cancel.is_cancelled()
+    }
+
+    pub fn recv_aligned_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<OmniEvent, mpsc::RecvTimeoutError> {
+        let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let started = Instant::now();
+        loop {
+            while let Some(queued) = queue.events.pop_front() {
+                if queued.generation.is_some_and(|generation| {
+                    self.0.generation.load(Ordering::Acquire) != generation || self.0.cancel.is_cancelled()
+                }) || queued
+                    .lifetime
+                    .is_some_and(|lifetime| !lifetime.is_current())
+                {
+                    continue;
+                }
+                return Ok(queued.event);
+            }
+            if queue.finished || self.0.cancel.is_cancelled() {
+                return Err(mpsc::RecvTimeoutError::Disconnected);
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(mpsc::RecvTimeoutError::Timeout);
+            }
+            queue = self
+                .0
+                .ready
+                .wait_timeout(queue, remaining)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<RealtimeEvent, mpsc::RecvTimeoutError> {
+        let started = Instant::now();
+        loop {
+            if let OmniEvent::Event(event) =
+                self.recv_aligned_timeout(timeout.saturating_sub(started.elapsed()))?
+            {
+                return Ok(event);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_recv(&self) -> Result<RealtimeEvent, mpsc::TryRecvError> {
+        self.recv_timeout(Duration::ZERO)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => mpsc::TryRecvError::Empty,
+                mpsc::RecvTimeoutError::Disconnected => mpsc::TryRecvError::Disconnected,
+            })
+    }
+}
+
 /// Unified session contract (`Pattern 32`). Zero vendor names, zero closed enums.
 pub trait RealtimeTransport: Send + Sync {
     fn adapter_id(&self) -> &str;
@@ -1500,8 +1699,19 @@ pub trait RealtimeTransport: Send + Sync {
         _tools: &[LiveToolSpec],
         _creds: Arc<dyn CredentialProvider>,
         _cancel: TurnCancelToken,
-    ) -> Result<RealtimeEventReceiver, TransportError> {
+    ) -> Result<OmniEventReceiver, TransportError> {
         Err(TransportError::permanent("E_OMNI_UNSUPPORTED", "aligned media is unsupported", "Select a qualified omni route"))
+    }
+
+    /// Wait for the FC peer to acknowledge all preceding control frames.
+    fn flush_omni_receipt(&self, _timeout: Duration) -> Result<(), TransportError> {
+        Err(TransportError::permanent(
+            "E_OMNI_UNSUPPORTED", "aligned receipts are unsupported", "Select a qualified omni route",
+        ))
+    }
+
+    fn try_send_named_omni_unit(&self, _id: &str, unit: OmniUnit) -> Result<(), TransportError> {
+        self.try_send_omni_unit(unit)
     }
 
     fn try_send_omni_unit(&self, _unit: OmniUnit) -> Result<(), TransportError> {
@@ -1625,7 +1835,19 @@ impl TransportRegistry {
 
     /// Instantiate a `RealtimeTransport` for `requested` using open string-keyed dialect factories.
     pub fn resolve(&self, requested: Option<&str>) -> Result<Arc<dyn RealtimeTransport>, TransportError> {
-        let desc = self.resolve_descriptor(requested)?;
+        self.instantiate(self.resolve_descriptor(requested)?)
+    }
+
+    /// Aligned sessions opt in independently of the legacy voice live_start
+    /// switch. The caller still has to authorize scope via connect_omni.
+    pub(crate) fn resolve_omni(&self, adapter_id: &str) -> Result<Arc<dyn RealtimeTransport>, TransportError> {
+        let desc = self.descriptor(adapter_id).filter(|desc| desc.enabled).ok_or_else(|| {
+            TransportError::permanent("E_OMNI_UNSUPPORTED", "Aligned adapter is unavailable", "Select a qualified omni route")
+        })?;
+        self.instantiate(desc.clone())
+    }
+
+    fn instantiate(&self, desc: TransportAdapterDescriptor) -> Result<Arc<dyn RealtimeTransport>, TransportError> {
         let dialect = desc.effective_dialect().to_string();
         let factory = self.dialects.get(&dialect).ok_or_else(|| {
             TransportError::permanent(

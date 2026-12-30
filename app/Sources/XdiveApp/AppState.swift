@@ -5825,18 +5825,12 @@ final class AppState: ObservableObject {
         return activeAttentionDevice == trimmed
     }
 
-    /// Connects live Vision eye/blink/hand events, 60 Hz Hardware-Speed Direct Plane, open-DATA capability providers,
-    /// and interchangeable silent-speech bridges into `AppState`.
+    /// Connects live Vision geometry, Direct Plane, and silent-speech input to AppState.
     @MainActor
     func wireMultimodalBridges() {
         let dp = DirectPlaneRuntime.shared
         dp.wire(tracker: VisionMultimodalTracker.shared)
         registerLocalMacCapabilityProviders(into: dp)
-        VisionMultimodalTracker.shared.onGestureDetected = { [weak self] event in
-            guard let self else { return }
-            DirectPlaneRuntime.shared.noteGestureRecognized(modality: event.modality)
-            self.handleMultimodalGesture(event)
-        }
         HeadphoneSilentSpeechBridge.shared.onWordDetected = { [weak self] match in
             guard let self else { return }
             self.handleSilentSpeechMatch(match)

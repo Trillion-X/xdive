@@ -10,6 +10,7 @@ final class LivePictures {
     let screen: LiveScreen
     let gate: PictureGate
     /// A picture is on the board: the number of its look, and what it shows.
+    var onApproved: ((PictureGate.Picture, [LiveArea]) -> Void)?
     var onShown: (UInt32, DisplayGeometry) -> Void = { _, _ in }
 
     /// The last one shown, and whether all of it was compared.
@@ -23,6 +24,7 @@ final class LivePictures {
         gate.lost = { [weak self] in self?.lose() }
         gate.pass = { [weak self] picture, cover in
             guard let self else { return false }
+            self.onApproved?(picture, cover)
             self.put(picture, cover: cover, everywhere: self.gate.now() - self.comparedAll >= 1)
             return true
         }

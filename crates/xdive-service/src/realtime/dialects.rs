@@ -12,9 +12,10 @@
 
 use super::transport::{
     AudioChunk, AudioRing, CircuitBreaker, CredentialProvider, LatestFrameMailbox, LiveToolSpec,
-    LiveUsageDelta, OmniAudio, OmniInputLifetime, OmniSessionScope, OmniUnit,
+    LiveUsageDelta, OmniAudio, OmniEvent, OmniEventQueue, OmniEventReceiver, OmniInputLifetime,
+    OmniSessionScope, OmniUnit,
     RealtimeEvent, RealtimeEventReceiver, RealtimeSessionMetrics,
-    RealtimeTransport, ToolCallDedup, TransportAdapterDescriptor, TransportCatalog,
+    valid_omni_input_id, RealtimeTransport, ToolCallDedup, TransportAdapterDescriptor, TransportCatalog,
     TransportError, TransportRegistry, TxWakeup, VideoFrame,
 };
 use super::ws_client::{
@@ -1078,6 +1079,9 @@ impl DialectCodec for LlamaCppOmniFcDialect {
 const FC_SAMPLES_PER_UNIT: usize = 16_000;
 const FC_MAX_JPEG_BYTES: usize = 4 * 1024 * 1024;
 const FC_MAX_OUTSTANDING_CALLS: usize = 32;
+const FC_MAX_OUTPUT_AUDIO_BYTES: usize = 192_000;
+const FC_MAX_OUTPUT_TEXT_BYTES: usize = 8_192;
+const FC_MAX_TOOL_ARGUMENT_BYTES: usize = 4_096;
 
 fn fc_input_error(message: &str) -> TransportError {
     TransportError::permanent(
@@ -1103,6 +1107,7 @@ fn fc_append(input_id: &str, unit: &OmniUnit) -> Result<String, TransportError> 
         return Err(fc_input_error("invalid or oversized omni JPEG"));
     }
     let pcm = match &unit.audio {
+        Some(OmniAudio::Float32Le(pcm)) if valid_omni_pcm(pcm) => pcm.clone(),
         Some(OmniAudio::MicAbsent) => vec![0; FC_SAMPLES_PER_UNIT * size_of::<f32>()],
         Some(OmniAudio::Captured(chunk))
             if chunk.sample_rate_hz == 16_000
@@ -1124,6 +1129,14 @@ fn fc_append(input_id: &str, unit: &OmniUnit) -> Result<String, TransportError> 
         "type": "input.append",
         "input": { "input_id": input_id, "audio": base64_encode(&pcm), "video_frames": [base64_encode(jpeg)] }
     }).to_string())
+}
+
+pub(crate) fn valid_omni_pcm(pcm: &[u8]) -> bool {
+    pcm.len() == FC_SAMPLES_PER_UNIT * size_of::<f32>()
+        && pcm.chunks_exact(4).all(|sample| {
+            let sample = f32::from_le_bytes(sample.try_into().expect("four bytes"));
+            (-1.0..=1.0).contains(&sample)
+        })
 }
 
 fn fc_tools(tools: &[LiveToolSpec]) -> Result<Vec<LiveToolSpec>, TransportError> {
@@ -1187,6 +1200,8 @@ struct FcSession {
     cancel: TurnCancelToken,
     tools: Vec<LiveToolSpec>,
     correlation: FcCorrelation,
+    events: Arc<OmniEventQueue>,
+    receipt_pong: Option<([u8; 8], mpsc::SyncSender<()>)>,
     closed: bool,
 }
 
@@ -1196,38 +1211,51 @@ impl FcSession {
     }
 
     fn close(&mut self) {
-        self.closed = true;
-        self.correlation = FcCorrelation::default();
-        let _ = self.socket.shutdown(Shutdown::Both);
+        if !self.closed {
+            self.events.revoke();
+            self.closed = true;
+            self.correlation = FcCorrelation::default();
+            self.receipt_pong = None;
+            let _ = self.socket.shutdown(Shutdown::Both);
+        }
     }
 
-    fn read(&mut self, raw: &str) -> Vec<RealtimeEvent> {
+    fn pong(&mut self, payload: &[u8]) {
+        if self.live() && self.receipt_pong.as_ref().is_some_and(|(id, _)| id.as_slice() == payload) {
+            if let Some((_, signal)) = self.receipt_pong.take() {
+                let _ = signal.try_send(());
+            }
+        }
+    }
+
+    fn terminal(&mut self, event: RealtimeEvent) {
+        self.close();
+        self.events.push(OmniEvent::Event(event), None);
+    }
+
+    fn read(&mut self, raw: &str) {
         if !self.live() {
             self.close();
-            return Vec::new();
+        } else if self.decode(raw).is_none() {
+            self.terminal(RealtimeEvent::Error {
+                code: "E_OMNI_PROTOCOL".into(),
+                message: "Invalid, overflowing or uncorrelated FC unit; session discarded".into(),
+                retryable: false,
+                fatal: true,
+            });
         }
-        if let Some(events) = self.decode(raw) {
-            return events;
-        }
-        self.close();
-        vec![RealtimeEvent::Error {
-            code: "E_OMNI_PROTOCOL".into(),
-            message: "Invalid or uncorrelated FC unit; session discarded".into(),
-            retryable: false,
-            fatal: true,
-        }]
     }
 
-    fn decode(&mut self, raw: &str) -> Option<Vec<RealtimeEvent>> {
+    fn decode(&mut self, raw: &str) -> Option<()> {
         let event: Value = serde_json::from_str(raw).ok()?;
         let kind = event["type"].as_str()?;
         let state = &mut self.correlation;
         if kind == "session.closed" {
-            self.close();
-            return Some(vec![RealtimeEvent::Closed {
+            self.terminal(RealtimeEvent::Closed {
                 code: 1000,
                 reason: "omni session closed".into(),
-            }]);
+            });
+            return Some(());
         }
         if kind == "session.created" {
             let id = event["session_id"]
@@ -1243,10 +1271,10 @@ impl FcSession {
                 return None;
             }
             state.session_id = Some(id.to_owned());
-            return Some(vec![RealtimeEvent::SessionReady {
+            return self.events.push(OmniEvent::Event(RealtimeEvent::SessionReady {
                 session_ref: Some(id.into()),
                 resumed: false,
-            }]);
+            }), None).then_some(());
         }
         let session = state.session_id.as_deref()?;
         if event
@@ -1265,7 +1293,7 @@ impl FcSession {
             | "response.think.end"
             | "response.non_spoken.end"
             | "response.tool_call.begin"
-            | "response.tool_call.delta" => return Some(events),
+            | "response.tool_call.delta" => return Some(()),
             _ => {}
         }
         let index = event["unit_index"].as_u64()?;
@@ -1294,11 +1322,13 @@ impl FcSession {
                 return None;
             }
             unit.started = true;
-            return Some(events);
+            return Some(());
         }
         if !unit.started {
             return None;
         }
+        let lifetime = unit.lifetime.clone();
+        let mut committed_input = None;
         match kind {
             "response.tool_call.done" => {
                 let id = event["tool_call_id"].as_str()?;
@@ -1313,8 +1343,8 @@ impl FcSession {
                 let name = event["call"]["name"].as_str()?;
                 let tool = self.tools.iter().find(|tool| tool.name == name)?;
                 let args = event["call"]["arguments"].as_object()?;
-                if args
-                    .keys()
+                if serde_json::to_vec(args).ok()?.len() > FC_MAX_TOOL_ARGUMENT_BYTES
+                    || args.keys()
                     .any(|key| tool.parameters["properties"].get(key).is_none())
                     || tool.parameters["required"]
                         .as_array()
@@ -1349,6 +1379,7 @@ impl FcSession {
                         args,
                     });
                 }
+                committed_input = Some(committed.id.clone());
                 state.last_committed = Some(committed);
             }
             "response.spoken.delta" => {
@@ -1359,6 +1390,7 @@ impl FcSession {
                     if !(8_000..=48_000).contains(&rate)
                         || bytes.is_empty()
                         || bytes.len() % 4 != 0
+                        || bytes.len() > FC_MAX_OUTPUT_AUDIO_BYTES
                         || base64_encode(&bytes) != raw
                     {
                         return None;
@@ -1378,12 +1410,16 @@ impl FcSession {
                         sample_rate_hz: rate as u32,
                     });
                 } else {
-                    for step in event["steps"].as_array()? {
+                    let steps = event["steps"].as_array()?;
+                    if steps.len() > 16 {
+                        return None;
+                    }
+                    for step in steps {
                         if step["kind"] != "text" {
                             return None;
                         }
                         events.push(RealtimeEvent::TranscriptOut {
-                            text: step["text"].as_str()?.into(),
+                            text: step["text"].as_str().filter(|text| text.len() <= FC_MAX_OUTPUT_TEXT_BYTES)?.into(),
                             is_final: false,
                         });
                     }
@@ -1395,7 +1431,9 @@ impl FcSession {
             "response.spoken.end" => {}
             _ => return None,
         }
-        Some(events)
+        let commit = committed_input.map(|input_id| OmniEvent::Committed { input_id });
+        self.events.push_unit(events.into_iter().map(OmniEvent::Event).chain(commit), lifetime)
+            .then_some(())
     }
 }
 
@@ -1404,7 +1442,9 @@ struct FcReadGuard(Option<Arc<Mutex<FcSession>>>);
 impl Drop for FcReadGuard {
     fn drop(&mut self) {
         if let Some(fc) = &self.0 {
-            fc.lock().unwrap_or_else(|e| e.into_inner()).close();
+            let mut fc = fc.lock().unwrap_or_else(|e| e.into_inner());
+            fc.close();
+            fc.events.finish();
         }
     }
 }
@@ -1493,23 +1533,30 @@ impl WsTransportState {
         }
     }
 
-    fn read(&self, codec: &dyn DialectCodec, desc: &TransportAdapterDescriptor, raw: &str, state: &mut DialectDecodeState) -> Vec<RealtimeEvent> {
-        if let Some(fc) = &self.fc {
-            let mut state = fc.lock().unwrap_or_else(|e| e.into_inner());
-            let events = state.read(raw);
-            if state.correlation.in_flight.is_none() {
-                if let Some(next) = state.correlation.latest_pending.take().filter(|next| next.lifetime.is_current()) {
-                    let sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
-                    let queued = sender.as_ref().ok_or_else(fc_closed)
-                        .and_then(|writer| fc_enqueue(fc, &mut state, writer, next));
-                    if queued.is_err() {
-                        state.close();
-                        return vec![RealtimeEvent::Closed { code: 1011, reason: "omni writer unavailable".into() }];
-                    }
+    fn fc_terminal(&self, event: RealtimeEvent) -> Option<RealtimeEvent> {
+        let Some(fc) = &self.fc else { return Some(event) };
+        fc.lock().unwrap_or_else(|e| e.into_inner()).terminal(event);
+        None
+    }
+
+    fn read_fc(&self, raw: &str) -> Option<bool> {
+        let fc = self.fc.as_ref()?;
+        let mut state = fc.lock().unwrap_or_else(|e| e.into_inner());
+        state.read(raw);
+        if state.correlation.in_flight.is_none() {
+            if let Some(next) = state.correlation.latest_pending.take().filter(|next| next.lifetime.is_current()) {
+                let sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+                let queued = sender.as_ref().ok_or_else(fc_closed)
+                    .and_then(|writer| fc_enqueue(fc, &mut state, writer, next));
+                if queued.is_err() {
+                    state.terminal(RealtimeEvent::Closed { code: 1011, reason: "omni writer unavailable".into() });
                 }
             }
-            return events;
         }
+        Some(state.live())
+    }
+
+    fn read(&self, codec: &dyn DialectCodec, desc: &TransportAdapterDescriptor, raw: &str, state: &mut DialectDecodeState) -> Vec<RealtimeEvent> {
         if let Some(at) = self.hush.lock().unwrap_or_else(|e| e.into_inner()).take() {
             state.hush(at);
         }
@@ -1592,28 +1639,33 @@ impl WsRealtimeTransport {
     }
     fn connect_session(
         &self,
-        scope: OmniSessionScope,
+        scope: Option<OmniSessionScope>,
         system_prompt: &str,
         tools: &[LiveToolSpec],
         creds: Arc<dyn CredentialProvider>,
         cancel: TurnCancelToken,
-    ) -> Result<RealtimeEventReceiver, TransportError> {
+    ) -> Result<(RealtimeEventReceiver, Option<OmniEventReceiver>), TransportError> {
         let omni = self.codec.uses_omni_units();
         let _connect = omni.then(|| self.omni_connect.lock().unwrap_or_else(|e| e.into_inner()));
         let url = self.desc.resolve_ws_url()?;
         let loopback_only = if omni {
             let parsed = WsUrl::parse(&url)?;
             let allowed = match &scope {
-                OmniSessionScope::LocalOnly => parsed.private_loopback(),
-                OmniSessionScope::Cloud { endpoint } => parsed.is_tls && *endpoint == url,
+                None | Some(OmniSessionScope::LocalOnly) => parsed.private_loopback(),
+                Some(OmniSessionScope::Cloud { endpoint }) => parsed.is_tls && *endpoint == url,
             };
             if !allowed || parsed.path_and_query != "/backend" {
                 return Err(TransportError::permanent(
                     "E_OMNI_SCOPE", "FC requires an authorized /backend endpoint", "Use private loopback or grant this exact TLS endpoint",
                 ));
             }
+            if scope.is_none() {
+                return Err(TransportError::permanent(
+                    "E_OMNI_UNSUPPORTED", "FC requires the aligned session boundary", "Connect an aligned-unit session",
+                ));
+            }
             self.close(1000, "omni session replaced");
-            matches!(scope, OmniSessionScope::LocalOnly)
+            matches!(scope, Some(OmniSessionScope::LocalOnly))
         } else {
             false
         };
@@ -1633,14 +1685,17 @@ impl WsRealtimeTransport {
             self.desc.endpoint.max_frame_bytes.max(1024 * 1024)
         };
         let dedup_cap = self.desc.tool_policy.idempotency_cache_size.max(16);
+        let mut omni_rx = None;
         let fc = if omni {
             let socket = match &ws {
                 ClientWsStream::Plain { reader, .. } => reader,
                 ClientWsStream::Tls(tls) => &tls.sock,
             }.try_clone().map_err(|_| TransportError::transient("E_WS_IO", "could not guard the omni socket", "Reconnect"))?;
+            let (events, receiver) = OmniEventQueue::new(cancel.clone());
+            omni_rx = Some(receiver);
             Some(Arc::new(Mutex::new(FcSession {
                 socket, cancel: cancel.clone(), tools: tools.to_vec(),
-                correlation: FcCorrelation::default(), closed: false,
+                correlation: FcCorrelation::default(), events, receipt_pong: None, closed: false,
             })))
         } else {
             None
@@ -1701,14 +1756,23 @@ impl WsRealtimeTransport {
                                 Ok(Some(WsMessage::Ping(p))) => {
                                     let _ = ctrl_tx_swap.try_send(ControlCmd::Pong(p));
                                 }
-                                Ok(Some(WsMessage::Pong(_))) => continue,
+                                Ok(Some(WsMessage::Pong(payload))) => {
+                                    if let Some(fc) = &st_rd.fc {
+                                        fc.lock().unwrap_or_else(|e| e.into_inner()).pong(&payload);
+                                    }
+                                }
                                 Ok(Some(WsMessage::Close(code, mut reason))) => {
-                                    st_rd.close_fc();
                                     if st_rd.fc.is_some() { reason = "omni socket closed".into(); }
-                                    let _ = ev_tx_bg.send(RealtimeEvent::Closed { code, reason });
+                                    if let Some(event) = st_rd.fc_terminal(RealtimeEvent::Closed { code, reason }) {
+                                        let _ = ev_tx_bg.send(event);
+                                    }
                                     break;
                                 }
                                 Ok(Some(WsMessage::Text(txt))) => {
+                                    if let Some(live) = st_rd.read_fc(&txt) {
+                                        if !live { break; }
+                                        continue;
+                                    }
                                     let events = st_rd.read(&*codec_rd, &desc_rd, &txt, &mut dstate);
                                     if let Some(ref rh) = dstate.resume_handle {
                                         if let Ok(mut g) = st_rd.resume_handle.lock() {
@@ -1759,11 +1823,11 @@ impl WsRealtimeTransport {
                                 }
                                 Ok(Some(WsMessage::Binary(_))) => {}
                                 Ok(None) => {
-                                    st_rd.close_fc();
-                                    let _ = ev_tx_bg.send(RealtimeEvent::Closed {
-                                        code: 1006,
-                                        reason: "eof".to_string(),
-                                    });
+                                    if let Some(event) = st_rd.fc_terminal(RealtimeEvent::Closed {
+                                        code: 1006, reason: "eof".into(),
+                                    }) {
+                                        let _ = ev_tx_bg.send(event);
+                                    }
                                     break;
                                 }
                                 Err(ref e)
@@ -1776,12 +1840,14 @@ impl WsRealtimeTransport {
                                         e.to_string(),
                                         "Reconnect",
                                     ));
-                                    let _ = ev_tx_bg.send(RealtimeEvent::Error {
-                                        code: "E_WS_IO".to_string(),
-                                        message: e.to_string(),
+                                    if let Some(event) = st_rd.fc_terminal(RealtimeEvent::Error {
+                                        code: "E_WS_IO".into(),
+                                        message: "Realtime socket read failed".into(),
                                         retryable: true,
                                         fatal: true,
-                                    });
+                                    }) {
+                                        let _ = ev_tx_bg.send(event);
+                                    }
                                     break;
                                 }
                             }
@@ -1822,13 +1888,17 @@ impl WsRealtimeTransport {
                         }
                         match msg {
                             WsMessage::Close(code, mut reason) => {
-                                st_cb.close_fc();
                                 if st_cb.fc.is_some() { reason = "omni socket closed".into(); }
-                                let _ = ev_tx_bg.send(RealtimeEvent::Closed { code, reason });
+                                if let Some(event) = st_cb.fc_terminal(RealtimeEvent::Closed { code, reason }) {
+                                    let _ = ev_tx_bg.send(event);
+                                }
                                 st_cb.connected.store(false, Ordering::Release);
                                 false
                             }
                             WsMessage::Text(txt) => {
+                                if let Some(live) = st_cb.read_fc(&txt) {
+                                    return live;
+                                }
                                 let events = st_cb.read(&*codec_cb, &desc_cb, &txt, &mut dstate);
                                 if let Some(ref rh) = dstate.resume_handle {
                                     if let Ok(mut g) = st_cb.resume_handle.lock() {
@@ -1929,7 +1999,7 @@ impl WsRealtimeTransport {
             *g = Some(st);
         }
         self.connected.store(true, Ordering::Release);
-        Ok(ev_rx)
+        Ok((ev_rx, omni_rx))
     }
 }
 
@@ -1949,10 +2019,7 @@ impl RealtimeTransport for WsRealtimeTransport {
         creds: Arc<dyn CredentialProvider>,
         cancel: TurnCancelToken,
     ) -> Result<RealtimeEventReceiver, TransportError> {
-        // The legacy session dispatches tools directly. FC proposal handlers
-        // must be passed explicitly through the aligned session boundary.
-        let tools = if self.codec.uses_omni_units() { &[] } else { tools };
-        self.connect_session(OmniSessionScope::LocalOnly, system_prompt, tools, creds, cancel)
+        self.connect_session(None, system_prompt, tools, creds, cancel).map(|(events, _)| events)
     }
 
     fn connect_omni(
@@ -1962,7 +2029,7 @@ impl RealtimeTransport for WsRealtimeTransport {
         tools: &[LiveToolSpec],
         creds: Arc<dyn CredentialProvider>,
         cancel: TurnCancelToken,
-    ) -> Result<RealtimeEventReceiver, TransportError> {
+    ) -> Result<OmniEventReceiver, TransportError> {
         if !self.codec.uses_omni_units() {
             return Err(TransportError::permanent(
                 "E_OMNI_UNSUPPORTED",
@@ -1970,25 +2037,71 @@ impl RealtimeTransport for WsRealtimeTransport {
                 "Select a qualified omni route",
             ));
         }
-        self.connect_session(scope, system_prompt, tools, creds, cancel)
+        self.connect_session(Some(scope), system_prompt, tools, creds, cancel)
+            .map(|(_, aligned)| aligned.expect("FC creates an aligned event queue"))
+    }
+
+    fn flush_omni_receipt(&self, timeout: Duration) -> Result<(), TransportError> {
+        static NEXT_PING: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_PING.fetch_add(1, Ordering::Relaxed).to_be_bytes();
+        let (signal, received) = mpsc::sync_channel(1);
+        let st = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(fc_closed)?;
+        let fc = st.fc.as_ref().ok_or_else(fc_closed)?;
+        {
+            let mut state = fc.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.live() || state.receipt_pong.is_some() {
+                return Err(fc_closed());
+            }
+            let sender = st.sender.lock().unwrap_or_else(|e| e.into_inner());
+            sender
+                .as_ref()
+                .ok_or_else(fc_closed)?
+                .send_control(ControlCmd::Ping(id.to_vec()))?;
+            state.receipt_pong = Some((id, signal));
+        }
+        let ack = received.recv_timeout(timeout);
+        let mut state = fc.lock().unwrap_or_else(|e| e.into_inner());
+        state.receipt_pong = None;
+        if ack.is_err() || !state.live() {
+            return Err(fc_closed());
+        }
+        Ok(())
     }
 
     fn try_send_omni_unit(&self, unit: OmniUnit) -> Result<(), TransportError> {
         static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
         let id = format!("xdive_{}", NEXT_INPUT.fetch_add(1, Ordering::Relaxed));
+        self.try_send_named_omni_unit(&id, unit)
+    }
+
+    fn try_send_named_omni_unit(&self, id: &str, unit: OmniUnit) -> Result<(), TransportError> {
+        if !valid_omni_input_id(id) {
+            return Err(fc_input_error("invalid omni input ID"));
+        }
         let lifetime = unit.lifetime();
         if !lifetime.is_current() {
             return Err(TransportError::cancelled());
         }
-        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner())
-            .clone().ok_or_else(fc_closed)?;
+        let st = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(fc_closed)?;
         let fc = st
             .fc
             .as_ref()
             .ok_or_else(|| fc_input_error("route does not accept aligned omni units"))?;
         {
             let state = fc.lock().unwrap_or_else(|e| e.into_inner());
-            if !state.live() { return Err(fc_closed()); }
+            if !state.live() {
+                return Err(fc_closed());
+            }
             if state.correlation.session_id.is_none() {
                 return Err(TransportError::transient(
                     "E_OMNI_NOT_READY",
@@ -1997,11 +2110,13 @@ impl RealtimeTransport for WsRealtimeTransport {
                 ));
             }
         }
-        let payload = fc_append(&id, &unit)?;
+        let payload = fc_append(id, &unit)?;
         let mut state = fc.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.live() || !lifetime.is_current() { return Err(TransportError::cancelled()); }
+        if !state.live() || !lifetime.is_current() {
+            return Err(TransportError::cancelled());
+        }
         let next = FcPending {
-            id,
+            id: id.into(),
             lifetime,
             payload,
         };

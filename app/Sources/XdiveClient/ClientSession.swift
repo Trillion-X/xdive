@@ -555,6 +555,17 @@ public final class ClientSession {
                 self?.sendFrame(f)
             }
         }
+        if brainVerified, config.desktopID == nil, ClientSession.current === self,
+           config.ownerToken != nil, config.captureMode == .screen, config.targetApp == nil,
+           let endpoint = BrainLaunch.localEndpoint(config.brainURL.absoluteString),
+           endpoint.host == "127.0.0.1", endpoint.port == OmniUnitClient.port {
+            let capture = OmniCapture { [weak self] unit, capture in
+                guard let self else { return }
+                await DirectPlaneRuntime.shared.submitOmniCapture(unit, capture: capture, session: self)
+            }
+            c.omniCapture = capture
+            MainActor.assumeIsolated { DirectPlaneRuntime.shared.attachOmniCapture(capture) }
+        }
         c.seq = max(c.seq, lastFrameSeq)
         c.onShown = { [weak self] look, mapping in
             DispatchQueue.main.async {

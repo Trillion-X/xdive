@@ -36,6 +36,11 @@ import XdiveClient
 
     @MainActor
     @Test func aClickByEyeWaitsForACalibrationThatIsCloseEnough() throws {
+        let direct = DirectPlaneRuntime.shared
+        let keepMouse = direct.keepMouseEnforced
+        direct.setKeepMouseEnforced(false)
+        defer { direct.setKeepMouseEnforced(keepMouse) }
+
         let gaze = GazeCursorState.shared
         let before = (gaze.gazeEnabled, gaze.lastCalibrationReceipt, gaze.livePoint)
         defer { (gaze.gazeEnabled, gaze.lastCalibrationReceipt, gaze.livePoint) = before }
@@ -45,7 +50,9 @@ import XdiveClient
             GazeCalibrationReceipt(pointCount: 5, meanErrorPx: px, correction: GazeCorrection(x: [1, 0, 0], y: [0, 1, 0]), calibratedAtISO: "")
         }
         gaze.gazeEnabled = true
-        gaze.livePoint = CGPoint(x: 300, y: 200)
+        // RecordingPoster uses a point outside live windows so their policies cannot affect calibration.
+        let point = CGPoint(x: -100_000, y: -100_000)
+        gaze.livePoint = point
         for notReady in [nil, calibrated(400)] {
             gaze.lastCalibrationReceipt = notReady
             state.runTrigger("pointer.click_at_gaze")
@@ -55,7 +62,7 @@ import XdiveClient
         gaze.lastCalibrationReceipt = calibrated(60)
         state.runTrigger("pointer.click_at_gaze")
         #expect(clicks.log.map(\.0.kind) == [.mouseMove, .mouseDown, .mouseUp])
-        #expect(clicks.log.allSatisfy { $0.0.x == 300 && $0.0.y == 200 })
+        #expect(clicks.log.allSatisfy { $0.0.x == point.x && $0.0.y == point.y })
         clicks.clear()
         state.runTrigger("pointer.double_click_at_gaze")
         #expect(clicks.log.last?.0.clickState == 2)
@@ -149,14 +156,14 @@ import XdiveClient
         #expect(!gazeSrc.contains(".toggleStyle(.switch)"))
         #expect(!gazeSrc.contains("cameraPickerPopover"))
         #expect(gazeSrc.contains("SettingsSection(title: \"Eyes and hands\")"))
-        #expect(gazeSrc.contains("SettingsSection(title: \"What blinks and faces do\")"))
+        #expect(!gazeSrc.contains("What blinks and faces do"))
         #expect(gazeSrc.contains("SettingsToggleRow("))
         #expect(gazeSrc.contains("ScreenLookSegmentedControl("))
         #expect(gazeSrc.contains("ScreenLookDropdown("))
         #expect(gazeSrc.contains("ScreenLookTactileButton("))
         #expect(gazeSrc.contains("title: \"Practice with 5 dots\""))
         #expect(gazeSrc.contains("title: \"Start\""))
-        #expect(gazeSrc.contains("Add blink"))
+        #expect(!gazeSrc.contains("Add blink"))
 
         // Zero raw developer jargon and ZERO user-facing OBS/Sony/bus hardcoding in MultimodalGazeGesturesSection UI
         let viewStart = try #require(gazeSrc.range(of: "struct MultimodalGazeGesturesSection: View"))

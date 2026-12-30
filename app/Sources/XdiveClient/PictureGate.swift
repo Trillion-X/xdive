@@ -42,6 +42,7 @@ final class PictureGate {
         var shownAt: UInt64
         /// Where it may differ from the picture before it. Nil: nobody knows.
         var changed: [LiveArea]?
+        var omniVisibility: OmniCapture.Visibility? = nil
     }
 
     /// What must not be seen now. `windows`: only what is in these may be.

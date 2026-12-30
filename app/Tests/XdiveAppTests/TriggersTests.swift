@@ -86,13 +86,21 @@ import Testing
     @Test func aHandIsOnOnlyWhileTheCameraLooksForHands() async throws {
         store.keep(ProfileTriggerBinding(label: "Open palm", modality: "hand_gesture", match_key: "open_palm", operation: "pause_mic"))
         store.keep(ProfileTriggerBinding(label: "Exit", modality: "voice_phrase", match_key: "poo-poo gaga", operation: "call_end"))
-        try await withTheHandsSwitch { camera in
+        let camera = MultimodalGazeGesturesStore(
+            gazeState: GazeCursorState(), visionTracker: VisionMultimodalTracker(),
+            gesturesFileURL: folder.appendingPathComponent("gaze-gestures.json"),
+            gazeCursorFileURL: folder.appendingPathComponent("gaze-cursor.json"),
+            cameraBusFileURL: folder.appendingPathComponent("camera-bus.json")
+        )
+        let window = hidden(TriggersSection(store: store, lesson: nobodyTeaches, camera: camera),
+                            size: CGSize(width: 620, height: 1_100))
+        try await withAScreenReader {
             for looks in [false, true] {
                 camera.handGesturesEnabled = looks
-                try await words { _, words in
-                    func isOn(_ title: String) -> Bool { zip(words, words.dropFirst()).contains { $0 == title && $1 == "On" } }
-                    #expect(isOn("Open palm") == looks && isOn("“poo-poo gaga”"), "\(words)")
-                }
+                try await settle(window)
+                let words = labels(in: window.contentView)
+                func isOn(_ title: String) -> Bool { zip(words, words.dropFirst()).contains { $0 == title && $1 == "On" } }
+                #expect(isOn("Open palm") == looks && isOn("“poo-poo gaga”"), "\(words)")
             }
         }
     }
@@ -121,14 +129,31 @@ import Testing
         #expect(TriggerAction.options(now: "talk.toggle").filter { $0.value == "talk.toggle" }.map(\.label) == ["Start or stop Live"])
     }
 
-    /// The shared file also names gestures no camera of ours can see. Their switches did nothing.
-    @Test func theCameraSeesEveryEyeAndHeadGestureOnTheList() throws {
-        func file(_ name: String) -> URL { folder.appendingPathComponent(name) }
-        let camera = MultimodalGazeGesturesStore(gazeState: GazeCursorState(), gesturesFileURL: file("a"), gazeCursorFileURL: file("b"), cameraBusFileURL: file("c"))
-        #expect(camera.detectors.map(\.id) == ["double_blink", "hard_blink", "head_nod_yes", "head_shake_no", "left_wink", "right_wink", "triple_blink"])
-        let sees = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../Sources/XdiveClient/VisionMultimodalTracker.swift"), encoding: .utf8)
-        for one in camera.detectors where one.evaluator != "blink_sequence" { #expect(sees.contains("emitIfReady(id: \"\(one.id)\""), "\(one.id)") }
+    @Test func cameraStartsWithoutGestureDefaultsAndPreservesSavedRows() throws {
+        let gestures = folder.appendingPathComponent("gaze-gestures.json")
+        let camera = MultimodalGazeGesturesStore(
+            gazeState: GazeCursorState(), gesturesFileURL: gestures,
+            gazeCursorFileURL: folder.appendingPathComponent("gaze-cursor.json"),
+            cameraBusFileURL: folder.appendingPathComponent("camera-bus.json")
+        )
+        #expect(VisionMultimodalTracker.sees.isEmpty)
+        #expect(camera.detectors.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: gestures.path))
+
+        let saved = GazeGesturesPersistenceDocument(detectors: [
+            .init(id: "blink_5x", label: "5 blinks", modality: "eye", evaluator: "blink_sequence",
+                  action: "custom.toggle_studio_lamp", enabled: true, blinkCount: 5)
+        ])
+        let savedData = try JSONEncoder().encode(saved)
+        try savedData.write(to: gestures)
+        let reloaded = MultimodalGazeGesturesStore(
+            gazeState: GazeCursorState(), gesturesFileURL: gestures,
+            gazeCursorFileURL: folder.appendingPathComponent("gaze-cursor.json"),
+            cameraBusFileURL: folder.appendingPathComponent("camera-bus.json")
+        )
+        #expect(reloaded.detectors == saved.detectors)
+        #expect(try Data(contentsOf: gestures) == savedData)
+        #expect(VisionMultimodalTracker.sees.isEmpty)
     }
 
     // MARK: One trigger

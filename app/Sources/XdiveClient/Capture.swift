@@ -108,6 +108,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// The live screen looks like this now: the number of the look, and where a spot in it is. On the capture queue, a few times
     /// a second at most.
     var onShown: ((UInt32, Mapping) -> Void)?
+    var omniCapture: OmniCapture?
 
     public init(options: CaptureOptions, clock: SessionClock, live screen: LiveScreen? = nil, onFrame: @escaping (CapturedFrame) -> Void) {
         self.options = options
@@ -364,6 +365,18 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             return self.bound.map(self.boundAlive) ?? !self.options.guardsFrames
         }
         let live = LivePictures(screen, gate: gate)
+        live.onApproved = { [weak self] picture, cover in
+            guard let self, let visibility = picture.omniVisibility,
+                  !stopped, !regionPending, movingTo == nil, leftOut?.isFromBefore(picture.shownAt) != true else { return }
+            let area = picture.area
+            let sx = area.widthPt / Double(CVPixelBufferGetWidth(picture.pixels))
+            let sy = area.heightPt / Double(CVPixelBufferGetHeight(picture.pixels))
+            let masks = cover.map {
+                CGRect(x: area.x + Double($0.x) * sx, y: area.y + Double($0.y) * sy,
+                       width: Double($0.w) * sx, height: Double($0.h) * sy)
+            }
+            omniCapture?.screen(picture.pixels, display: area, visibility: visibility, secureFields: masks)
+        }
         live.onShown = { [weak self] number, area in
             guard let self else { return }
             self.framesSent += 1
@@ -835,6 +848,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     public func stop() {
+        omniCapture?.close()
         if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
         if let p = policyObserver { NotificationCenter.default.removeObserver(p); policyObserver = nil }
         stopLock.lock()
@@ -961,9 +975,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     var snapshotFilter: SCContentFilter?
     /// One fresh picture with the stream's own filter and `cfg`, or nil.
     /// Replaceable in tests.
-    lazy var snapshot: (SCStreamConfiguration, @escaping (CVPixelBuffer?) -> Void) -> Void = { [weak self] cfg, done in
-        guard let filter = self?.snapshotFilter else { return done(nil) }
-        SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: cfg) { sb, _ in done(sb?.imageBuffer) }
+    var snapshot: ((SCStreamConfiguration, @escaping (CVPixelBuffer?) -> Void) -> Void)?
+
+    private func snapshotPicture(_ done: @escaping (CVPixelBuffer?, UInt64?) -> Void) {
+        if let snapshot {
+            snapshot(configuration()) { done($0, nil) }
+            return
+        }
+        guard let snapshotFilter else { return done(nil, nil) }
+        SCScreenshotManager.captureSampleBuffer(contentFilter: snapshotFilter, configuration: configuration()) { sample, _ in
+            let pts = sample?.presentationTimeStamp
+            let time = pts.map { CMTimeConvertScale($0, timescale: 1_000_000_000, method: .default) }
+            let ns = time.flatMap { $0.isNumeric && $0.value > 0 ? UInt64($0.value) : nil }
+            done(sample?.imageBuffer, ns)
+        }
     }
 
     /// ScreenCaptureKit can stop calling back on a quiet display (a still
@@ -985,14 +1010,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         let asked = clock.now()
         snapshotPending = true
         let generation = filterGeneration
-        snapshot(configuration()) { [weak self] pb in
+        snapshotPicture { [weak self] pb, acquisitionNs in
             guard let self else { return }
             self.queue.async {
                 self.snapshotPending = false
                 // A filter change since (display move) makes the picture stale.
                 guard let pb, !self.stopped, counts(asked), self.filterGeneration == generation else { return }
                 // The pixels were taken after `asked`: that is the earliest they can date from.
-                self.process(pb, status: nil, displayTime: nil, captured: asked)
+                self.process(pb, status: nil, displayTime: nil, captured: asked, snapshotNs: acquisitionNs)
             }
         }
     }
@@ -1002,11 +1027,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         let often = live == nil ? max(0.1, options.heartbeat / 2) : 0.25
         t.schedule(deadline: .now() + (live == nil ? options.heartbeat : often), repeating: often, leeway: .milliseconds(20))
         t.setEventHandler { [weak self] in
-            self?.live?.tick()
-            self?.tellShown()
-            self?.settle()
-            self?.refreshRegionIfDue()  // no picture comes from a desktop that isn't in view any more
-            self?.quietTick()
+            guard let self else { return }
+            live?.tick()
+            tellShown()
+            settle()
+            refreshRegionIfDue()  // no picture comes from a desktop that isn't in view any more
+            quietTick()
+            if stream != nil, omniCapture?.wantsPicture(at: DispatchTime.now().uptimeNanoseconds) == true {
+                takeSnapshot { _ in true }
+            }
         }
         t.resume()
         watchdog = t
@@ -1014,23 +1043,28 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
     /// a complete frame. `changed` nil: nobody knows where it changed.
-    func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?, changed: [LiveArea]? = nil) {
+    func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?, changed: [LiveArea]? = nil,
+                 snapshotNs: UInt64? = nil) {
         refreshRegionIfDue()
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else {
             live?.lose()
             return
         }
-        let shownAt = displayTime.map(Self.nanoseconds) ?? UInt64(shown(captured) * 1e9)
+        let streamNs = displayTime.map(Self.nanoseconds)
+        let shownAt = streamNs ?? UInt64(shown(captured) * 1e9)
         // An app that keeps passwords may be in it.
         guard leftOut?.isFromBefore(shownAt) != true else {
             live?.lose()
             return
         }
+        let visibility = options.mode == .screen && !options.guardsFrames && !options.isOnlyThatDisplay
+            && !stopped && !regionPending && movingTo == nil && (status == .complete || status == nil)
+            ? (streamNs ?? snapshotNs).flatMap { omniCapture?.visibility(acquisitionNs: $0) } : nil
         if let live {
             guard status == nil || status == .complete else { return }
             framesSeen += 1
-            live.take(.init(pixels: pb, area: area, shownAt: shownAt, changed: changed))
+            live.take(.init(pixels: pb, area: area, shownAt: shownAt, changed: changed, omniVisibility: visibility))
             return
         }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
@@ -1040,6 +1074,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             return
         }
         framesSeen += 1
+        if let visibility, let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier), captured, nil) {
+            omniCapture?.screen(pb, display: area, visibility: visibility, secureFields: fields)
+        }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         let grid = CVPixelBufferGetBaseAddress(pb).map {

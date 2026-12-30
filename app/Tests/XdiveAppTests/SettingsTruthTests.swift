@@ -135,10 +135,12 @@ import XdiveCore
             for term in terms { #expect(Pane.matching(term).contains(pane)) }
         }
         var trigger = ProfileTriggerBinding(id: "starter-undock", label: "Float popover", match_key: "undock", operation: "undock")
-        #expect(trigger.displayLabel == "Keep xdive on the screen")
+        #expect(trigger.displayLabel == "Float popover")
+        #expect(TriggerAction.name(of: trigger.operation) == "Keep xdive on the screen")
         #expect(TriggerAction.name(of: "dismiss_pending") == "Say no to a question")
         let quiet = ProfileTriggerBinding(id: "starter-quiet-mode", label: "Lock party & mute chimes", match_key: "quiet mode", operation: "party_set_mode:lock")
-        #expect(quiet.displayLabel == "Let nobody else in")
+        #expect(quiet.displayLabel == "Lock party & mute chimes")
+        #expect(TriggerAction.name(of: quiet.operation) == "Let nobody else in")
         trigger.label = "My shortcut"
         #expect(trigger.displayLabel == trigger.label)
     }
@@ -169,7 +171,7 @@ import XdiveCore
         #expect(service.calls == ["register", "unregister"])
     }
 
-    // MARK: - MultimodalGazeGesturesStore persists toggles & custom N-blink detectors + preserves all skins
+    // MARK: - MultimodalGazeGesturesStore preserves saved detector rows and all cursor skins
 
     @Test func multimodalGazeGesturesPersistenceRoundTripsAndShowsAllSkins() throws {
         let tempDir = FileManager.default.temporaryDirectory
@@ -183,19 +185,19 @@ import XdiveCore
         let gazeState = GazeCursorState()
         gazeState.lastCalibrationReceipt = nil // simulate uncalibrated hardware
 
-        // First session: toggle a baseline detector off and add a custom 5-blink detector
+        // A fresh installation starts with no built-in detectors.
         let store1 = MultimodalGazeGesturesStore(
             gazeState: gazeState,
             gesturesFileURL: gesturesURL,
             gazeCursorFileURL: cursorURL,
             cameraBusFileURL: cameraURL
         )
-        let baselineID = try #require(store1.detectors.first?.id)
-        let initialEnabled = store1.detectors.first!.enabled
-        store1.toggleDetector(id: baselineID, enabled: !initialEnabled)
+        #expect(store1.detectors.isEmpty)
         store1.customBlinkCount = 5
         store1.customBlinkAction = "decision.confirm"
         store1.addCustomNBlinkDetector()
+        #expect(store1.detectors.first?.enabled == true)
+        store1.toggleDetector(id: "blink_5x", enabled: false)
 
         #expect(FileManager.default.fileExists(atPath: gesturesURL.path))
 
@@ -213,13 +215,12 @@ import XdiveCore
             gazeCursorFileURL: cursorURL,
             cameraBusFileURL: cameraURL
         )
-        let reloadedBaseline = try #require(store2.detectors.first(where: { $0.id == baselineID }))
-        #expect(reloadedBaseline.enabled == !initialEnabled)
-
-        let reloadedCustom = try #require(store2.detectors.first(where: { $0.id == "blink_5x" }))
+        let reloadedCustom = try #require(store2.detectors.first)
+        #expect(store2.detectors.count == 1)
+        #expect(reloadedCustom.id == "blink_5x")
         #expect(reloadedCustom.blinkCount == 5)
         #expect(reloadedCustom.action == "decision.confirm")
-        #expect(reloadedCustom.enabled == true)
+        #expect(reloadedCustom.enabled == false)
         #expect(gazeState2.lastCalibrationReceipt == nil)
 
         // Verify cursorSkinOptions does NOT truncate with prefix(3)

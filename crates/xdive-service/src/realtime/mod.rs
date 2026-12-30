@@ -9,6 +9,7 @@ pub mod dialects;
 pub mod transport;
 pub mod ws_client;
 
+pub(crate) use dialects::valid_omni_pcm;
 pub use dialects::{
     default_transport_registry, DialectCodec, DialectDecodeState, GeminiBidiDialect,
     GeminiInteractionsDialect, LlamaCppOmniFcDialect, LocalCascadeTransport, OpenAiRealtimeDialect, ToolCallOutcome,
@@ -18,7 +19,7 @@ pub use transport::{
     AudioChunk, AudioRing, AutoResolutionConfig, BackpressurePolicy,
     CircuitBreaker, CircuitBreakerConfig, CircuitState, CredentialProvider, DialectFactory,
     EndpointConfig, EnvCredentialProvider, LatestFrameMailbox, LiveToolSpec, LiveToolState,
-    LiveUsageDelta, OmniAudio, OmniSessionScope, OmniUnit, PricingConfig, RealtimeEvent, RealtimeEventReceiver, RealtimeSessionMetrics,
+    LiveUsageDelta, OmniAudio, OmniEvent, OmniEventReceiver, OmniSessionScope, OmniUnit, PricingConfig, RealtimeEvent, RealtimeEventReceiver, RealtimeSessionMetrics,
     RealtimeTransport, SessionPolicy, ToolCallDedup, ToolPolicy, TransportAdapterDescriptor,
     TransportCatalog, TransportError, TransportRegistry, TxWakeup, VideoFrame, VideoPolicy,
 };
@@ -31,7 +32,7 @@ pub use ws_client::{
 };
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The values the standard itself gives (RFC 4648, part 10).
@@ -188,17 +189,17 @@ pub(super) mod tests {
         }
     }
 
-    fn fc_json(sock: &mut TcpStream) -> Value {
+    pub(crate) fn fc_json(sock: &mut TcpStream) -> Value {
         let (opcode, bytes) = server_read_client_frame(sock).unwrap();
         assert_eq!(opcode, 1);
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    fn fc_send(sock: &mut TcpStream, event: Value) {
+    pub(crate) fn fc_send(sock: &mut TcpStream, event: Value) {
         server_write_text(sock, &event.to_string()).unwrap();
     }
 
-    fn fc_ready(sock: &mut TcpStream) {
+    pub(crate) fn fc_ready(sock: &mut TcpStream) {
         fc_send(
             sock,
             json!({
@@ -211,7 +212,7 @@ pub(super) mod tests {
         );
     }
 
-    fn fc_connect(transport: &dyn RealtimeTransport) -> RealtimeEventReceiver {
+    fn fc_connect(transport: &dyn RealtimeTransport) -> OmniEventReceiver {
         let tools = [LiveToolSpec {
             name: "propose".into(),
             description: "Return a reversible proposal".into(),
@@ -417,8 +418,7 @@ pub(super) mod tests {
             assert!(transport
                 .try_send_omni_unit(fc_fixture(Some(OmniAudio::MicAbsent)))
                 .is_err());
-            assert!(!events
-                .try_iter()
+            assert!(!std::iter::from_fn(|| events.try_recv().ok())
                 .any(|event| matches!(event, RealtimeEvent::ToolCall { .. })));
             server.join().unwrap();
         }
@@ -489,6 +489,118 @@ pub(super) mod tests {
             RealtimeEvent::Error { fatal: true, .. }
         ));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn fc_queued_audio_transcript_and_committed_calls_drop_on_revocation() {
+        for revoke in ["session_close", "root_cancel", "input_revoked"] {
+            let (queued_tx, queued_rx) = mpsc::channel();
+            let (finish_tx, finish_rx) = mpsc::channel();
+            let (url, server) = start_mock_ws(move |mut sock, _| {
+                fc_json(&mut sock);
+                fc_ready(&mut sock);
+                let append = fc_json(&mut sock);
+                fc_begin_and_call(&mut sock, &append["input"]["input_id"]);
+                fc_send(
+                    &mut sock,
+                    json!({
+                        "type": "response.spoken.delta", "unit_index": 0,
+                        "audio": base64_encode(&0.25_f32.to_le_bytes()), "sample_rate": 24000,
+                    }),
+                );
+                fc_send(
+                    &mut sock,
+                    json!({
+                        "type": "response.spoken.delta", "unit_index": 0,
+                        "steps": [{"kind": "text", "text": "queued transcript"}],
+                    }),
+                );
+                fc_send(
+                    &mut sock,
+                    json!({"type": "response.unit.committed", "unit_index": 0}),
+                );
+                // Reading the reply proves the transport consumed all preceding frames.
+                crate::ws::write_ws_frame(&mut sock, 0x9, b"queued").unwrap();
+                assert_eq!(
+                    server_read_client_frame(&mut sock).unwrap(),
+                    (0xA, b"queued".to_vec())
+                );
+                queued_tx.send(()).unwrap();
+                finish_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            });
+            let transport = fc_transport(&url.replace("/v1/realtime", "/backend"));
+            let cancel = TurnCancelToken::new();
+            let events = transport.connect_omni(
+                OmniSessionScope::LocalOnly, "", &[LiveToolSpec {
+                    name: "propose".into(), description: "Report intent".into(),
+                    parameters: json!({"type": "object", "properties": {"label": {"type": "string"}}}),
+                    behavior: None, mutates_ui: false, wire_declaration: None,
+                }], Arc::new(StaticCreds("")), cancel.clone(),
+            ).unwrap();
+            assert!(matches!(
+                events.recv_timeout(Duration::from_secs(2)).unwrap(),
+                RealtimeEvent::SessionReady { .. }
+            ));
+            let input = fc_fixture(Some(OmniAudio::MicAbsent));
+            let input_revoked = input.input_revoked.clone();
+            transport.try_send_omni_unit(input).unwrap();
+            queued_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            match revoke {
+                "session_close" => transport.close(1000, "revoked"),
+                "root_cancel" => cancel.cancel("revoked"),
+                "input_revoked" => input_revoked.store(true, Ordering::Release),
+                _ => unreachable!(),
+            }
+            let remaining: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+            assert!(
+                !remaining.iter().any(|event| matches!(
+                    event,
+                    RealtimeEvent::AudioOut { .. }
+                        | RealtimeEvent::TranscriptOut { .. }
+                        | RealtimeEvent::ToolCall { .. }
+                )),
+                "{revoke}: {remaining:?}"
+            );
+            finish_tx.send(()).unwrap();
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn fc_queue_drops_oldest_audio_and_only_keeps_latest_state() {
+        use super::transport::OmniEventQueue;
+        let (queue, receiver) = OmniEventQueue::new(TurnCancelToken::new());
+        for index in 0..100 {
+            assert!(queue.push(
+                OmniEvent::Event(RealtimeEvent::AudioOut {
+                    pcm16_le: vec![index, 0],
+                    sample_rate_hz: 24_000,
+                }),
+                None
+            ));
+            assert!(queue.push(
+                OmniEvent::Event(RealtimeEvent::UserActivity {
+                    active: index % 2 == 0
+                }),
+                None
+            ));
+        }
+        let events: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        assert_eq!(events.len(), 64);
+        assert!(
+            matches!(events.first(), Some(RealtimeEvent::AudioOut { pcm16_le, .. }) if pcm16_le == &[37, 0])
+        );
+        assert!(matches!(
+            events.last(),
+            Some(RealtimeEvent::UserActivity { active: false })
+        ));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, RealtimeEvent::UserActivity { .. }))
+                .count(),
+            1
+        );
     }
 
     #[test]

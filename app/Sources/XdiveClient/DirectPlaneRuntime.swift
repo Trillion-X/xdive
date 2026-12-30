@@ -69,11 +69,19 @@ public final class DirectPlaneRuntime: ObservableObject {
         }
 
         var displays: [Display] = []
-        var pendingFrame: (DynamicsFrame, UInt64)?
+        var pendingFrame: (frame: DynamicsFrame, generation: UInt64, local: Bool)?
         var bindings: [CompiledBinding] = CompiledBindingStore.shared.current.bindings
         var leases: [String: CompiledLease] = [:]
         var leaseRound: UInt64?
         var leaseGeneration: UInt64 = 0
+        weak var omniCapture: OmniCapture?
+        var omniScope: OmniUnitClient.BindingScope?
+        var omniPolicy: WindowPolicyDocument?
+        var omniGrantRevision: UInt64 = 0
+
+        var canProposeOmniLeases: Bool {
+            enabled && !keepMouseEnforced && !physicalTakeover && inputMonitoringAvailable
+        }
         var locallyRevoked: Set<String> = []
         var heldDowns: [String: HeldDown] = [:]
         var engagedLeases: Set<String> = []
@@ -103,6 +111,8 @@ public final class DirectPlaneRuntime: ObservableObject {
 
         func revokeLocked() {
             stopGeneration &+= 1
+            omniScope = nil
+            omniPolicy = nil
             locallyRevoked.formUnion(leases.keys)
             leases.removeAll()
             engagedLeases.removeAll()
@@ -217,7 +227,9 @@ public final class DirectPlaneRuntime: ObservableObject {
             let isUp = action.phase == "up" || action.phase == "end"
             let isBalancingRelease = isUp && heldDowns[action.bindingID]?.action.actionID == action.actionID
             if let lease {
-                let phaseAllowed = action.phase.map(lease.phases.contains) == true || isBalancingRelease
+                let wirePhase = action.actionID == "overlay.ink_stroke" && action.phase == "append" ? "move" : action.phase
+                let phaseAllowed = action.phase.map(lease.phases.contains) == true
+                    || wirePhase.map(lease.phases.contains) == true || isBalancingRelease
                 guard inputMonitoringAvailable, leases[lease.leaseID] == lease,
                       action.bindingID == lease.leaseID, action.actionID == lease.targetAction,
                       phaseAllowed else { return false }
@@ -285,7 +297,7 @@ public final class DirectPlaneRuntime: ObservableObject {
         }
     }
 
-    private let hot = HotBox()
+    private let hot: HotBox
     private var capabilityProviders: [(id: String, provide: CapabilityProvider)] = []
     private var remoteCapabilities: [CapabilityDescriptor] = []
     private var toggleHandlers: [String: CapabilityToggleHandler] = [:]
@@ -300,7 +312,12 @@ public final class DirectPlaneRuntime: ObservableObject {
     private var displayTick: DispatchSourceTimer?
     private var wired = false
 
-    private init() {
+    init(hot: HotBox) {
+        self.hot = hot
+    }
+
+    private convenience init() {
+        self.init(hot: HotBox())
         refreshScreenBounds()
         registerDefaultOSActuators()
         bindingObserver = NotificationCenter.default.addObserver(
@@ -565,12 +582,18 @@ public final class DirectPlaneRuntime: ObservableObject {
         refreshScreenBounds()
 
         let hot = self.hot
-        tracker.onDynamicsFrame = { frame in
-            hot.lock.withLock {
-                if hot.pendingFrame.map({ frame.timestampMs > $0.0.timestampMs }) ?? true {
-                    hot.pendingFrame = (frame, hot.stopGeneration)
+        tracker.onObservation = { packet, frame, local in
+            let (capture, hands, face) = hot.lock.withLock {
+                if hot.pendingFrame.map({ frame.timestampMs > $0.frame.timestampMs }) ?? true {
+                    hot.pendingFrame = (frame, hot.stopGeneration, local)
                 }
+                return (hot.omniCapture, hot.trackHands, hot.trackFace)
             }
+            guard local, let capture, hands || face else { return }
+            var facts = frame
+            if !hands { facts.hand = nil }
+            if !face { facts.face = nil }
+            capture.camera(packet, dynamics: facts)
         }
         refreshBindingsFromService()
         refreshKeepMouseFromService()
@@ -579,6 +602,82 @@ public final class DirectPlaneRuntime: ObservableObject {
         startWatchdog()
         startDisplayTick()
         startInputMonitor()
+    }
+
+    func attachOmniCapture(_ capture: OmniCapture) {
+        hot.lock.withLock {
+            hot.omniCapture?.close()
+            hot.omniCapture = capture
+        }
+    }
+
+    func submitOmniUnit(_ unit: OmniCapture.Unit, ownerToken: String, activity: String,
+                        target: WindowPolicyTarget?, policy: WindowPolicyStore = .shared,
+                        client: OmniUnitClient = .init(), isCurrent: () -> Bool) async throws -> OmniUnitClient.Receipt? {
+        guard isCurrent(), policy.current == unit.policy else { return nil }
+        let allowedTarget = target.flatMap { target in
+            WindowPolicyEvaluator.evaluate(unit.policy, target: target, actorScope: "owner_ai").act == .allow
+                ? target.windowID : nil
+        }
+        let context = hot.lock.withLock { () -> (UInt64, OmniUnitClient.BindingScope?)? in
+            guard let round = hot.leaseRound else { return nil }
+            guard hot.canProposeOmniLeases, let windowID = allowedTarget, unit.dynamics.hand != nil else {
+                return (round, nil)
+            }
+            if let scope = hot.omniScope, hot.omniPolicy == unit.policy,
+               scope.dynamics.activityRef == activity, scope.dynamics.track == unit.dynamics.sourceID,
+               scope.dynamics.targetWindowID == windowID,
+               scope.dynamics.surface == "display@\(unit.display.id)" {
+                return (round, scope)
+            }
+            hot.omniGrantRevision &+= 1
+            let scope = DynamicsFrame.LeaseScope(actor: "local", track: unit.dynamics.sourceID,
+                activityRef: activity, surface: "display@\(unit.display.id)", grantRevision: hot.omniGrantRevision,
+                targetWindowID: windowID)
+            let binding = OmniUnitClient.BindingScope(dynamics: scope, sourceFeature: "hand.index_tip")
+            hot.omniScope = binding
+            hot.omniPolicy = unit.policy
+            return (round, binding)
+        }
+        guard let (round, scope) = context else { return nil }
+        let receipt = try await client.submit(unit.image, round: round, ownerToken: ownerToken,
+                                              dynamics: unit.dynamics, target: target, ax: target == nil ? nil : unit.ax, bindingScope: scope)
+        // The POST returns a receipt. Leases are published over the session and
+        // this authenticated readback covers either order of the two responses.
+        if let scope, ["installed", "rest"].contains(receipt.lease.status),
+           isCurrent(), policy.current == unit.policy {
+            let snapshot = try await client.leaseSnapshot(ownerToken: ownerToken)
+            if isCurrent(), policy.current == unit.policy {
+                hot.lock.withLock {
+                    guard hot.leaseRound == round, snapshot.round == round,
+                          hot.omniScope == scope, hot.canProposeOmniLeases,
+                          snapshot.generation >= (receipt.lease.generation ?? 0) else { return }
+                    hot.applyLocked(snapshot)
+                }
+            }
+        }
+        return receipt
+    }
+
+    func submitOmniCapture(_ unit: OmniCapture.Unit, capture: OmniCapture, session: ClientSession) async {
+        func current() -> Bool {
+            hot.lock.withLock {
+                hot.omniCapture === capture && (hot.trackHands || hot.trackFace)
+                    && (hot.trackHands || unit.dynamics.hand == nil) && (hot.trackFace || unit.dynamics.face == nil)
+            }
+                && ClientSession.current === session && !session.stopped && session.brainVerified
+                && session.connection.isOpen && session.capturer?.omniCapture === capture && session.capturer?.stopped == false
+                && session.config.captureMode == .screen && session.config.targetApp == nil
+                && VisionMultimodalTracker.shared.isRunning && ScreenConsent.isGiven && CGPreflightScreenCaptureAccess()
+                && AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+        }
+        guard current(), let ownerToken = session.config.ownerToken, let activity = session.sessionID else { return }
+        let target: WindowPolicyTarget? = (CGEvent(source: nil)?.location).flatMap { point in
+            guard unit.display.contains(point.x, point.y), let hit = Self.hit(at: point),
+                  hit.target == unit.target else { return nil }
+            return hit.target
+        }
+        _ = try? await submitOmniUnit(unit, ownerToken: ownerToken, activity: activity, target: target, isCurrent: current)
     }
 
     private func startWatchdog() {
@@ -596,8 +695,8 @@ public final class DirectPlaneRuntime: ObservableObject {
                 defer { self.hot.pendingFrame = nil }
                 return self.hot.pendingFrame
             }
-            if let (frame, generation) = observation {
-                self.handleDynamicsOnDisplayTick(frame, capturedGeneration: generation)
+            if let (frame, generation, local) = observation {
+                self.handleDynamicsOnDisplayTick(frame, capturedGeneration: generation, local: local)
             }
         }
         displayTick = timer
@@ -617,7 +716,8 @@ public final class DirectPlaneRuntime: ObservableObject {
 
     public func syncPerceptionFlags(handsEnabled: Bool, faceEyesEnabled: Bool, trackerStatus: VisionTrackerStatus, sourceLabel: String) {
         refreshScreenBounds()
-        hot.lock.withLock {
+        let captureToReset = hot.lock.withLock { () -> OmniCapture? in
+            let trackingChanged = hot.trackHands != handsEnabled || hot.trackFace != faceEyesEnabled
             if hot.trackHands && !handsEnabled || hot.trackFace && !faceEyesEnabled
                 || (trackerStatus != .running && hot.lastFrameMs != nil) {
                 hot.revokeLocked()
@@ -625,7 +725,9 @@ public final class DirectPlaneRuntime: ObservableObject {
             }
             hot.trackHands = handsEnabled
             hot.trackFace = faceEyesEnabled
+            return trackingChanged || trackerStatus != .running ? hot.omniCapture : nil
         }
+        captureToReset?.discardCameraEvidence()
 
         activeSourceLabel = sourceLabel
         switch trackerStatus {
@@ -897,7 +999,8 @@ public final class DirectPlaneRuntime: ObservableObject {
     }
 
     /// Consume the latest observation once. Ticks without new evidence produce no movement.
-    private nonisolated func handleDynamicsOnDisplayTick(_ frame: DynamicsFrame, capturedGeneration: UInt64) {
+    private nonisolated func handleDynamicsOnDisplayTick(_ observation: DynamicsFrame, capturedGeneration: UInt64, local: Bool) {
+        var frame = observation
         let startNs = DispatchTime.now().uptimeNanoseconds
         let nowMs = frame.timestampMs
         let physicalMouse = CGEvent(source: nil)?.location
@@ -932,6 +1035,12 @@ public final class DirectPlaneRuntime: ObservableObject {
 
         var evaluation = DirectPlaneEvaluation(actions: [])
         var matchingLeases: [String: CompiledLease] = [:]
+        if local, trackHands, let scope = hot.omniScope, hot.canProposeOmniLeases, ScreenConsent.isGiven,
+           hot.leases.values.contains(where: { $0.matches(scope.dynamics) }), scope.dynamics.track == frame.sourceID,
+           hot.omniPolicy == WindowPolicyStore.shared.current,
+           let physicalMouse, Self.hit(at: physicalMouse)?.id == scope.dynamics.targetWindowID {
+            frame.leaseScope = scope.dynamics
+        }
         if hot.enabled, trackHands || trackFace,
            let physicalMouse, let bounds = hot.displays.first(where: { $0.bounds.contains(physicalMouse) })?.bounds {
             let signals = frame.allSignals()
@@ -976,13 +1085,23 @@ public final class DirectPlaneRuntime: ObservableObject {
             if action.actionID == "overlay.ink_stroke", action.phase == "move" {
                 action.phase = "append"
             }
+            let omniScope = lease.flatMap { $0.matches(hot.omniScope?.dynamics) ? hot.omniScope : nil }
             let expectedHit: Hit?
-            if ["down", "commit"].contains(action.phase ?? ""), case .vec2(let point) = action.payload, HotBox.movesMouse(action.actionID) {
+            if case .vec2(let point) = action.payload,
+               omniScope != nil || (HotBox.movesMouse(action.actionID) && ["down", "commit"].contains(action.phase ?? "")) {
                 guard let target = Self.hit(at: point),
-                      lease == nil || frame.leaseScope?.targetWindowID == target.id else { continue }
+                      lease == nil || frame.leaseScope?.targetWindowID == target.id else {
+                    if omniScope != nil, let lease { hot.revokeLeaseLocked(lease.leaseID) }
+                    continue
+                }
                 expectedHit = target
             } else {
                 expectedHit = nil
+            }
+            let scopeAllows = { [hot] in
+                guard let omniScope else { return true }
+                return hot.omniScope == omniScope && hot.canProposeOmniLeases && ScreenConsent.isGiven
+                    && hot.omniPolicy == WindowPolicyStore.shared.current
             }
             if hot.actuators[action.actionID]?.onMain == true {
                 let pending = action
@@ -990,13 +1109,13 @@ public final class DirectPlaneRuntime: ObservableObject {
                     guard let self else { return }
                     self.hot.lock.withLock {
                         _ = self.hot.dispatchLocked(pending, generation: gen, lease: lease, frameMs: nowMs) {
-                            Self.windowAllows(pending, bundleFilter: filter, expectedHit: expectedHit)
+                            scopeAllows() && Self.windowAllows(pending, bundleFilter: filter, expectedHit: expectedHit)
                         }
                     }
                 }
             } else {
                 let posted = hot.dispatchLocked(action, generation: gen, lease: lease, frameMs: nowMs) {
-                    Self.windowAllows(action, bundleFilter: filter, expectedHit: expectedHit)
+                    scopeAllows() && Self.windowAllows(action, bundleFilter: filter, expectedHit: expectedHit)
                 }
                 if !posted, hot.actuators[action.actionID] != nil { blockedByPolicy = true }
             }

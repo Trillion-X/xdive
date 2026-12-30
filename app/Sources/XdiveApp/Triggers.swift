@@ -142,7 +142,7 @@ struct TriggersSection: View {
     /// xdive's own shortcuts. A trigger can't have the same keys.
     var taken: [Shortcut?] = []
     @ViewState var open: ProfileTriggerBinding?
-    @ObservedObject private var camera = MultimodalGazeGesturesStore.shared
+    @ObservedObject var camera = MultimodalGazeGesturesStore.shared
 
     static let emptyStateCopy = "No instant shortcuts yet. Just talk naturally to your AIs in any language, or add a custom word, sound, gesture, or hotkey that fires instantly."
 

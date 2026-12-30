@@ -303,7 +303,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
     }
 
     @MainActor
-    @Test func aHandGestureDoesWhatItsRowSaysAndEveryRowIsOneXdiveCanSee() throws {
+    @Test func handGestureBindingsRemainExplicitAndPersist() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("triggers-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         let store = ProfileTriggersStore(fileURL: file)
@@ -318,11 +318,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(saved.operation(forGesture: "pinch") == "toggle_live")
         #expect(saved.bindings.filter { $0.modality == "hand_gesture" }.map(\.match_key) == ["pinch"])
 
-        let seen = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../Sources/XdiveClient/VisionMultimodalTracker.swift"), encoding: .utf8)
-        for gesture in TriggerModality.hands {
-            #expect(seen.contains("emitIfReady(id: \"\(gesture.id)\""), "\(gesture.id)")
-        }
+        #expect(VisionMultimodalTracker.sees.isEmpty)
     }
 
     @MainActor
@@ -390,7 +386,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
     // MARK: - 5. Popover Docked & Floating Render + Width/Height Invariant
 
     @MainActor
-    @Test func popoverDockedAndFloatingModesStayWithin548WidthAnd260IdleHeight() throws {
+    @Test func popoverDockedAndFloatingUse548WidthWithTheComposerAndStayCompactAtRest() throws {
         _ = NSApplication.shared
         let (state, store, suite) = makeIsolatedAppState()
         defer { store.removePersistentDomain(forName: suite) }
@@ -401,8 +397,14 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         ]
 
         for floating in [false, true] {
+            let compactHost = PopoverView(state: state, showArrow: !floating, isFloating: floating).makeController()
+            compactHost.view.layoutSubtreeIfNeeded()
+            #expect(compactHost.preferredContentSize.width < PopoverView.fixedWidth)
+            #expect(compactHost.preferredContentSize.height <= 260)
+
             let host = PopoverView(
                 state: state,
+                initialComposerOpen: true,
                 showArrow: !floating,
                 isFloating: floating,
                 onToggleDock: {},
@@ -412,7 +414,6 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
             ).makeController()
             host.view.layoutSubtreeIfNeeded()
             #expect(host.preferredContentSize.width == 548, "floating=\(floating) is not 548pt wide: \(host.preferredContentSize.width)")
-            #expect(host.preferredContentSize.height <= 260, "floating=\(floating) exceeded 260pt idle cap: \(host.preferredContentSize.height)")
         }
     }
 
