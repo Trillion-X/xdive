@@ -1749,8 +1749,9 @@ extension PlacedWindow {
                                        focusedWindow: { _ in 11 }, refusal: { _, _, _ in nil })
         otherApp.activate(active, on: .window(11, of: 100))
         #expect(otherApp.execute(.init(room_id: "room", surface_id: "shared", from_actor: "guest", stop_generation: 1,
-                                      kind: "text", text: "a")) == .refusedProtectedTarget("shared_window_not_focused"))
-        #expect(poster.log.isEmpty)
+                                      kind: "text", text: "a")) == .executed(events: 1))
+        #expect(poster.log.map { $0.1 } == [.window(11, of: 100, at: shared.bounds)])
+        poster.clear()
 
         #expect(input("mouse_down", x: 10) == .executed(events: 1))
         #expect(input("mouse_drag", x: 160) == .refusedProtectedTarget("outside_shared_window"))
@@ -1764,6 +1765,28 @@ extension PlacedWindow {
         #expect(focused.execute(.init(room_id: "room", surface_id: "shared", from_actor: "guest", stop_generation: 1,
                                      kind: "key_tap", key: "a")) == .executed(events: 2))
         #expect(poster.log.suffix(2).allSatisfy { $0.1 == .window(11, of: 100, at: shared.bounds) })
+    }
+
+    @Test func whatAFriendPressedComesUpAgainWhateverIsInFrontByThen() {
+        final class Front: @unchecked Sendable { var isProtected = false }
+        let poster = RecordingPoster(), front = Front()
+        let door = HostControlDoor(poster: poster, windows: { [.init(id: 11, pid: 100, bounds: CGRect(x: 0, y: 0, width: 100, height: 100), title: nil)] },
+                                   frontPID: { 100 }, displayBounds: { _ in CGRect(x: 0, y: 0, width: 100, height: 100) },
+                                   refusal: { _, _, _ in front.isProtected ? "protected" : nil })
+        door.activate(.init(roomID: "room", actorID: "guest", displayName: "Guest", surfaceID: "display",
+                            expiresAt: Date().addingTimeInterval(900), stopGeneration: 1), on: .display(5))
+        func input(_ kind: String, x: Double? = nil, key: String? = nil) -> HostControlExecutionResult {
+            door.execute(.init(room_id: "room", surface_id: "display", from_actor: "guest", stop_generation: 1,
+                               kind: kind, screen_x: x, screen_y: x.map { _ in 10 }, key: key))
+        }
+        #expect(input("mouse_down", x: 10) == .executed(events: 1))
+        #expect(input("key_down", key: "A") == .executed(events: 1))
+        front.isProtected = true
+        #expect(input("key_up", key: "a") == .executed(events: 1))
+        #expect(input("mouse_up", x: 50) == .executed(events: 1))
+        #expect(input("key_down", key: "b") == .refusedProtectedTarget("protected"))
+        #expect(poster.log.map { $0.0.kind } == [.mouseDown, .keyDown, .keyUp, .mouseUp])
+        #expect(poster.log.last?.0.x == 10)
     }
 
     @Test func displayControlStaysOnTheApprovedDisplay() {
@@ -1801,6 +1824,11 @@ extension PlacedWindow {
         let approving = Task { await controller.approvePendingControlRequest(now: now.addingTimeInterval(31)) }
         var events = entered.makeAsyncIterator()
         _ = await events.next()
+        // The same request over the second line changes nothing.
+        let first = controller.pendingControlRequest
+        controller.receiveControlRequest(roomID: "room", actorID: "guest", displayName: "Guest", peerKey: nil,
+                                         surfaceID: "first", now: now.addingTimeInterval(5))
+        #expect(controller.pendingControlRequest == first)
         controller.receiveControlRequest(roomID: "room", actorID: "guest", displayName: "Guest", peerKey: nil,
                                          surfaceID: "second", now: now)
         answerSink.yield(true)

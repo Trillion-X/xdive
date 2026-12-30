@@ -1090,6 +1090,8 @@ final class LiveSurfaceShareController: ObservableObject {
         now: Date = Date()
     ) {
         guard !isStopping, !isControlLocked, controlSurface(roomID, surfaceID) != nil else { return }
+        // One request comes over the room and over the direct line. The second one mustn't take back a yes that is under way.
+        if let now = pendingControlRequest, now.roomID == roomID, now.actorID == actorID, now.surfaceID == surfaceID, now.peerKey == peerKey { return }
         let isKnown = peerKey.map { !$0.isEmpty && knownControlPeerKeys().contains($0) } ?? false
         pendingControlRequest = HostControlRequest(
             roomID: roomID,

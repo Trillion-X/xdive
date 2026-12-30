@@ -1333,34 +1333,12 @@ public final class HostControlDoor: @unchecked Sendable {
             if let x = event.x, let y = event.y {
                 let point = CGPoint(x: x, y: y)
                 let held = heldButtons[event.button]
-                let target: PostTarget
-                let caught: String?
-                if let windows = windows() {
-                    let hit = windows.first { $0.bounds.contains(point) }
-                    let why = hit.flatMap { refusal($0.pid, $0.title, $0.id) }
-                    switch surface {
-                    case .window(let id, let pid):
-                        let ordinary = windows.first { (0..<20).contains($0.layer) && $0.bounds.contains(point) }
-                        target = ordinary?.target ?? .system
-                        caught = why ?? (ordinary?.id == id && ordinary?.pid == pid
-                            ? refusal(pid, ordinary?.title, id) : "outside_shared_window")
-                        if caught != nil, event.kind == .mouseUp, let held,
-                           windows.first(where: { $0.id == id && $0.pid == pid })?.bounds.contains(point) == false {
-                            try releaseButton(event.button, held)
-                            return .executed(events: 1)
-                        }
-                    case .display(let id):
-                        target = .system
-                        caught = why ?? (displayBounds(id)?.contains(point) == true ? nil : "outside_shared_display")
-                    }
-                } else {
-                    return .refusedProtectedTarget("unknown_window")
-                }
+                let (target, caught) = place(point, on: surface)
                 if let caught {
-                    if combined, event.kind == .mouseDrag || event.kind == .mouseUp, let held {
-                        try releaseButton(event.button, held)
-                    }
-                    return .refusedProtectedTarget(caught)
+                    // What was pressed always comes up again, at the last place it was allowed.
+                    guard let held, event.kind == .mouseUp || combined && event.kind == .mouseDrag else { return .refusedProtectedTarget(caught) }
+                    try releaseButton(event.button, held)
+                    return event.kind == .mouseUp ? .executed(events: 1) : .refusedProtectedTarget(caught)
                 }
                 if event.kind == .mouseDrag || event.kind == .mouseUp {
                     guard held != nil else { return .invalidEvent("Mouse button is not held") }
@@ -1375,31 +1353,45 @@ public final class HostControlDoor: @unchecked Sendable {
                 default:
                     break
                 }
+            } else if event.kind == .keyUp, let index = heldKeys.firstIndex(where: { $0.key.caseInsensitiveCompare(event.key ?? "") == .orderedSame }) {
+                // A held key always comes up again where it went down, whatever is in front by now.
+                let held = heldKeys.remove(at: index)
+                try poster.post(OSEvent(.keyUp, key: held.key, flags: event.flags), to: held.target)
             } else {
-                guard let pid = frontPID() else { return .refusedProtectedTarget("unknown_front_app") }
-                if let why = refusal(pid, nil, nil) { return .refusedProtectedTarget(why) }
                 let target: PostTarget
                 switch surface {
                 case .display:
+                    guard let pid = frontPID() else { return .refusedProtectedTarget("unknown_front_app") }
+                    if let why = refusal(pid, nil, nil) { return .refusedProtectedTarget(why) }
                     target = .system
-                case .window(let id, let owner):
-                    guard pid == owner, focusedWindow(pid) == id, let window = windows()?.first(where: { $0.id == id && $0.pid == pid }),
-                          frontPID() == pid else { return .refusedProtectedTarget("shared_window_not_focused") }
+                case .window(let id, let pid):
+                    // The keys go to this app alone, so the person can go on in another one meanwhile.
+                    guard focusedWindow(pid) == id, let window = windows()?.first(where: { $0.id == id && $0.pid == pid }) else {
+                        return .refusedProtectedTarget("shared_window_not_focused")
+                    }
                     if let why = refusal(pid, window.title, id) { return .refusedProtectedTarget(why) }
                     target = window.target
                 }
                 try poster.post(event, to: target)
-                if let key = event.key {
-                    if event.kind == .keyDown, !heldKeys.contains(where: { $0.key == key }) {
-                        heldKeys.append((key, target))
-                    } else if event.kind == .keyUp {
-                        heldKeys.removeAll { $0.key == key }
-                    }
-                }
+                if event.kind == .keyDown, let key = event.key, !heldKeys.contains(where: { $0.key == key }) { heldKeys.append((key, target)) }
             }
             return .executed(events: 1)
         } catch {
             return .invalidEvent(error.localizedDescription)
+        }
+    }
+
+    /// Where a pointer event goes, and why it may not.
+    private func place(_ point: CGPoint, on surface: Surface) -> (PostTarget, String?) {
+        guard let windows = windows() else { return (.system, "unknown_window") }
+        let why = windows.first { $0.bounds.contains(point) }.flatMap { refusal($0.pid, $0.title, $0.id) }
+        switch surface {
+        case .window(let id, let pid):
+            guard let top = windows.first(where: { (0..<20).contains($0.layer) && $0.bounds.contains(point) }),
+                  top.id == id, top.pid == pid else { return (.system, why ?? "outside_shared_window") }
+            return (top.target, why ?? refusal(pid, top.title, id))
+        case .display(let id):
+            return (.system, why ?? (displayBounds(id)?.contains(point) == true ? nil : "outside_shared_display"))
         }
     }
 
