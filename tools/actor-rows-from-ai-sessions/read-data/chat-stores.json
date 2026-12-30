@@ -116,8 +116,10 @@
         "  SELECT x.turn_item_id FROM orchestration_v2_projection_turn_items x WHERE x.run_id = r.run_id",
         "    AND x.type NOT IN ('user_message', 'checkpoint', 'system_notice', 'notification', 'handoff', 'run_interrupt_request', 'run_interrupt_result')",
         "  ORDER BY x.ordinal DESC LIMIT 1)",
-        "WHERE t.deleted_at IS NULL AND t.archived_at IS NULL",
-        "  AND ((r.completed_at IS NULL AND r.status <> 'queued') OR r.completed_at > :recent)",
+        "WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND r.run_id IN (",
+        "  SELECT run_id FROM orchestration_v2_projection_runs WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND status <> 'queued' AND completed_at IS NULL",
+        "  UNION ALL SELECT f.run_id FROM orchestration_v2_projection_threads c CROSS JOIN orchestration_v2_projection_runs f ON f.thread_id = c.thread_id",
+        "    WHERE c.project_id IN (SELECT DISTINCT project_id FROM orchestration_v2_projection_threads) AND c.updated_at > :recent AND f.completed_at > :recent)",
         "ORDER BY r.requested_at"
       ],
       "record": {

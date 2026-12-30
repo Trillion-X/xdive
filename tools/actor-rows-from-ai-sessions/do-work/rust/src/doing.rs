@@ -1078,6 +1078,38 @@ mod tests {
         request(home, json!({ "stores": [{ "id": "s", "id_is": "S_ID", "file": "~/s.db", "doing": ["SELECT * FROM t WHERE at > :recent OR state = 'working'"], "kinds": { "cmd": "command", "dyn": "tool" } }] }))
     }
 
+    /// T3 Code keeps every run there ever was, 19,000 after a few weeks, and it is asked once a second.
+    #[test]
+    fn t3_code_is_asked_without_reading_every_run() {
+        let home = tempfile::tempdir().unwrap();
+        let (file, now, before) = (home.path().join("t3.db"), iso_ms(NOW - 500), iso_ms(NOW - 3_600_000));
+        store::make(&file, &format!("
+            CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id, title, default_provider, updated_at, archived_at, deleted_at, payload_json);
+            CREATE INDEX threads_project_updated ON orchestration_v2_projection_threads(project_id, updated_at);
+            CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY, thread_id, ordinal, status, requested_at, completed_at);
+            CREATE INDEX runs_thread_ordinal ON orchestration_v2_projection_runs(thread_id, ordinal);
+            CREATE INDEX runs_recovery ON orchestration_v2_projection_runs(status, thread_id) WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting');
+            CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY, run_id, ordinal, type, status, updated_at, payload_json);
+            CREATE INDEX items_run_ordinal ON orchestration_v2_projection_turn_items(run_id, ordinal);
+            CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id TEXT PRIMARY KEY, thread_id, last_run_ordinal, payload_json);
+            CREATE INDEX provider_threads_thread ON orchestration_v2_projection_provider_threads(thread_id);
+            CREATE TABLE orchestration_v2_projection_runtime_requests(request_id TEXT PRIMARY KEY, thread_id, status);
+            CREATE INDEX requests_thread_status ON orchestration_v2_projection_runtime_requests(thread_id, status);
+            INSERT INTO orchestration_v2_projection_threads VALUES ('works','p','','codex','{before}',NULL,NULL,'{{}}'), ('ended','p','','codex','{now}',NULL,NULL,'{{}}'),
+              ('waits','p','','codex','{now}',NULL,NULL,'{{}}'), ('long-ago','q','','codex','{before}',NULL,NULL,'{{}}'), ('put-away','q','','codex','{now}','{now}',NULL,'{{}}');
+            INSERT INTO orchestration_v2_projection_runs VALUES ('1','works',1,'running','{before}',NULL), ('2','ended',1,'completed','{before}','{before}'), ('3','ended',2,'completed','{before}','{now}'),
+              ('4','waits',1,'queued','{now}',NULL), ('5','long-ago',1,'completed','{before}','{before}'), ('6','put-away',1,'running','{now}',NULL);"));
+        let t3 = Places::shipped().stores.iter().find(|store| store.id == "t3-code").unwrap().doing.join("\n");
+        let recent = iso_ms(NOW - 15_000);
+        let rows = ask_store(&file, &t3, &recent).unwrap();
+        let mut who: Vec<(&str, &str)> = rows.iter().map(|row| (row["id"].as_str(), row["state"].as_str())).collect();
+        who.sort();
+        assert_eq!(who, [("ended", "finished"), ("works", "working")]);
+        let steps = store::ask(&file, &format!("EXPLAIN QUERY PLAN {t3}"), &[(":recent", &recent)]).unwrap();
+        let whole: Vec<&String> = steps.iter().map(|step| &step["detail"]).filter(|step| step.starts_with("SCAN") && !step.contains("COVERING INDEX")).collect();
+        assert!(whole.is_empty(), "read as a whole: {whole:?}");
+    }
+
     #[test]
     fn a_store_says_who_is_at_work_and_on_what() {
         let home = tempfile::tempdir().unwrap();
