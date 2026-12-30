@@ -277,6 +277,22 @@ import XdiveRoomKit
         }
     }
 
+    /// A wide control beside a long name left the name one word a line. It stands under the name instead.
+    @Test @MainActor
+    func aWideControlGoesUnderANameThatHasNoRoomBesideIt() {
+        func height(_ title: String, in width: CGFloat) -> CGFloat {
+            let row = SettingsRow(title: title, help: SettingsHelpCatalog.inputMode) {
+                ModeSegments(mode: .constant(.background), driveAllowed: true)
+            }
+            return NSHostingController(rootView: row).sizeThatFits(in: CGSize(width: width, height: 10_000)).height
+        }
+        let oneLine = height("Mode", in: 700)
+        #expect(height("Mode", in: 483) == oneLine)
+        #expect(height("How they click and type", in: 700) == oneLine)
+        let under = height("How they click and type", in: 483)
+        #expect(under > oneLine && under < oneLine + 36, "one line of words with the control under it, not \(under)")
+    }
+
     // MARK: - 6. Native macOS 26 Tahoe Settings Window Chrome, Back/Forward Stack & Zero Row Hover
 
     @MainActor
