@@ -671,9 +671,9 @@ import WebKit
         }
         ctrl.rebuild(on: [DrawingPage.left], service: { service.url })
         let web = try #require(ctrl.hostedWebViews.first)
+        ctrl.isPressed = { [weak web] in web?.url?.scheme == "http" } // you begin your line as soon as the page is on its way, however busy the Mac is
         try await hears(web)
         for _ in 0..<800 where web.url?.scheme != "http" { try await Task.sleep(for: .milliseconds(10)) }
-        ctrl.isPressed = { true }
         try await Task.sleep(for: .seconds(1.5))
         #expect(try await web.evaluateJavaScript("location.protocol") as? String == "file:", "not in the middle of a line")
         _ = try await web.evaluateJavaScript("window.xdiveLayerBridge.save([{ path: '/api/marks', method: 'POST', body: { id: 'line-1', made_by: 'actor:human', body: {} } }])")
