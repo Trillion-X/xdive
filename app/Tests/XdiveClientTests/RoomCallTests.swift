@@ -1510,19 +1510,34 @@ extension ComputerAudioCaptureTests {
         let room = MemoryRoom(), listener = try Friend("guest", room), sharer = try Friend("host", room)
         let sender = sharer.sender, receiver = listener.sender
         defer { sender.stop(); receiver.stop() }
-        sender.makeComputerAudio = { _ in SilentComputer() }
+        let source = SilentComputer()
+        sender.makeComputerAudio = { _ in source }
+        var heard: Data?
+        receiver.receiveComputerAudio = { _, frame in heard = frame }
         try #require(await comes { sender.hasCompany && receiver.hasCompany })
         await sender.startComputerAudio()
         try #require(await comes { sender.computerSound == .sharing })
         let link = try #require(receiver.links["host"])
         for leave in [true, false] {
+            // The sender can be open before the receiver handles didOpen.
+            let frame = Data(repeating: leave ? 1 : 2, count: ComputerAudioCapture.format.bytesPerChunk)
+            try #require(await comes {
+                if heard == frame { return true }
+                source.emit?(frame)
+                return false
+            })
+            let old = try #require(link.incomingSound)
+            try #require(link.advertisedSound && old.readyState == .open)
             if leave { room.leave("host", for: "guest") }
             else { room.restrictToWatching("host", for: "guest") }
             try #require(await comes { link.incomingSound == nil })
             receiver.tick()
             #expect(!link.advertisedSound)
+            heard = nil
+            receiver.hearComputer(link, old, frame) // A frame queued before permission changed.
+            #expect(heard == nil)
             room.announce("host", to: "guest")
-            try #require(await comes { link.incomingSound?.readyState == .open && link.advertisedSound })
+            try #require(await comes { link.incomingSound !== old && link.incomingSound?.readyState == .open && link.advertisedSound })
         }
     }
 
@@ -1587,10 +1602,12 @@ extension ComputerAudioCaptureTests {
         try #require(await comes { sender.computerSound == .sharing })
         let link = try #require(sender.links["guest"])
         let old = try #require(link.outgoingSound)
-        friend.sender.links["host"]?.stopHearingComputer()
+        try #require(await comes { friend.sender.links["host"]?.incomingSound?.readyState == .open })
+        let listener = try #require(friend.sender.links["host"])
+        listener.stopHearingComputer()
         try #require(await comes { link.outgoingSound == nil && sender.computerSound == .waiting })
         friend.sender.tell(["type": ComputerAudioCapture.channel], to: "host")
-        try #require(await comes { sender.computerSound == .sharing })
+        try #require(await comes { sender.computerSound == .sharing && listener.incomingSound?.readyState == .open })
         link.dataChannelDidChangeState(old)
         await Task.yield()
         #expect(link.outgoingSound != nil && link.outgoingSound !== old)

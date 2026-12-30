@@ -99,8 +99,9 @@ private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
     var ways: [String: Any] = [:]
     /// How long the answer to a join takes.
     var joinTakes = 0.0
-    private var tell: @Sendable (String, [String: Any]) -> Void = { _, _ in }
-    var say: @Sendable (String, [String: Any]) -> Void { lock.withLock { tell } }
+    private var tell: (@Sendable (String, [String: Any]) -> Void)?
+    var listening: Bool { lock.withLock { tell != nil } }
+    func say(_ name: String, _ data: [String: Any]) { lock.withLock { tell }?(name, data) }
 
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
         let shouldFailJoin: Bool = lock.withLock {
@@ -646,7 +647,9 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     let sender = RoomVideoSender(captureBackend: capture, room: room)
     let link = try RoomFragmentLink.parse("https://room.example/r/room-1#t=pass&k=\(vectorRootKey)")
     sender.join(link, onStopped: { _ in })
-    #expect(await roomSettles { sender.ready })
+    defer { sender.stop() }
+    // A legacy join can be ready before readEvents installs the snapshot callback.
+    try #require(await roomSettles { sender.ready && room.listening })
     #expect(sender.mayPoint)
 
     // Host changed ACL during a network break: the guest learns it from room.snapshot on reconnect.
@@ -665,7 +668,6 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
         ],
     ])
     #expect(await roomSettles { sender.mayPoint })
-    sender.stop()
 }
 
 /// A guest who may draw shares screens of their own. Each one ends by itself, and the call goes on.
