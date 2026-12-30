@@ -128,8 +128,12 @@ import XdiveCore
             let web = try #require(stage.live.first?.webView)
             // colorAt calls every colour a calibrated one, whatever the picture says. So the picture is sRGB first, and its numbers are read as they are.
             var bits = try #require(try await Self.shot(web, as: "real-still-\(nth)").converting(to: .sRGB, renderingIntent: .default))
-            // A Mac without a graphics chip, as GitHub's are, needs longer until the picture is painted.
-            for _ in 0..<12 where expected != nil && (bits.colorAt(x: bits.pixelsWide / 2, y: bits.pixelsHigh / 2)?.alphaComponent ?? 0) < 0.98 {
+            // A Mac without a graphics chip, as GitHub's are, needs longer until the picture is painted, or the one before has faded.
+            func isThere() -> Bool {
+                let seen = bits.colorAt(x: bits.pixelsWide / 2, y: bits.pixelsHigh / 2)?.alphaComponent ?? 0
+                return expected == nil ? seen < 0.01 : seen > 0.98
+            }
+            for _ in 0..<12 where !isThere() {
                 try? await Task.sleep(for: .milliseconds(200))
                 bits = try #require(try await Self.shot(web, as: "real-still-\(nth)").converting(to: .sRGB, renderingIntent: .default))
             }
