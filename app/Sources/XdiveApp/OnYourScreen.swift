@@ -18,11 +18,11 @@ struct OnYourScreenPane: View {
 
     var body: some View {
         SettingsPaneScroll(pane: .screen, onCompactTitleChange: onCompactTitleChange) {
-            SettingsSection(title: "On your screen now") {
+            SettingsSection(title: "Drawings and stickers on screen") {
                 ForEach(things.people) { SomebodysThings(one: $0, things: things, isAlone: things.people.count == 1) }
                 if !things.showsEverybodys {
-                    SettingsRow(title: "Everybody else's drawings and stickers are hidden") {
-                        ScreenLookTactileButton(title: "Show them") { things.showEverybodys() }
+                    SettingsRow(title: "Some drawings and stickers are hidden") {
+                        ScreenLookTactileButton(title: "Show all drawings and stickers") { things.showEverybodys() }
                     }
                 } else if things.people.isEmpty {
                     nothing
@@ -81,7 +81,7 @@ private struct SomebodysThings: View {
         ) {
             HStack(spacing: ScreenLookControlMetrics.gap) {
                 if !isAlone || !things.showsEverybodys {
-                    ScreenLookTactileButton(title: one.isYou ? "Show only mine" : "Show only \(one.name)'s", variant: .subtle, isActive: !things.showsEverybodys && one.isShown) {
+                    ScreenLookTactileButton(title: things.showsEverybodys ? (one.isYou ? "Show only my drawings and stickers" : "Show only \(one.name)’s drawings and stickers") : "Show everyone’s drawings and stickers", variant: .subtle, isActive: !things.showsEverybodys && one.isShown) {
                         things.toggleOnly(one)
                     }
                 }

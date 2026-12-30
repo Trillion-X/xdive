@@ -7,7 +7,7 @@
     "show_all": "Show all {count}",
     "show_fewer": "Show fewer",
     "read_all": "Mark all as read",
-    "quiet_place_fallback": "Quiet",
+    "quiet_place_fallback": "Silent notifications",
     "ai_states": {
       "working": "Working",
       "idle": "Idle now",
