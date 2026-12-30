@@ -774,9 +774,7 @@ struct SettingsGeneralPane: View {
             ScreenLookSegmentedControl(
                 selection: Binding(
                     get: { capabilities.newAISortMode },
-                    set: { next in
-                        if !state.pressedByAnAI() { capabilities.setNewAISortMode(next) }
-                    }
+                    set: { capabilities.setNewAISortMode($0) }
                 ),
                 options: [
                     (.off, "Off"),
