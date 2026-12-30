@@ -4397,7 +4397,11 @@ final class AppState: ObservableObject {
         }
         let unreachable: Bool = if case .unreachable = status { true } else { audioWarningShowing }
         if unreachable { return .init(who: single.map { [$0.id] } ?? [], words: single.map { "\(ActiveActors.shortName(for: $0.name)) isn't answering" } ?? "Not answering", reach: .noAnswer) }
-        guard isHeard else { return .init(words: hearsSoon ?? "One moment…") }
+        guard isHeard else {
+            // On the cursor there is room for how far the download is, not for a whole sentence.
+            let far = hearsSoon.flatMap { $0.contains(" MB") ? $0.replacingOccurrences(of: " to hear you", with: "").replacingOccurrences(of: ". Or type…", with: "") : nil }
+            return .init(who: who.map(\.id), words: hearsSoon ?? "One moment…", reach: hearsSoon == nil ? .soon : .later, onCursor: far)
+        }
         if let one = single {
             let short = ActiveActors.shortName(for: one.name)
             let trouble: BuddyModel.Hears.Reach? = one.canHear == false && one.rests != true
@@ -4419,7 +4423,7 @@ final class AppState: ObservableObject {
 
     @MainActor private func expectDelivery(words: String, speaker: LiveTranscript.Speaker?) {
         cancelDeliveryWatchdog()
-        guard let hears = whoHearsHere, hears.isOpen, !hears.who.isEmpty else { return }  // xDive takes its time to think
+        guard isHeard, let hears = whoHearsHere, hears.isOpen, !hears.who.isEmpty else { return }  // xDive takes its time to think
         pendingVoiceTurn = (words, speaker, speakerFace(speaker?.name), hears.who.count == 1 ? hears.who[0] : nil)
         let timeout = hearsAnswerTimeout
         deliveryWatchdog = Task { @MainActor [weak self] in

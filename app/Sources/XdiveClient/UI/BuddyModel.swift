@@ -162,7 +162,8 @@ public final class BuddyModel: ObservableObject {
     @Published public private(set) var labelActor: ActorSeen?
     /// Who hears the person, in a few words.
     public struct Hears: Equatable, Sendable {
-        public enum Reach: Equatable, Sendable { case open, busy, noAnswer, closed }
+        /// `soon`: in a moment. `later`: something has to be fetched first. The microphone is open for both, and nobody hears them yet.
+        public enum Reach: Equatable, Sendable { case open, soon, later, busy, noAnswer, closed }
         public var who: [String]
         public var words: String
         public var onCursor: String
@@ -172,7 +173,7 @@ public final class BuddyModel: ObservableObject {
         public init(who: [String] = [], words: String, isOpen: Bool = true, reach: Reach? = nil, onCursor: String? = nil) {
             let resolved = reach ?? (isOpen ? .open : .closed)
             (self.who, self.words, self.reach) = (who, words, resolved)
-            self.onCursor = onCursor ?? (resolved == .open ? "Hears you" : resolved == .busy ? "Busy" : resolved == .noAnswer ? "Not answering" : "Nobody hears you")
+            self.onCursor = onCursor ?? (resolved == .open ? "Hears you" : resolved == .soon ? "Getting ready…" : resolved == .later ? "Can't hear you yet" : resolved == .busy ? "Busy" : resolved == .noAnswer ? "Not answering" : "Nobody hears you")
         }
     }
     /// A single turn in the listening bar. Only voice-gate notices go to the panel's `whoGotIt`.
@@ -226,7 +227,7 @@ public final class BuddyModel: ObservableObject {
     var showsHearsPill: Bool {
         guard let hears else { return false }
         if isPenOut { return true }
-        return hears.reach != .open && hearsCursorIDs.isEmpty
+        return hears.reach != .open && hears.reach != .soon && hearsCursorIDs.isEmpty
     }
     var showsPill: Bool { hears != nil ? (showsHearsPill || visible && state == .error && confirm == nil) : visible }
     /// Active turn ID mirrored from service stream (if any) so floating pill Stop cancels it cleanly.

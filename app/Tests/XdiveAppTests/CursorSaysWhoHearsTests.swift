@@ -269,6 +269,24 @@ import Testing
         #expect(model.hears?.reach == .noAnswer && model.hears?.onCursor == "Not answering")
     }
 
+    /// The first click on an AI opens the microphone, and what turns sound into words may still be loading. The cursor says so until somebody hears them.
+    @Test func theCursorSaysThatItGetsReady() {
+        let stage = Stage()
+        let state = stage.state, model = state.overlay.model
+        #expect(model.hears?.onCursor == "Hears you")
+        func isReady(_ ready: Bool) {
+            state.handleRawSessionEnvelope(Envelope(type: "audio.mode.updated", ts: 0, data: ["mode": .string("turn_talk"), "ready": .bool(ready)]))
+            state.showWhoHears()
+        }
+        isReady(false)
+        #expect(model.hears?.who == ["ada"] && model.hears?.reach == .soon && model.hears?.onCursor == "Getting ready…")
+        #expect(model.hearsCursorIDs == [stage.adaCursor?.id].compactMap { $0 } && !model.showsHearsPill)
+        isReady(true)
+        #expect(model.hears?.reach == .open && model.hears?.onCursor == "Hears you")
+        let later = BuddyModel.Hears(who: ["ada"], words: "To hear you, xdive needs Wi-Fi once. Or type…", reach: .later)
+        #expect(later.isOpen && later.onCursor == "Can't hear you yet")
+    }
+
     @Test func whatXdiveTookCareOfItselfIsNoMissedSentence() async throws {
         let stage = Stage()
         let state = stage.state, model = state.overlay.model
