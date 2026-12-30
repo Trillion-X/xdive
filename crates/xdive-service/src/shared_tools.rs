@@ -1667,7 +1667,8 @@ pub fn run_chat_completions_turn_with_tools(
             "POST",
             &body,
             &header_refs,
-            Duration::from_secs(60),
+            // Whoever asks waits longer than the model on this Mac may take, or its first answer is lost.
+            crate::litert_coreai::ANSWERS_WITHIN + Duration::from_secs(10),
         )
         .map_err(|err| ChatTurnError {
             why: match err {

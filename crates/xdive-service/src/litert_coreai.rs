@@ -32,6 +32,8 @@ pub const LITERT_LIB_FILENAME: &str = "liblitert-lm.dylib";
 pub const LITERT_DISPATCH_FILENAME: &str = "libLiteRtDispatch_AppleCoreAI.dylib";
 pub const DEFAULT_MAX_NUM_TOKENS: i32 = 4096;
 pub const DEFAULT_STREAM_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest a written answer may take. The first one also loads the model, which took 99 seconds on a busy Mac.
+pub const ANSWERS_WITHIN: Duration = Duration::from_secs(150);
 pub const DEFAULT_ACTION_ROUTE_PREFIX: &str =
     "You route macOS user requests to one action: click, type, press, scroll, open, answer.\n";
 
@@ -1695,7 +1697,7 @@ impl LiteRtHandle {
             reply,
         })
         .map_err(|_| "LiteRT worker thread stopped".to_string())?;
-        rx.recv_timeout(Duration::from_secs(100))
+        rx.recv_timeout(ANSWERS_WITHIN)
             .map_err(|why| format!("Voice worker: {why}"))?.map(|(text, _)| text)
     }
 
