@@ -3234,7 +3234,7 @@ mod tests {
         let beside = |exe| built_beside(Path::new(exe)).and_then(Path::to_str);
         assert_eq!(beside("/t/debug/deps/service-1a2b"), Some("/t/debug"));
         assert_eq!(beside("/t/debug/build/xdive-service/1a2b/out/service-1a2b"), Some("/t/debug"));
-        for finished in ["/Applications/xdive.app/Contents/MacOS/xdive-service", "/t/debug/xdive-service", "/home/out/xdive-service"] {
+        for finished in ["/Applications/xdive.app/Contents/MacOS/xdive-service", "/t/debug/xdive-service", "/opt/out/xdive-service"] {
             assert_eq!(beside(finished), None, "{finished}");
         }
     }
