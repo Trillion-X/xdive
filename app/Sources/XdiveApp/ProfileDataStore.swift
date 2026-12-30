@@ -865,13 +865,44 @@ final class ToolRulesStore: ObservableObject {
     }
 }
 
-// MARK: - Voice Quiet Mode
+// MARK: - Capabilities Preferences (Voice Quiet Mode & New-Chat Auto-Sort)
+
+/// Who is allowed to sort new chats into folders (`new_ais_are_sorted_by` in `capabilities-settings.json`).
+/// The person sets it, or an AI they let edit the list. The service refuses every other one.
+enum NewAISortMode: Equatable, Hashable {
+    case off
+    case eachOwnProvider
+    case onlyProgram(String)
+
+    static let defaultOnlyProgram = "claude-code"
+
+    static func fromJSON(_ raw: Any?) -> NewAISortMode {
+        if let flag = raw as? Bool {
+            return flag ? .eachOwnProvider : .off
+        }
+        if let named = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !named.isEmpty {
+            return .onlyProgram(named)
+        }
+        return .off
+    }
+
+    var jsonValue: Any {
+        switch self {
+        case .off: return false
+        case .eachOwnProvider: return true
+        case .onlyProgram(let program):
+            let trimmed = program.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? false : trimmed
+        }
+    }
+}
 
 @MainActor
 final class CapabilitiesSettingsStore: ObservableObject {
     typealias ControlTransport = @Sendable ([String: Any]) async throws -> [String: Any]
 
     @Published var livestreamCameraQuietMode: Bool
+    @Published var newAISortMode: NewAISortMode
 
     /// What wasn't saved, in words for the person.
     @Published var problem: String?
@@ -895,30 +926,51 @@ final class CapabilitiesSettingsStore: ObservableObject {
 
         let saved = Self.saved(at: fileURL)
         livestreamCameraQuietMode = saved["livestream_camera_quiet_mode"] as? Bool ?? true
+        newAISortMode = NewAISortMode.fromJSON(saved["new_ais_are_sorted_by"])
     }
 
     func setLivestreamQuietMode(_ enabled: Bool) {
         let before = livestreamCameraQuietMode
         livestreamCameraQuietMode = enabled
         problem = nil
-        guard write() else { return putBack(before) }
+        guard write() else { return putBackLivestream(before) }
         guard let transport else { return }
-        saves.save(back: { [weak self] in self?.putBack(before) }) { [weak self] in
+        saves.save(back: { [weak self] in self?.putBackLivestream(before) }) { [weak self] in
             guard let self else { return true }
-            let answer = try? await transport(["op": "capabilities_set_preferences"].merging(self.settings) { _, new in new })
+            let answer = try? await transport(["op": "capabilities_set_preferences", "livestream_camera_quiet_mode": self.livestreamCameraQuietMode])
             return answer != nil && answer?["ok"] as? Bool != false
         }
     }
 
-    private func putBack(_ before: Bool) {
+    func setNewAISortMode(_ mode: NewAISortMode) {
+        let before = newAISortMode
+        newAISortMode = mode
+        problem = nil
+        guard write() else { return putBackSortMode(before) }
+        guard let transport else { return }
+        saves.save(back: { [weak self] in self?.putBackSortMode(before) }) { [weak self] in
+            guard let self else { return true }
+            let answer = try? await transport(["op": "capabilities_set_preferences", "new_ais_are_sorted_by": self.newAISortMode.jsonValue])
+            return answer != nil && answer?["ok"] as? Bool != false
+        }
+    }
+
+    private func putBackLivestream(_ before: Bool) {
         livestreamCameraQuietMode = before
         _ = write()
         problem = AppState.notSaved
     }
 
-    private var settings: [String: Bool] {
+    private func putBackSortMode(_ before: NewAISortMode) {
+        newAISortMode = before
+        _ = write()
+        problem = AppState.notSaved
+    }
+
+    private var settings: [String: Any] {
         [
             "livestream_camera_quiet_mode": livestreamCameraQuietMode,
+            "new_ais_are_sorted_by": newAISortMode.jsonValue,
         ]
     }
 

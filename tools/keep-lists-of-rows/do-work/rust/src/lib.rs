@@ -202,6 +202,8 @@ struct List {
 struct Edit {
     heads: BTreeMap<String, Option<Head>>,
     rows: BTreeMap<(String, String), Option<Row>>,
+    /// Rows (such as a holding folder made alongside other moves) that stay on undo if anything is still inside them.
+    keep_if_nonempty: BTreeSet<(String, String)>,
 }
 
 /// What one step did. Empty when nothing changed: then nothing was written and there is nothing to tell.
@@ -210,12 +212,15 @@ pub struct Changed {
     pub step: Option<i64>,
     pub by: String,
     pub says: String,
+    pub whose: String,
     pub lists: Vec<Value>,
     pub gone_lists: Vec<String>,
     pub rows: Vec<Value>,
     pub gone: Vec<Value>,
     /// The ids of the rows that `add`, `also` and `group` were about.
     pub made: Vec<String>,
+    /// `(list, key)` pairs whose rows actually changed in this step (used to track reverted/redone keys on undo/redo).
+    pub touched_keys: Vec<(String, String)>,
 }
 
 impl Changed {
@@ -254,6 +259,8 @@ enum How<'a> {
     Step(&'a str),
     /// Not something a person did, so not something to undo.
     Quiet,
+    /// Quietly added to an existing step's changes (keeping its words and number).
+    Join { step: i64, list: String, id: String },
     /// This step was taken back.
     Undid(i64),
     /// It was, and is done again.
@@ -542,7 +549,16 @@ impl Lists {
                 return Err(words(problem));
             }
         };
-        let mut changed = Changed { step, by: by.to_string(), says, ..Changed::default() };
+        let whose = match &how {
+            How::Step(whose) => (*whose).to_string(),
+            _ => String::new(),
+        };
+        let mut changed = Changed { step, by: by.to_string(), says, whose, ..Changed::default() };
+        for ((list, id), before) in &edit.rows {
+            if let Some(key) = self.row(list, id).and_then(|row| row.key.as_deref()).or_else(|| before.as_ref().and_then(|row| row.key.as_deref())) {
+                changed.touched_keys.push((list.clone(), key.to_string()));
+            }
+        }
         for list in edit.heads.keys() {
             match self.lists.get(list) {
                 Some(there) => changed.lists.push(there.head.shown(list)),
@@ -586,7 +602,12 @@ impl Lists {
             let rows: Vec<Value> = edit.rows.iter().map(|((list, id), before)| {
                 json!([list, id, before.as_ref().map(Row::values), self.row(list, id).map(Row::values)])
             }).collect();
-            json!({ "heads": heads, "rows": rows }).to_string()
+            let mut out = json!({ "heads": heads, "rows": rows });
+            if !edit.keep_if_nonempty.is_empty() {
+                let keep: Vec<Value> = edit.keep_if_nonempty.iter().map(|(list, id)| json!([list, id])).collect();
+                out["keep_if_nonempty"] = Value::Array(keep);
+            }
+            out.to_string()
         };
         // Taken back or done again, a step keeps its number, and next to it stands what turns it round once more.
         let turned = |n: &i64, from: &str, to: &str| {
@@ -597,6 +618,25 @@ impl Lists {
         };
         match how {
             How::Quiet => Ok(None),
+            How::Join { step, list, id } => {
+                let n = step.to_string();
+                if let Some(existing) = self.db.run("SELECT lists, changes FROM steps WHERE n = ?1", &[&n])?.into_iter().next() {
+                    let merged = self.merge_row_changes(&existing[1], edit, list, id);
+                    let mut touched = existing[0].clone();
+                    for item in edit.heads.keys().chain(edit.rows.keys().map(|(l, _)| l)) {
+                        let marker = format!("\n{item}\n");
+                        if !touched.contains(&marker) {
+                            if touched.is_empty() {
+                                touched.push('\n');
+                            }
+                            touched.push_str(item);
+                            touched.push('\n');
+                        }
+                    }
+                    self.db.run("UPDATE steps SET lists = ?1, changes = ?2 WHERE n = ?3", &[&touched, &merged, &n])?;
+                }
+                Ok(None)
+            }
             How::Undid(n) => turned(n, "steps", "undone").map(|_| None),
             How::Redid(n) => turned(n, "undone", "steps").map(|_| Some(*n)),
             How::Step(whose) => {
@@ -670,18 +710,100 @@ impl Lists {
         self.save(edit, "", String::new(), How::Quiet)
     }
 
+    fn merge_row_changes(&self, existing_json: &str, edit: &Edit, target_list: &str, target_id: &str) -> String {
+        let Ok(mut parsed) = serde_json::from_str::<Value>(existing_json) else {
+            return existing_json.to_string();
+        };
+        if !parsed["rows"].is_array() {
+            parsed["rows"] = Value::Array(Vec::new());
+        }
+        let rows = parsed["rows"].as_array_mut().expect("rows array");
+        for ((list, id), before) in &edit.rows {
+            let before_val = before.as_ref().map(Row::values).unwrap_or(Value::Null);
+            let after_val = self.row(list, id).map(Row::values).unwrap_or(Value::Null);
+            if let Some(entry) = rows.iter_mut().find(|entry| entry[0] == list.as_str() && entry[1] == id.as_str()) {
+                // Only advance `after` when nobody changed the row between the original step and now.
+                if entry[3] == before_val {
+                    entry[3] = after_val;
+                }
+            } else if list == target_list && id == target_id {
+                rows.push(json!([list, id, before_val, after_val]));
+            }
+        }
+        parsed.to_string()
+    }
+
+    /// Finds the newest undoable step that changed `starter`'s placement, and returns it only when `whose` made it and put `starter` in `group`.
+    fn step_that_placed(&self, list: &str, starter: &str, group: &str, whose: &str, same: &dyn Fn(&str) -> Option<String>) -> Option<i64> {
+        let starter_key = same(starter).unwrap_or_else(|| starter.to_string());
+        let (starter_id, starter_row) = self
+            .lists
+            .get(list)?
+            .rows
+            .iter()
+            .find(|(_, row)| !row.also && row.key.as_deref() == Some(starter_key.as_str()))?;
+        if starter_row.parent.as_deref() != Some(group) {
+            return None;
+        }
+        let inside = format!("\n{list}\n");
+        let found = self
+            .db
+            .run("SELECT n, whose, changes FROM steps WHERE instr(lists, ?1) > 0 ORDER BY n DESC", &[&inside])
+            .ok()?;
+        for step in found {
+            let Ok(changes) = serde_json::from_str::<Value>(&step[2]) else { continue };
+            let Some(entry) = changes["rows"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|entry| entry[0] == list && entry[1] == starter_id.as_str()))
+            else {
+                continue;
+            };
+            let before = Row::read(&entry[2]);
+            let after = Row::read(&entry[3]);
+            let before_place = before.as_ref().map(|r| (&r.parent, &r.order, r.pinned));
+            let after_place = after.as_ref().map(|r| (&r.parent, &r.order, r.pinned));
+            if before_place == after_place {
+                // Only non-placement fields (name, colour, folded) changed; keep looking for the placement step.
+                continue;
+            }
+            if step[1] != whose {
+                return None;
+            }
+            let after = after?;
+            if after.parent.as_deref() == Some(group)
+                && (&starter_row.parent, &starter_row.order, starter_row.pinned) == (&after.parent, &after.order, after.pinned)
+            {
+                return step[0].parse().ok();
+            }
+            return None;
+        }
+        None
+    }
+
     /// Who came by itself goes first into `group`, unless somebody gave it a place already, also one outside every group. It is
     /// nobody's step: there is nothing to take back.
     pub fn arrive(&mut self, key: &str, group: &str, ask: &Ask) -> Result<Changed, String> {
         let mut work = Step::new(self, ask);
-        let id = work.find(key)?;
-        let row = work.row(&id);
-        let is_also_somewhere = row.key.is_some() && work.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key);
-        if row.order.is_none() && !row.pinned && !is_also_somewhere && work.lists.row(ask.list, group).is_some_and(|row| row.key.is_none()) {
-            work.place(&[id], Some(group), false, 0);
-        }
+        let _ = work.arrive(key, group)?;
         let edit = std::mem::take(&mut work.edit);
         self.save(edit, "", String::new(), How::Quiet)
+    }
+
+    /// Like `arrive`, for a helper following `starter` into `group`. When `whose` placed `starter` into `group` in a step that
+    /// can still be undone, the helper joins that step's changes (keeping its words and number).
+    pub fn arrive_following(&mut self, key: &str, group: &str, starter: &str, whose: &str, ask: &Ask) -> Result<Changed, String> {
+        let step = self.step_that_placed(ask.list, starter, group, whose, ask.same);
+        let mut work = Step::new(self, ask);
+        let id = work.find(key)?;
+        if !work.arrive(key, group)? {
+            return Ok(Changed::default());
+        }
+        let edit = std::mem::take(&mut work.edit);
+        let how = match step {
+            Some(step) => How::Join { step, list: ask.list.to_string(), id },
+            None => How::Quiet,
+        };
+        self.save(edit, "", String::new(), how)
     }
 
     /// Takes back the newest step, or `step`; with `list`, the newest one that touched it. What somebody changed again
@@ -689,29 +811,35 @@ impl Lists {
     pub fn undo(&mut self, step: Option<i64>, list: Option<&str>, by: &str) -> Result<Changed, String> {
         let wanted = step.map(|step| step.to_string()).unwrap_or_default();
         let inside = list.map(|list| format!("\n{list}\n")).unwrap_or_default();
-        let found = self.db.run("SELECT n, says, changes FROM steps WHERE (?1 = '' OR n = CAST(?1 AS INTEGER)) AND (?2 = '' OR instr(lists, ?2) > 0) ORDER BY n DESC LIMIT 1", &[&wanted, &inside])
+        let found = self.db.run("SELECT n, whose, says, changes FROM steps WHERE (?1 = '' OR n = CAST(?1 AS INTEGER)) AND (?2 = '' OR instr(lists, ?2) > 0) ORDER BY n DESC LIMIT 1", &[&wanted, &inside])
             .map_err(words)?;
         let Some(found) = found.into_iter().next() else {
             return Err(if step.is_some() { "That step is no longer kept." } else { "There is nothing to undo." }.to_string());
         };
         let n: i64 = found[0].parse().map_err(|_| "That step can't be read.")?;
-        self.turn(&found[2], by, format!("{by} undid: {}", found[1]), How::Undid(n))
+        self.turn(&found[3], by, format!("{by} undid: {}", found[2]), &found[1], How::Undid(n))
     }
 
     /// Does a step again that was taken back. It is the same step as before, and can be taken back again.
     pub fn redo(&mut self, step: i64, by: &str) -> Result<Changed, String> {
-        let found = self.db.run("SELECT says, changes FROM undone WHERE n = ?1", &[&step.to_string()]).map_err(words)?;
+        let found = self.db.run("SELECT whose, says, changes FROM undone WHERE n = ?1", &[&step.to_string()]).map_err(words)?;
         let Some(found) = found.into_iter().next() else { return Err("That step can't be done again.".to_string()) };
-        self.turn(&found[1], by, found[0].clone(), How::Redid(step))
+        self.turn(&found[2], by, found[1].clone(), &found[0], How::Redid(step))
     }
 
     /// Gives everything in `changes` back what it had before them.
-    fn turn(&mut self, changes: &str, by: &str, says: String, how: How) -> Result<Changed, String> {
+    fn turn(&mut self, changes: &str, by: &str, says: String, whose: &str, how: How) -> Result<Changed, String> {
         let changes: Value = serde_json::from_str(changes).map_err(|_| "That step can't be read.")?;
         let none = Vec::new();
         let heads: Vec<(&str, Option<Head>, Option<Head>)> = changes["heads"].as_array().unwrap_or(&none).iter()
             .filter_map(|change| Some((change[0].as_str()?, Head::read(&change[1]), Head::read(&change[2])))).collect();
-        let mut edit = Edit::default();
+        let keep_if_nonempty: BTreeSet<(String, String)> = changes["keep_if_nonempty"]
+            .as_array()
+            .unwrap_or(&none)
+            .iter()
+            .filter_map(|item| Some((item[0].as_str()?.to_string(), item[1].as_str()?.to_string())))
+            .collect();
+        let mut edit = Edit { keep_if_nonempty: keep_if_nonempty.clone(), ..Edit::default() };
         for (list, before, _) in &heads {
             if let (Some(before), false) = (before, self.lists.contains_key(*list)) {
                 self.set_head(&mut edit, list, Some(before.clone()));
@@ -790,14 +918,21 @@ impl Lists {
             }
         }
         // What the step made goes last, so what it took in has left first. What came into it since moves up.
-        // Remove the extra places first. A later one may still need the original top row.
-        made.sort_by_key(|(list, id)| !self.row(list, id).is_some_and(|row| row.also));
+        // Remove the extra places first, then keyed rows, then groups (so a holding folder sees whether anything stayed).
+        made.sort_by_key(|(list, id)| {
+            let row = self.row(list, id);
+            (!row.is_some_and(|row| row.also), row.is_none_or(|row| row.key.is_none()))
+        });
         for (list, id) in made {
             let ask = Ask { list: &list, by, whose: "", present: &[], same: &|_| None, label: "", room: None };
             let mut work = Step::new(self, &ask);
             work.edit = std::mem::take(&mut edit);
             let row = work.row(&id);
-            if !row.also && row.key.is_some() && work.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key) {
+            let has_children = row.key.is_none()
+                && work.rows().into_iter().flatten().any(|(_, other)| other.parent.as_deref() == Some(id.as_str()));
+            if has_children && keep_if_nonempty.contains(&(list.clone(), id.clone())) {
+                // Keep a holding folder when something else is still inside it.
+            } else if !row.also && row.key.is_some() && work.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key) {
                 work.put(&id, Row { key: row.key, ..Row::default() });
             } else {
                 work.lift(&id, true);
@@ -818,7 +953,9 @@ impl Lists {
                 self.set_head(&mut edit, list, before.clone());
             }
         }
-        self.save(edit, by, says, how)
+        let mut changed = self.save(edit, by, says, how)?;
+        changed.whose = whose.to_string();
+        Ok(changed)
     }
 
     /// Every list, in order.
@@ -1159,6 +1296,24 @@ impl<'a> Step<'a> {
     /// The list as it reads with what this step did so far.
     pub fn show(&self) -> Vec<Value> {
         self.lists.show(self.ask.list, self.ask.present, self.ask.same)
+    }
+
+    /// Marks a row created in this step so undoing the step leaves it in place when anything is still inside it.
+    pub fn keep_if_nonempty(&mut self, id: &str) {
+        self.edit.keep_if_nonempty.insert((self.ask.list.to_string(), id.to_string()));
+    }
+
+    /// Who came by itself goes first into `group`, unless somebody gave it a place already, also one outside every group.
+    /// Returns whether it was placed.
+    pub fn arrive(&mut self, key: &str, group: &str) -> Result<bool, String> {
+        let id = self.find(key)?;
+        let row = self.row(&id);
+        let is_also_somewhere = row.key.is_some() && self.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key);
+        if row.order.is_none() && !row.pinned && !is_also_somewhere && self.lists.row(self.ask.list, group).is_some_and(|row| row.key.is_none()) {
+            self.place(&[id], Some(group), false, 0);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Runs a verb of `change`. Gives the sentence without who, and the ids of what was added.

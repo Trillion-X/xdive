@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::TryLockError;
 
 pub const CHANGED: &str = "lists:changed";
+pub const GAP_DETECTED: &str = "lists:gap_detected";
 const FILE: &str = "lists.sqlite";
 /// The AIs of all rooms. A room's are `ais-<room>`.
 const ALL: &str = "ais";
@@ -225,7 +226,19 @@ pub(crate) fn op(state: &ServiceState, op: &str, req: &Map<String, Value>, clien
                 }
             }
             let list = head.unwrap_or_else(|| json!({ "id": id, "label": label, "room": room }));
-            return Ok(json!({ "ok": true, "list": list, "rows": rows, "lists": lists.lists(), "steps": lists.steps(), "problem": lists.problem() }));
+            let open_gap_count = arrive::read_gaps(state).iter().filter(|gap| gap.status == "open" && gap.list == id).count();
+            let unsorted_group_id = arrive::find_unsorted_folder_for_list(state, &id, &rows).map(|(uid, _)| uid);
+            return Ok(json!({
+                "ok": true,
+                "list": list,
+                "rows": rows,
+                "lists": lists.lists(),
+                "steps": lists.steps(),
+                "problem": lists.problem(),
+                "open_gap_count": open_gap_count,
+                "unsorted_group_id": unsorted_group_id,
+                "sorting_on": arrive::is_sorting_on(state),
+            }));
         }
         "undo" => lists.undo(args["step"].as_i64(), named.as_deref(), &by),
         "redo" => args["step"].as_i64().ok_or_else(|| "Say which step.".to_string()).and_then(|step| lists.redo(step, &by)),
@@ -245,11 +258,60 @@ pub(crate) fn op(state: &ServiceState, op: &str, req: &Map<String, Value>, clien
     if verb == "undo" || verb == "redo" {
         tell(state, &lists.rekey(None, &same).map_err(ServiceError::Internal)?);
     }
+    let unsorted_after: Vec<(String, Option<String>)> = if (verb == "undo" || verb == "redo") && changed.whose == arrive::WHOSE {
+        let touched_lists: std::collections::BTreeSet<String> = changed.touched_keys.iter().map(|(list, _)| list.clone()).collect();
+        touched_lists
+            .into_iter()
+            .map(|list_id| {
+                let rows = lists.show(&list_id, &[], &same);
+                let uid = arrive::find_unsorted_folder_for_list(state, &list_id, &rows).map(|(uid, _)| uid);
+                (list_id, uid)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    drop(held);
+    if !unsorted_after.is_empty() {
+        if verb == "undo" {
+            arrive::on_sort_undone(state, &changed.touched_keys, &unsorted_after);
+        } else {
+            arrive::on_sort_redone(state, &changed.touched_keys, &changed.rows, &unsorted_after);
+        }
+    }
     let mut reply = changed.json();
     reply["ok"] = json!(true);
     reply["list"] = json!(id);
     reply["made"] = json!(changed.made);
     Ok(reply)
+}
+
+/// Read-only view of open BLAKE3 (`1f:<hex>`) content-identity domain gaps (zero plaintext titles) and the “Not sorted yet” group id.
+pub(crate) fn gaps(state: &ServiceState, req: &Map<String, Value>) -> Result<Value, ServiceError> {
+    let args = Value::Object(req.clone());
+    let id = named_list(&args).unwrap_or_else(|| room_list(&room_in_use(state)));
+    let open_gaps: Vec<arrive::GapRecord> = arrive::read_gaps(state)
+        .into_iter()
+        .filter(|gap| gap.status == "open" && gap.list == id)
+        .collect();
+    let unsorted_group_id = {
+        let mut held = state.lists.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_none() && !state.data_dir_resolved().join(FILE).exists() {
+            None
+        } else {
+            opened(state, &mut held)
+                .ok()
+                .and_then(|open| arrive::find_unsorted_folder_for_list(state, &id, &open.lists.show(&id, &[], &|_| None)))
+                .map(|(uid, _)| uid)
+        }
+    };
+    Ok(json!({
+        "ok": true,
+        "list": id,
+        "open_count": open_gaps.len(),
+        "unsorted_group_id": unsorted_group_id,
+        "gaps": open_gaps,
+    }))
 }
 
 #[cfg(test)]

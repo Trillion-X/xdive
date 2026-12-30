@@ -514,6 +514,7 @@ fn dispatch_op_inner(
         "lists_show" | "lists_add" | "lists_also" | "lists_move" | "lists_name" | "lists_colour" | "lists_icon"
         | "lists_says" | "lists_place" | "lists_picture"
         | "lists_fold" | "lists_pin" | "lists_close" | "lists_group" | "lists_ungroup" | "lists_remove" | "lists_undo" | "lists_redo" => crate::lists::op(state, op, req, client),
+        "lists_gaps" => crate::lists::gaps(state, req),
         "organize" => crate::lists::organize(state, req, client),
         "rooms_list" => Ok(state.list_rooms_payload()),
         "room_create" => state.create_or_activate_room(req),
@@ -1469,7 +1470,13 @@ fn dispatch_op_inner(
             Ok(state.unkick_actor(req))
         }
         "kicked_actors" | "actors_kicked" => Ok(state.list_kicked_actors()),
-        "capabilities_set_preferences" => Ok(state.save_capabilities_preferences(req)),
+        "capabilities_set_preferences" => {
+            let reply = state.save_capabilities_preferences(req);
+            if req.contains_key(crate::lists::arrive::SORTED_BY) {
+                crate::lists::arrive::tell_sorting(state);
+            }
+            Ok(reply)
+        }
         "space_layer_publish"
         | "space_layer_grant"
         | "space_layer_revoke"

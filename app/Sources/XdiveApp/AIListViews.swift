@@ -266,6 +266,32 @@ struct AIListLine: View {
             }
             .accessibilityElement(children: .contain)
             .transition(.opacity)
+        } else if let unsortedSays = list.unsortedLine {
+            let unsortedID = list.unsortedID
+            let isOpen = unsortedID != nil && list.inside == unsortedID
+            HStack(spacing: Theme.Space.s8) {
+                Image(systemName: "tray")
+                    .font(Theme.Typography.callout)
+                    .foregroundStyle(P.ink2)
+                    .accessibilityHidden(true)
+                Text(unsortedSays)
+                    .font(Theme.Typography.callout)
+                    .foregroundStyle(P.ink2)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let unsortedID {
+                    ScreenLookTactileButton(
+                        title: isOpen ? "Back" : "Show",
+                        symbol: isOpen ? "chevron.left" : "tray",
+                        variant: .secondary
+                    ) {
+                        list.press(group: unsortedID)
+                    }
+                    .accessibilityLabel(isOpen ? "Back" : "Show chats that aren't sorted yet")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .transition(.opacity)
         }
     }
 }

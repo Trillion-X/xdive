@@ -5,6 +5,7 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var provider: String?
+    public var aliases: [String]?
     public var category: String
     public var binaries: [String]
     public var appBundles: [String]
@@ -17,7 +18,7 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
     public var hasShell: Bool { capabilities?.contains("cli_exec") == true }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, provider, category, binaries, protocols, capabilities
+        case id, name, provider, aliases, category, binaries, protocols, capabilities
         case appBundles = "app_bundles"
         case statusArgs = "status_args"
         case connectHint = "connect_hint"
@@ -45,6 +46,7 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        aliases = try c.decodeIfPresent([String].self, forKey: .aliases)
         category = try c.decodeIfPresent(String.self, forKey: .category) ?? "protocol"
         binaries = try c.decodeIfPresent([String].self, forKey: .binaries) ?? []
         appBundles = try c.decodeIfPresent([String].self, forKey: .appBundles) ?? []

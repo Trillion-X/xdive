@@ -879,3 +879,82 @@ fn a_database_from_before_groups_could_be_closed_opens_and_learns_it() {
     let kept = std::fs::read(&file).unwrap();
     assert!(String::from_utf8_lossy(&kept).contains("Closed to newcomers"));
 }
+
+#[test]
+fn step_arrive_and_keep_if_nonempty_round_trip_through_undo_and_redo() {
+    let mut here = Here::new("keep-if-nonempty", &["a", "b", "c"]);
+    here.call("pin", json!({ "row": "ai:c" }));
+    let present = here.present.clone();
+    let ask = Ask { list: "ais", by: "xDive", whose: "xdive", present: &present, same: &unchanged, label: "AIs", room: None };
+    let (done, folder_id) = here.lists.together(&ask, |step| {
+        let folder = step.run("add", &json!({ "name": "Holding" }))?.1.remove(0);
+        step.keep_if_nonempty(&folder);
+        assert!(step.arrive("ai:a", &folder)?);
+        assert!(step.arrive("ai:b", &folder)?);
+        assert!(!step.arrive("ai:c", &folder)?, "pinned row must not move");
+        Ok(("sorted 2 chats".to_string(), folder))
+    }).unwrap();
+    assert_eq!(done.says, "xDive sorted 2 chats");
+    assert_eq!(done.whose, "xdive");
+    assert_eq!(here.reads(), ["c*", "Holding", "  b", "  a"]);
+
+    // Undo when empty removes both arrived rows and the holding folder, leaving the person's pin step.
+    let undone = here.lists.undo(done.step, None, "You").unwrap();
+    assert_eq!(undone.whose, "xdive");
+    let mut keys: Vec<&str> = undone.touched_keys.iter().map(|(_, k)| k.as_str()).collect();
+    keys.sort();
+    assert_eq!(keys, ["ai:a", "ai:b"]);
+    assert_eq!(here.reads(), ["c*", "a", "b"]);
+    assert_eq!(here.lists.steps().len(), 1);
+
+    // Redo restores the holding folder and both rows.
+    let redone = here.lists.redo(done.step.unwrap(), "You").unwrap();
+    assert_eq!(redone.whose, "xdive");
+    assert_eq!(here.reads(), ["c*", "Holding", "  b", "  a"]);
+
+    // If the person moves another row into the holding folder, undo leaves the holding folder and that row intact.
+    here.call("move", json!({ "row": "ai:b", "into": "" }));
+    here.call("move", json!({ "row": "ai:b", "into": folder_id }));
+    let undone_again = here.lists.undo(done.step, None, "You").unwrap();
+    assert_eq!(undone_again.touched_keys, [("ais".to_string(), "ai:a".to_string())]);
+    assert_eq!(here.reads(), ["c*", "Holding", "  b", "a"]);
+}
+
+#[test]
+fn arrive_following_joins_undoable_step_and_keeps_person_changes() {
+    let mut here = Here::new("arrive-following", &["a", "h1", "h2", "p", "hp"]);
+    here.call("add", json!({ "name": "Films" }));
+    let films = here.lists.show("ais", &here.present, &unchanged)[0]["id"].as_str().unwrap().to_string();
+    here.call("move", json!({ "row": "ai:p", "into": films }));
+
+    let present = here.present.clone();
+    let ask = Ask { list: "ais", by: "xDive", whose: "xdive", present: &present, same: &unchanged, label: "AIs", room: None };
+    let (done, ()) = here.lists.together(&ask, |step| {
+        assert!(step.arrive("ai:a", &films)?);
+        Ok(("sorted 1 chat".to_string(), ()))
+    }).unwrap();
+    let sort_step = done.step.unwrap();
+    let steps_before = here.lists.steps().len();
+
+    let quiet = Ask { list: "ais", by: "", whose: "", present: &present, same: &unchanged, label: "AIs", room: None };
+    let c1 = here.lists.arrive_following("ai:h1", &films, "ai:a", "xdive", &quiet).unwrap();
+    let c2 = here.lists.arrive_following("ai:h2", &films, "ai:a", "xdive", &quiet).unwrap();
+    let cp = here.lists.arrive_following("ai:hp", &films, "ai:p", "xdive", &quiet).unwrap();
+    assert!(!c1.is_empty() && c1.step.is_none());
+    assert!(!c2.is_empty() && c2.step.is_none());
+    assert!(!cp.is_empty() && cp.step.is_none());
+    assert_eq!(here.lists.steps().len(), steps_before);
+    assert_eq!(here.lists.steps()[0]["says"], "xDive sorted 1 chat");
+
+    // Person pins h2 so undo leaves h2 where the person put it.
+    here.call("pin", json!({ "row": "ai:h2" }));
+    let undone = here.lists.undo(Some(sort_step), None, "You").unwrap();
+    let mut keys: Vec<&str> = undone.touched_keys.iter().map(|(_, k)| k.as_str()).collect();
+    keys.sort();
+    assert_eq!(keys, ["ai:a", "ai:h1"]);
+    assert_eq!(here.reads(), ["Films", "  h2*", "  hp", "  p", "a", "h1"]);
+
+    // Redo restores a and h1 while keeping h2 pinned and hp/p untouched (hp arrived at index 0 after h2).
+    here.lists.redo(sort_step, "You").unwrap();
+    assert_eq!(here.reads(), ["Films", "  h2*", "  hp", "  h1", "  a", "  p"]);
+}

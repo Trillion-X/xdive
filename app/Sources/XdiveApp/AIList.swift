@@ -11,6 +11,7 @@ struct ListRow: Identifiable, Equatable {
     let isGroup: Bool
     var parent: String?
     var name: String?
+    var says: String?
     var colour: String?
     var icon: String?
     var isPinned = false
@@ -294,6 +295,12 @@ enum WhoHears: Equatable {
     @Published private(set) var listening: [String] = []
     /// What somebody is looking for. Nil while they aren't.
     @Published var search: String?
+    /// Open unmatched domain gaps reported by `arrive.rs` for the active list (canonical `1f:<hex>` BLAKE3 identities on disk).
+    @Published private(set) var openGapCount: Int = 0
+    /// Service row id of the “Not sorted yet” group in the active list, if present.
+    @Published private(set) var unsortedGroupID: String?
+    /// Whether sorting new chats into folders is switched on, as reported by the service.
+    @Published private(set) var sortingOn: Bool = false
     @Published private var shelf: Shelf
 
     /// The names on the left, and the lines of the open group beside them.
@@ -480,6 +487,13 @@ enum WhoHears: Equatable {
             let place = place
             guard case .yes(let reply) = await answer(to: request("show", in: place)), let said = reply["rows"] as? [[String: Any]] else { return }
             kept[place] = Kept(id: (reply["list"] as? [String: Any])?["id"] as? String, arrangement: read(said))
+            if let openGaps = reply["open_gap_count"] as? Int { openGapCount = openGaps }
+            if let on = reply["sorting_on"] as? Bool { sortingOn = on }
+            if let uid = reply["unsorted_group_id"] as? String {
+                unsortedGroupID = uid
+            } else if reply.keys.contains("unsorted_group_id") {
+                unsortedGroupID = nil
+            }
             draw()
         }
     }
@@ -523,7 +537,7 @@ enum WhoHears: Equatable {
             while let at = parent, !groups.contains(at) { parent = parents[at] }
             return ListRow(
                 id: tile, isGroup: key == nil, parent: parent.flatMap { shown[$0] }, name: row["name"] as? String,
-                colour: row["colour"] as? String, icon: row["icon"] as? String,
+                says: row["says"] as? String, colour: row["colour"] as? String, icon: row["icon"] as? String,
                 isPinned: row["pinned"] as? Bool ?? false, isClosed: row["closed"] as? Bool ?? false, also: also, serviceID: key != nil && also == nil && key != id ? id : nil
             )
         }
@@ -600,6 +614,37 @@ enum WhoHears: Equatable {
             last = Step(number: number, says: says, place: place)
         }
         ask()
+    }
+
+    /// `lists:gap_detected`, from the service (privacy-safe count & kept “Not sorted yet” group id; zero plaintext titles).
+    func heardGap(_ message: [String: Any]) {
+        if let listID = message["list"] as? String, let current = kept[place]?.id, listID != current { return }
+        if let on = message["sorting_on"] as? Bool { sortingOn = on }
+        if let count = message["open_count"] as? Int { openGapCount = max(0, count) }
+        if let uid = message["unsorted_group_id"] as? String {
+            unsortedGroupID = uid.isEmpty ? nil : uid
+        } else if message.keys.contains("unsorted_group_id") {
+            unsortedGroupID = nil
+        }
+        ask()
+    }
+
+    /// Kept row id of the “Not sorted yet” group in the active arrangement, given only by the service.
+    var unsortedID: String? {
+        guard let id = unsortedGroupID, arrangement.row(id)?.isGroup == true else { return nil }
+        return id
+    }
+
+    /// Visible count of chats waiting in “Not sorted yet” / open domain gaps for the active list.
+    var unsortedCount: Int {
+        let inGroup = unsortedID.map { here(in: $0).count } ?? 0
+        return max(openGapCount, inGroup)
+    }
+
+    /// Plain words for the line under the list when sorting is on and chats are waiting in “Not sorted yet”.
+    var unsortedLine: String? {
+        guard sortingOn, unsortedCount > 0 else { return nil }
+        return unsortedCount == 1 ? "1 chat isn't sorted yet" : "\(unsortedCount) chats aren't sorted yet"
     }
 
     // MARK: Back, and again
@@ -738,6 +783,13 @@ enum WhoHears: Equatable {
         if naming == id { naming = nil }
         guard !name.isEmpty, name != arrangement.row(id)?.name else { return }
         change("name", { [weak self] in ["rows": self?.real([id]) ?? [id], "name": name] }) { $0.change([id]) { $0.name = name } }
+    }
+
+    /// Updates what a group says belongs in it (`lists_says`), used by auto-sorting.
+    func describe(_ id: String, _ text: String) {
+        let says = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard says != (arrangement.row(id)?.says ?? "") else { return }
+        change("says", { [weak self] in ["rows": self?.real([id]) ?? [id], "says": says] }) { $0.change([id]) { $0.says = says.isEmpty ? nil : says } }
     }
 
     func colour(_ id: String, _ colour: String) {

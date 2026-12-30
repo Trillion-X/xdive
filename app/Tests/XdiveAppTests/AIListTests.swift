@@ -76,6 +76,7 @@ import XdiveCore
         case "pin": list.change(rows) { $0.isPinned = request["pinned"] as? Bool ?? true }
         case "close": list.change(rows) { $0.isClosed = request["closed"] as? Bool ?? true }
         case "name": list.change(rows) { $0.name = request["name"] as? String }
+        case "says": list.change(rows) { $0.says = (request["says"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
         case "colour": list.change(rows) { $0.colour = request["colour"] as? String }
         case "icon": list.change(rows) { $0.icon = (request["icon"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
         case "ungroup": rows.forEach { list.takeApart($0) }
@@ -97,6 +98,7 @@ import XdiveCore
         if row.also != nil { out["also"] = true }
         out["parent"] = row.parent
         out["name"] = row.name
+        out["says"] = row.says
         out["colour"] = row.colour
         out["icon"] = row.icon
         return out
@@ -756,5 +758,148 @@ import XdiveCore
         let beyond = spots.meaning(of: 900, gap: 0) { _ in true }
         #expect(beyond.gap == 1 && beyond.over == nil)
         #expect(spots.spot(gap: 1, isPinned: false) == .after("a"))
+    }
+}
+
+@Suite(.serialized) @MainActor struct AutoSortAndUnsortedTests {
+    @Test func sortTogglePersistsAndRevertsOnRefusal() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-sort-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("capabilities-settings.json")
+
+        var sent: [[String: Any]] = []
+        let store = CapabilitiesSettingsStore(fileURL: file) { payload in
+            sent.append(payload)
+            return ["ok": true]
+        }
+        #expect(store.newAISortMode == .off)
+
+        store.setNewAISortMode(.eachOwnProvider)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.newAISortMode == .eachOwnProvider)
+        #expect(CapabilitiesSettingsStore(fileURL: file).newAISortMode == .eachOwnProvider)
+        #expect(sent.last?["op"] as? String == "capabilities_set_preferences")
+        #expect(sent.last?["new_ais_are_sorted_by"] as? Bool == true)
+
+        store.setNewAISortMode(.onlyProgram("claude-code"))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(CapabilitiesSettingsStore(fileURL: file).newAISortMode == .onlyProgram("claude-code"))
+        #expect(sent.last?["new_ais_are_sorted_by"] as? String == "claude-code")
+
+        // When the service refuses the change, the store rolls back cleanly.
+        let refused = CapabilitiesSettingsStore(fileURL: file) { _ in ["ok": false] }
+        refused.setNewAISortMode(.off)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(refused.newAISortMode == .onlyProgram("claude-code"))
+        #expect(refused.problem == AppState.notSaved)
+    }
+
+    @Test func unsortedFolderUsesKeptServiceIDNeverNameAndRoundTripsDescription() async {
+        let service = ListService()
+        let list = AIList(store: UserDefaults(suiteName: "ai.xdive.test.unsorted.\(UUID().uuidString)")!, send: service.send)
+        list.open()
+        list.know(people("ann", "bo"))
+        await list.settled()
+
+        #expect(list.unsortedCount == 0)
+        #expect(list.unsortedID == nil)
+
+        // A person's own folder named “Not sorted yet” is never taken without the service giving its id.
+        list.group(["ai:ann"])
+        await list.settled()
+        let ownGroupID = try! #require(firstGroup(list)?.id)
+        list.rename(ownGroupID, "Not sorted yet")
+        list.describe(ownGroupID, "My own folder")
+        await list.settled()
+        #expect(list.unsortedID == nil)
+        #expect(list.arrangement.row(ownGroupID)?.says == "My own folder")
+
+        // Once the service gives a kept id, renaming that folder keeps it as the unsorted folder.
+        list.heardGap(["type": "lists:gap_detected", "list": "ais-main", "open_count": 2, "unsorted_group_id": ownGroupID])
+        await list.settled()
+        #expect(list.openGapCount == 2)
+        #expect(list.unsortedCount == 2)
+        #expect(list.unsortedID == ownGroupID)
+
+        list.rename(ownGroupID, "Waiting Room")
+        await list.settled()
+        #expect(list.unsortedID == ownGroupID)
+
+        // Display names never leak raw ids.
+        #expect(SettingsGeneralPane.sortProgramDisplayName("claude-code") == "Claude")
+        #expect(SettingsGeneralPane.sortProgramDisplayName("codex") == "Codex")
+        #expect(SettingsGeneralPane.sortProgramDisplayName("gemini-cli") == "Gemini CLI")
+        #expect(SettingsGeneralPane.sortProgramDisplayName("custom-local-tool") == "Custom Local Tool")
+
+        // Settings search matches the new words and not the old internal name.
+        #expect(SettingsView.Pane.matching("sort new chats").contains(.general))
+        #expect(SettingsView.Pane.matching("not sorted yet").contains(.general))
+        #expect(!SettingsView.Pane.matching("incubator").contains(.general))
+    }
+
+    @Test func sortingOffHidesUnsortedLineWhileKeepingFolderAndChats() async {
+        let service = ListService()
+        let list = AIList(store: UserDefaults(suiteName: "ai.xdive.test.sorting-off.\(UUID().uuidString)")!, send: service.send)
+        list.open()
+        list.know(people("ann", "bo"))
+        await list.settled()
+
+        list.group(["ai:ann"])
+        await list.settled()
+        let unsortedID = try! #require(firstGroup(list)?.id)
+
+        // Off by default: the unsorted line stays hidden even when the folder holds a chat and gaps exist.
+        list.heardGap(["type": "lists:gap_detected", "list": "ais-main", "open_count": 3, "unsorted_group_id": unsortedID])
+        await list.settled()
+        #expect(!list.sortingOn)
+        #expect(list.unsortedLine == nil)
+        #expect(list.unsortedID == unsortedID)
+
+        // Switched on: the line appears with the waiting count.
+        list.heardGap(["type": "lists:gap_detected", "event": "ORG_SORTING_CHANGED", "sorting_on": true])
+        await list.settled()
+        #expect(list.sortingOn)
+        #expect(list.unsortedLine == "3 chats aren't sorted yet")
+
+        // Singular wording when 1 chat is waiting.
+        list.heardGap(["type": "lists:gap_detected", "list": "ais-main", "open_count": 1, "unsorted_group_id": unsortedID])
+        await list.settled()
+        #expect(list.unsortedLine == "1 chat isn't sorted yet")
+
+        // Switched off: the line goes away while the folder and chats remain.
+        list.heardGap(["type": "lists:gap_detected", "event": "ORG_SORTING_CHANGED", "sorting_on": false])
+        await list.settled()
+        #expect(!list.sortingOn)
+        #expect(list.unsortedLine == nil)
+        #expect(list.unsortedID == unsortedID)
+        #expect(list.arrangement.row("ai:ann")?.parent == unsortedID)
+    }
+
+    @Test func xDiveSortStepShowsUndoAndSupportsRedo() async {
+        let service = ListService()
+        let list = AIList(store: UserDefaults(suiteName: "ai.xdive.test.sort-undo.\(UUID().uuidString)")!, send: service.send)
+        service.hears.append(list)
+        list.open()
+        list.know(people("ann", "bo", "cy"))
+        await list.settled()
+
+        list.pin(["ai:cy"], true)
+        await list.settled()
+
+        // A round sorted by xDive arrives as one step with plain words and an Undo button.
+        service.change("group", ["room": "main", "rows": ["ai:ann", "ai:bo"], "name": "Films"], by: "xDive", says: "xDive sorted 2 chats")
+        await list.settled()
+        #expect(list.lastStep?.says == "xDive sorted 2 chats")
+
+        list.undoLastStep()
+        await list.settled()
+        #expect(list.lastStep == nil)
+        #expect(list.arrangement.row("ai:cy")?.isPinned == true)
+
+        // Redo brings the undone sort step back.
+        #expect(list.takeBack(again: true))
+        await list.settled()
+        #expect(list.lastStep?.says == "xDive sorted 2 chats")
     }
 }

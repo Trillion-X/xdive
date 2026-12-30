@@ -336,7 +336,7 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "colors", "how your ais work", "how they click and type", "how fast they work", "action speed", "listening bar", "floating voice orb", "listening pill position", "idle", "stay near my mouse", "how fast their cursors move", "pointer speed", "getting to know xdive", "new version", "turn on my mac", "behavior", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "faces", "agent avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
+                return ["general", "appearance", "colors", "how your ais work", "how they click and type", "how fast they work", "action speed", "sort new chats", "auto-sort", "folders", "not sorted yet", "listening bar", "floating voice orb", "listening pill position", "idle", "stay near my mouse", "how fast their cursors move", "pointer speed", "getting to know xdive", "new version", "turn on my mac", "behavior", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "faces", "agent avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .screen:
                 return ["on your screen", "screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
@@ -516,7 +516,7 @@ struct SettingsView: View {
         onCompactTitleChange: ((Bool) -> Void)? = nil
     ) -> some View {
         let screens = ScreenOpener()
-        screens.finished("screen:xdive/pane-general") { SettingsGeneralPane(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-general") { SettingsGeneralPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-on-your-screen") { OnYourScreenPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-sharing") { LiveSurfaceShareView(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-history") { SettingsHistoryPane(state: state, onCompactTitleChange: onCompactTitleChange) }
@@ -553,7 +553,55 @@ struct SettingsGeneralPane: View {
     }
 
     @ObservedWhileSeen var state: AppState
+    @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
     var onCompactTitleChange: ((Bool) -> Void)? = nil
+    @Environment(\.macLook) private var look
+    @Environment(\.colorScheme) private var scheme
+
+    @MainActor
+    init(
+        state: AppState,
+        capabilities: CapabilitiesSettingsStore? = nil,
+        onCompactTitleChange: ((Bool) -> Void)? = nil
+    ) {
+        self.state = state
+        self.capabilities = capabilities ?? CapabilitiesSettingsStore()
+        self.onCompactTitleChange = onCompactTitleChange
+    }
+
+    /// Display name for the program kept in `new_ais_are_sorted_by` — never a raw id such as `claude-code`.
+    static func sortProgramDisplayName(_ raw: String, catalog: [HarnessDefinition] = HarnessCatalog.load()) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.isEmpty || lower == NewAISortMode.defaultOnlyProgram || lower == "claude" || lower == "cli:claude" {
+            return "Claude"
+        }
+        if let match = catalog.first(where: { def in
+            def.id.lowercased() == lower || (def.aliases?.contains { $0.lowercased() == lower } ?? false)
+        }) {
+            return match.name
+        }
+        let cleaned = lower.hasPrefix("cli:") ? String(lower.dropFirst(4)) : lower
+        if let brand = ProviderBrand.resolve(cleaned), brand != .custom {
+            return brand.displayName
+        }
+        let words = cleaned
+            .split(whereSeparator: { $0 == "-" || $0 == "_" || $0.isWhitespace })
+            .map { part -> String in
+                let s = String(part)
+                return s.prefix(1).uppercased() + s.dropFirst()
+            }
+        return words.isEmpty ? "Claude" : words.joined(separator: " ")
+    }
+
+    private var sortOnlyOption: (NewAISortMode, String) {
+        if case .onlyProgram(let named) = capabilities.newAISortMode,
+           named != NewAISortMode.defaultOnlyProgram
+        {
+            return (.onlyProgram(named), "\(Self.sortProgramDisplayName(named)) for all")
+        }
+        return (.onlyProgram(NewAISortMode.defaultOnlyProgram), "Claude for all")
+    }
 
     private enum ActionSpeedPreset: String, CaseIterable, Hashable {
         case careful = "Careful"
@@ -610,6 +658,12 @@ struct SettingsGeneralPane: View {
             }
 
             SettingsSection(title: "How your AIs work") {
+                if let problem = capabilities.problem {
+                    NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true, close: { capabilities.problem = nil })
+                }
+
+                sortNewChatsRow
+
                 SettingsRow(
                     title: "How they click and type",
                     subtitle: Self.whyNothingIsClicked(in: state.mode),
@@ -693,6 +747,40 @@ struct SettingsGeneralPane: View {
 
             ToursSection(tours: state.tours, start: { state.startTour($0) })
         }
+    }
+
+    private var sortNewChatsRow: some View {
+        let rows = look.rows(RowLook.self)
+        let only = sortOnlyOption
+        return VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            VStack(alignment: .leading, spacing: CGFloat(rows.titleGap)) {
+                Text("Sort new chats into folders")
+                    .font(.system(size: CGFloat(rows.title.size), weight: rows.title.weight.value))
+                    .foregroundStyle(look.colour(rows.title.colour, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("The AI you choose sees a new chat's title and your folders' names and descriptions. A chat that fits nowhere waits in “Not sorted yet”.")
+                    .font(.system(size: CGFloat(rows.subtitle.size), weight: rows.subtitle.weight.value))
+                    .foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ScreenLookSegmentedControl(
+                selection: Binding(
+                    get: { capabilities.newAISortMode },
+                    set: { next in
+                        if !state.pressedByAnAI() { capabilities.setNewAISortMode(next) }
+                    }
+                ),
+                options: [
+                    (.off, "Off"),
+                    (.eachOwnProvider, "Each chat's own AI"),
+                    (only.0, only.1),
+                ],
+                accessibilityLabel: "Sort new chats into folders"
+            )
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+        .padding(.vertical, SettingsMetrics.rowVerticalPadding)
     }
 
     private var startupSection: some View {

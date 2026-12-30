@@ -2912,6 +2912,9 @@ final class AppState: ObservableObject {
         case "lists:changed":
             MainActor.assumeIsolated { aiList.heard(payload) }
 
+        case "lists:gap_detected":
+            MainActor.assumeIsolated { aiList.heardGap(payload) }
+
         case "tours:changed":
             MainActor.assumeIsolated { tours.hear(payload) }
 

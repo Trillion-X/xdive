@@ -89,6 +89,7 @@ private struct GroupDresser: View {
     let count: Int
     let faces: [String]
     @ViewState private var typed = ""
+    @ViewState private var saysText = ""
     @Environment(\.macLook) private var look
 
     private let columns = [GridItem(.adaptive(minimum: ScreenLookControlMetrics.height), spacing: Theme.Space.s6)]
@@ -118,7 +119,16 @@ private struct GroupDresser: View {
                 }
             }
             anySign
+            whatBelongs
         }
+        .onAppear { saysText = group.says ?? "" }
+    }
+
+    private var whatBelongs: some View {
+        ScreenLookTextField(placeholder: "What belongs in this folder", text: $saysText)
+            .onSubmit { list.describe(group.id, saysText) }
+            .onDisappear { list.describe(group.id, saysText) }
+            .accessibilityLabel("What belongs in this folder")
     }
 
     private var tile: some View {
