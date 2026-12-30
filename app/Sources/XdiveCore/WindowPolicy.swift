@@ -101,7 +101,7 @@ public struct WindowPolicyDocument: Codable, Equatable, Sendable {
             ),
             WindowPolicyRule(
                 id: "guest-xdive",
-                label: "xDive (remote guests)",
+                label: "xDive",
                 match: WindowPolicyMatch(bundleID: "ai.xdive.app", app: "xDive"),
                 actorScope: "guest",
                 see: .hide,

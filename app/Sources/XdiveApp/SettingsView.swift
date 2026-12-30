@@ -974,7 +974,7 @@ struct SettingsPrivacyPane: View {
                                 ScreenLookDropdownOption(value: "allow", label: "See: Allowed"),
                                 ScreenLookDropdownOption(value: "hide", label: "See: Hidden"),
                             ],
-                            minWidth: 120,
+                            minWidth: 140,
                             maxWidth: 140,
                             accessibilityLabel: "Visibility for \(rule.label)"
                         )
@@ -992,7 +992,7 @@ struct SettingsPrivacyPane: View {
                                 ScreenLookDropdownOption(value: "ask", label: "Click: Ask"),
                                 ScreenLookDropdownOption(value: "block", label: "Click: Blocked"),
                             ],
-                            minWidth: 124,
+                            minWidth: 144,
                             maxWidth: 144,
                             accessibilityLabel: "Input policy for \(rule.label)"
                         )
@@ -1003,7 +1003,7 @@ struct SettingsPrivacyPane: View {
                 }
             }
 
-            SettingsRow(title: "Add an app to this list", subtitle: "Hide or block clicks in any app, or allow one explicitly") {
+            SettingsRow(title: "Add an app to this list", subtitle: "AIs and friends won't see it or click in it") {
                 HStack(spacing: Theme.Space.s8) {
                     ScreenLookDropdown(
                         selection: $addProtectedApp,

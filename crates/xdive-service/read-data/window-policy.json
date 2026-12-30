@@ -13,7 +13,7 @@
     },
     {
       "id": "guest-xdive",
-      "label": "xDive (remote guests)",
+      "label": "xDive",
       "match": {
         "bundle_id": "ai.xdive.app",
         "app": "xDive"
