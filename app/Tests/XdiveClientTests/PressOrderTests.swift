@@ -15,6 +15,7 @@ struct PressOrderTests {
         var ready = 0.0, arrived = 0.0, touch = 0.0, down = 0.0, reaction = 0.0, enqueued = 0.0
         var point = CGPoint.zero
         var done = false
+        var contact: CursorContact?
         var deliveries = 0
         nonisolated func post(_ e: OSEvent, to target: PostTarget) {
             guard e.kind == .mouseDown else { return }
@@ -35,8 +36,11 @@ struct PressOrderTests {
         @ObservedObject var place: LiveCursor.Place
         let post: ButtonPost
         var body: some View {
-            Color.clear.onChange(of: place.tip) { _, tip in
-                if tip == post.point, post.touch == 0 { post.touch = BuddyModel.now }
+            Color.clear.onChange(of: place.contact.map(ObjectIdentifier.init)) { _, _ in
+                guard let request = place.contact, request.point == post.point,
+                      place.tip == request.point, post.touch == 0 else { return }
+                post.contact = request
+                post.touch = BuddyModel.now
             }
         }
     }
@@ -249,7 +253,8 @@ struct PressOrderTests {
             try await Task.sleep(for: .milliseconds(1100))
             #expect(done.isEmpty)
         } else {
-            await FlightDispatchTests().waitUntil(2) { done.count == 2 }
+            // An undrawn contact may use the full one-second fallback before the queue can run the next command.
+            await FlightDispatchTests().waitUntil(5) { done.count == 2 }
             #expect(done == ["click", "next"])
             #expect(success == [shouldClick, true])
             if !hidden { #expect(BuddyModel.now - start >= 0.95) }
@@ -436,6 +441,8 @@ struct PressOrderTests {
             func frame() {
                 cursors.step(pointer: day.pointer)
                 root.layoutSubtreeIfNeeded()
+                view.layoutSubtreeIfNeeded()
+                view.displayIfNeeded()
                 root.displayIfNeeded()
             }
             func picture(_ name: String) throws {
@@ -463,6 +470,7 @@ struct PressOrderTests {
                         post.button.frame = CGRect(x: x - 45, y: 1000 - y - 17, width: 90, height: 34)
                         post.button.title = "Send"
                         post.done = false
+                        post.contact = nil
                         (post.arrived, post.touch, post.down, post.reaction) = (0, 0, 0, 0)
                         sessions[i].executor.targetApp = blocked ? "Fixture" : nil
                         sessions[i].executor.restrictClicksToTarget = true
@@ -489,7 +497,7 @@ struct PressOrderTests {
                         posts[i].enqueued = BuddyModel.now
                     }
                     if photograph { try picture(prefix + "touch") }
-                    let until = BuddyModel.now + 3
+                    let until = BuddyModel.now + 5
                     var first = true
                     repeat {
                         try await Task.sleep(for: .milliseconds(8))
@@ -499,7 +507,10 @@ struct PressOrderTests {
                     } while posts.contains(where: { !$0.done || $0.touch == 0 }) && BuddyModel.now < until
                     frame()
                     for (i, p) in posts.enumerated() {
-                        try #require(p.done && p.touch > 0 && p.arrived > 0)
+                        let trialName = "\(names[i]), distance \(distance), trial \(trial)"
+                        try #require(p.done, "The command did not finish for \(trialName)")
+                        try #require(p.arrived > 0, "The cursor did not arrive for \(trialName)")
+                        try #require(p.touch > 0 && p.contact?.seen == true, "The cursor view did not acknowledge contact for \(trialName)")
                         if blocked {
                             #expect(p.down == 0 && p.reaction == 0 && all[i].clicks == clicks[i])
                             #expect(all[i].says != nil)

@@ -585,27 +585,72 @@ import Testing
     @Test func whatATourPointsAtInThePopoverIsFoundAndPressed() async throws {
         let suite = "ai.xdive.tests.tours.\(UUID().uuidString)", store = try #require(UserDefaults(suiteName: suite))
         defer { store.removePersistentDomain(forName: suite) }
-        let state = AppState(store: store), host = AppWindows.host(Self.popover) { PopoverView(state: state).frame(width: PopoverView.fixedWidth) }
+        let state = AppState(store: store), group = ScreenLookHoverPopoverGroup.xdive()
+        state.status = .connected
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
         state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: nil, speaking: false, provider: "claude-code", on_call: true)]
+        group.ordersPanelFront = false
+        group.submenu.ordersPanelFront = false
+        let host = AppWindows.host(Self.popover) { PopoverView(state: state, hoverGroup: group) }
         let window = NSWindow(contentViewController: host), controls = OwnControls(), was = OwnControls.isOpen
         window.isReleasedWhenClosed = false
-        OwnControls.isOpen = { $0 === window }
-        defer { OwnControls.isOpen = was }
+        var panels: [NSWindow] = []
+        OwnControls.isOpen = { candidate in candidate === window || panels.contains { $0 === candidate } }
+        defer { group.dismissAll(); OwnControls.isOpen = was; window.close() }
+
+        func openedFrom(_ parent: NSWindow) throws -> ScreenLookHoverPopoverPanel {
+            let panel = try #require(NSApp.windows.compactMap { $0 as? ScreenLookHoverPopoverPanel }.first {
+                !$0.ordersFront && $0.triggerScreenRect.intersects(parent.frame) && !panels.contains($0)
+            })
+            panels.append(panel)
+            return panel
+        }
+
         try await withAScreenReader {
             try await settle(window, 8)
-            #expect(OwnControls.open.contains(Self.popover) && !OwnControls.open.contains("screen:xdive/add-peer"))
-            let whole = try #require(OwnControls.frame(of: Self.popover)), mouse = NSEvent.mouseLocation
-            for name in ["Peers in room", "Message ", "Add an AI", "Invite anyone to this room"] {
-                let isField = TourWords.isField(name, on: Self.popover), frame = try #require(controls.find(name, isField: isField, on: Self.popover)?.frame, "\(name) isn't there")
-                #expect(whole.insetBy(dx: -2, dy: -2).contains(frame) && isField == (name == "Message "), "\(name) at \(frame) in \(whole)")
+            let add = "screen:xdive/add-peer", mouse = NSEvent.mouseLocation
+            #expect(OwnControls.open.contains(Self.popover) && !OwnControls.open.contains(add))
+            let whole = try #require(OwnControls.frame(of: Self.popover))
+            for name in ["People", "Write to anyone", "Controls and settings"] {
+                let frame = try #require(controls.find(name, on: Self.popover)?.frame)
+                #expect(whole.insetBy(dx: -2, dy: -2).contains(frame), "\(name) at \(frame) in \(whole)")
             }
+            #expect(controls.find("Message ", isField: true, on: Self.popover) == nil)
+            #expect(controls.find("Add an AI", on: Self.popover) == nil)
             #expect(controls.find("Nobody", on: Self.popover) == nil)
-            try #require(controls.find("Add an AI", on: Self.popover)).press()
-            try await settle(window, 12)
-            let box = try #require(OwnControls.shape(of: "screen:xdive/add-peer")), all = try #require(OwnControls.shape(of: Self.popover))
-            #expect(OwnControls.open.contains("screen:xdive/add-peer") && all.frame.insetBy(dx: -2, dy: -2).contains(box.frame) && box.frame.height < all.frame.height - 40, "what a press opened is lit in its own shape: \(box) in \(all)")
+
+            try #require(controls.find("People", on: Self.popover)).press()
+            try #require(group.activeID == "people")
+            let people = try openedFrom(window)
+            try await settle(people, 8)
+            let headings = labels(in: people.contentView)
+            #expect(headings.contains("With you right now") && headings.contains("Bring into this moment"))
+
+            try #require(controls.find("Controls and settings", on: Self.popover)).press()
+            try #require(group.activeID == "controls")
+            let card = try openedFrom(window)
+            try await settle(card, 8)
+            let rail = try #require(OwnControls.frame(of: Self.controls))
+            for name in ["Screens", "Notifications", "Invite", "Rooms", "Shared files", "Voices & sounds", "Add an AI"] {
+                let frame = try #require(controls.find(name, on: Self.controls)?.frame, "\(name) isn't in Controls")
+                #expect(rail.insetBy(dx: -2, dy: -2).contains(frame))
+            }
+            try #require(controls.find("Add an AI", on: Self.controls)).press()
+            try #require(group.submenu.activeID == "add")
+            let launcher = try openedFrom(card)
+            try await settle(launcher, 8)
+            let box = try #require(OwnControls.shape(of: add)), addFrame = try #require(OwnControls.frame(of: add))
+            #expect(OwnControls.open.contains(add) && addFrame.insetBy(dx: -2, dy: -2).contains(box.frame) && !rail.contains(box.frame),
+                    "what a press opened is lit in its own shape: \(box)")
+            try #require(controls.find("Write to anyone", on: Self.popover)).press()
+            try await settle(window, 8)
+            let fieldName = "Message "
+            #expect(TourWords.isField(fieldName, on: Self.popover))
+            let field = try #require(controls.find(fieldName, isField: true, on: Self.popover)), page = try #require(window.contentView)
+            let expanded = try #require(OwnControls.frame(of: Self.popover)), fieldFrame = try #require(field.frame)
+            #expect(expanded.insetBy(dx: -2, dy: -2).contains(fieldFrame))
+            #expect(controls.find("Live", on: Self.popover) != nil)
             #expect(NSEvent.mouseLocation == mouse, "their pointer stays where it is")
-            let field = try #require(controls.find("Message ", isField: true, on: Self.popover)), page = try #require(window.contentView)
             @MainActor func written() -> NSTextField? { views(NSTextField.self, in: page).first { !$0.stringValue.isEmpty } }
             // Another test's text field can take the focus (`keepsTheFocus`). The rest isn't written then, as with a person who went somewhere else.
             for _ in 0..<5 where written()?.stringValue != "Hello" {
@@ -640,16 +685,19 @@ import Testing
         let state = AppState(store: store), pages = "screen:xdive/settings", navigation = SettingsNavigationState()
         state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: secret, speaking: false, provider: "claude-code", on_call: true)]
         state.recordCoordinatorMessage(id: "desk:1", role: "user", text: secret, partial: false, modality: "typed", timestamp: Date())
-        state.coordinatorChatExpanded = true
-        let panel = NSWindow(contentViewController: AppWindows.host(Self.popover) { PopoverView(state: state).frame(width: PopoverView.fixedWidth) })
+        state.status = .connected
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
+        let panel = NSWindow(contentViewController: AppWindows.host(Self.popover) {
+            PopoverView(state: state, initialRoomChatExpanded: true).frame(width: PopoverView.fixedWidth)
+        })
         let settings = NSWindow(contentViewController: AppWindows.host(pages) { SettingsView(state: state, navigation: navigation).frame(minWidth: 820, maxWidth: 820, minHeight: 600, maxHeight: .infinity) })
         settings.setContentSize(NSSize(width: 820, height: 900))
         let card = NSWindow(contentViewController: AppWindows.host(Self.controls) { PopoverView(state: state).controlsHoverPopoverView.frame(width: 300) })
         for window in [panel, card, settings] { window.isReleasedWhenClosed = false }
         let was = (OwnControls.isOpen, OwnControls.isInSight, OwnControls.icon)
         defer { (OwnControls.isOpen, OwnControls.isInSight, OwnControls.icon) = was }
-        var isClosed = false, covered: NSWindow?
-        OwnControls.isOpen = { $0 === settings || $0 === card || $0 === panel && !isClosed }
+        var controlsAreOpen = true, covered: NSWindow?
+        OwnControls.isOpen = { $0 === settings || $0 === card && controlsAreOpen || $0 === panel }
         OwnControls.isInSight = { window, _ in window !== covered }
         OwnControls.icon = { NSScreen.screens.first.map { CGRect(x: $0.frame.maxX - 200, y: $0.frame.maxY - 24, width: 30, height: 24) } }
 
@@ -719,10 +767,10 @@ import Testing
         guard case .ok(let halfChecked) = session.checkMarkSpot(session.markSource(half, mapping), sight: sight) else { Issue.record("half of it can't be circled"); return }
         let part = halfChecked.rect
         #expect(abs(part.width - place.width / 2) < 2 && abs(part.minX - place.minX) < 2)
-        covered = panel
+        covered = card
         guard case .hidden = look() else { Issue.record("something lies over it"); return }
         #expect(try await told("xDive").elements.contains { $0.title == "Screens" } == false)
-        (covered, isClosed) = (nil, true)
+        (covered, controlsAreOpen) = (nil, false)
         guard case .gone = look() else { Issue.record("the panel is closed"); return }
         #expect(try await !told("xDive").elements.contains { $0.title == "Screens" })
     }
@@ -756,6 +804,11 @@ import Testing
             #expect(kept.text.contains("say \"Hi\"") && controls.find("Copied", on: Self.popover) != nil, "\(kept.text)")
             state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: nil, speaking: false, provider: "claude-code", on_call: true)]
             try await settle(window, 8)
+            // Type opens the composer after an AI has arrived. The tour still targets its field on the pill.
+            if controls.find("Message ", isField: true, on: Self.popover) == nil {
+                try #require(controls.find("Write to anyone", on: Self.popover)).press()
+                try await settle(window, 8)
+            }
             #expect(controls.find("Copied", on: Self.popover) == nil && controls.find("Message ", isField: true, on: Self.popover) != nil, "once somebody is here, one writes to them")
         }
     }

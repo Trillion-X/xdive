@@ -7,7 +7,7 @@ import XdiveCore
 @testable import XdiveApp
 
 /// Calm Liquid Glass popover layout invariants:
-/// - Width 360 before AppKit places it (#854, #1007).
+/// - The resting strip measures 294 pt wide before AppKit places it (#854, #1007).
 /// - With nobody here it stays compact (<= 320 pt) even when 30 historical transcripts arrive.
 /// - Step trace is collapsed by default so active tasks stay serene and compact.
 /// - Expanded long-running tasks cap at `PopoverView.maxCompactHeight` (420 pt),
@@ -26,10 +26,11 @@ import XdiveCore
     state.actors = []
     let screenLimit: CGFloat = 937  // CommandBox.maxHeight on a 1920x1080 display with the Dock
     let compactLimit = min(screenLimit, PopoverView.maxCompactHeight)
+    let restingWidth: CGFloat = 294
     let host = PopoverView(state: state, maximumHeight: screenLimit, initialStepsExpanded: true).makeController()
     // AppKit places the popover from this size, before the first window layout.
-    #expect(host.preferredContentSize.width == PopoverView.fixedWidth)
-    #expect(host.view.frame.width == PopoverView.fixedWidth)
+    #expect(host.preferredContentSize == CGSize(width: restingWidth, height: 56))
+    #expect(host.view.frame.width == restingWidth)
     let window = NSWindow(contentViewController: host)
     defer { window.orderOut(nil) }
 
@@ -45,7 +46,7 @@ import XdiveCore
         for _ in 0..<120 {
             host.view.layoutSubtreeIfNeeded()
             let size = host.sizeThatFits(in: CGSize(width: 360, height: screenLimit))
-            if size.width == PopoverView.fixedWidth, size.height > 120, size.height <= expectedMax {
+            if size.width == restingWidth, size.height > 0, size.height <= expectedMax {
                 return size
             }
             try await Task.sleep(for: .milliseconds(10))
@@ -70,7 +71,7 @@ import XdiveCore
     }
 
     let idle = try await settleCompact(expectedMax: 320)
-    #expect(idle.width == PopoverView.fixedWidth && idle.height <= 320)
+    #expect(idle.width == restingWidth && idle.height <= 320)
 
     // 30 dead historical transcripts must NEVER inflate the popover.
     state.actors = (1...30).map { i in
@@ -131,13 +132,12 @@ import XdiveCore
         ActorSeen(id: "ai:gemini:c", name: "Mina", voice: "bf_emma", working_on: nil, speaking: false, provider: "gemini"),
     ]
 
-    let collapsedHost = PopoverView(state: state).makeController()
-    let expandedHost = PopoverView(state: state, initialStepsExpanded: true).makeController()
+    let collapsedHost = PopoverView(state: state, initialComposerOpen: true).makeController()
+    let expandedHost = PopoverView(state: state, initialStepsExpanded: true, initialComposerOpen: true).makeController()
     let collapsedSize = collapsedHost.preferredContentSize
     let expandedSize = expandedHost.preferredContentSize
     #expect(collapsedSize.width == PopoverView.fixedWidth)
     #expect(expandedSize.width == PopoverView.fixedWidth)
-    // Three AIs stand below each other now, each with its name and what it's about.
     #expect(collapsedSize.height <= PopoverView.maxCompactHeight, "default popover with collapsed steps must stay airy and compact (\(collapsedSize.height) pt)")
     #expect(expandedSize.height > collapsedSize.height + 100, "expanding the 5-step trace should reveal all step rows (\(expandedSize.height) vs \(collapsedSize.height))")
 }
@@ -295,7 +295,7 @@ private final class StubLoginItemService: LoginItemService {
     #expect(state.pendingApprovalSummary == "Press Search")
 
     // Popover renders cleanly with the primary Allow + Stop CTA inside the card.
-    let host = PopoverView(state: state, maximumHeight: 937).makeController()
+    let host = PopoverView(state: state, maximumHeight: 937, initialComposerOpen: true).makeController()
     #expect(host.preferredContentSize.width == PopoverView.fixedWidth)
     #expect(host.preferredContentSize.height <= PopoverView.maxCompactHeight)
 
@@ -384,13 +384,18 @@ private final class StubLoginItemService: LoginItemService {
         ActorSeen(id: "live:10", name: "Aider · voice-latency-benchmark", voice: "am_onyx", working_on: "Profiling audio", speaking: false, provider: "aider"),
     ]
 
+    state.aiList.know(state.actors)
+    state.aiList.search = ""
     let unboundedHost = PopoverView(state: state).makeController()
     unboundedHost.view.layoutSubtreeIfNeeded()
     #expect(unboundedHost.preferredContentSize.width <= PopoverView.fixedWidth + 0.5,
             "unbounded popover width overflowed \(Int(PopoverView.fixedWidth))pt: \(unboundedHost.preferredContentSize.width)")
     #expect(unboundedHost.view.frame.width <= PopoverView.fixedWidth + 0.5)
 
-    let boundedHost = PopoverView(state: state, maximumHeight: 937).makeController()
+    state.aiList.search = nil
+    let answer = try #require(state.answer)
+    state.recordCoordinatorMessage(id: "long-answer", role: "assistant", text: answer, partial: false, modality: "typed")
+    let boundedHost = PopoverView(state: state, maximumHeight: 937, initialRoomChatExpanded: true).makeController()
     boundedHost.view.layoutSubtreeIfNeeded()
     #expect(boundedHost.preferredContentSize.width <= PopoverView.fixedWidth + 0.5,
             "bounded popover width overflowed \(Int(PopoverView.fixedWidth))pt: \(boundedHost.preferredContentSize.width)")
@@ -564,7 +569,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 
     for (scheme, appearanceName) in [(ColorScheme.dark, NSAppearance.Name.darkAqua), (ColorScheme.light, NSAppearance.Name.aqua)] {
         let appearance = try #require(NSAppearance(named: appearanceName))
-        let view = PopoverView(state: state, showArrow: true, arrowOffsetX: 180)
+        let view = PopoverView(state: state, initialComposerOpen: true, showArrow: true, arrowOffsetX: 180)
             .environment(\.colorScheme, scheme)
             .environment(\.popoverShotStatic, true)
             .environment(\.livingAvatarStatic, true)
@@ -856,7 +861,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     )
 
     for expanded in [false, true] {
-        let host = PopoverView(state: state, maximumHeight: 937, initialRoomChatExpanded: expanded)
+        let host = PopoverView(state: state, maximumHeight: 937, initialRoomChatExpanded: expanded, initialComposerOpen: true)
             .environment(\.popoverShotStatic, true)
             .environment(\.colorScheme, .dark)
         let renderer = ImageRenderer(content: host)
@@ -900,7 +905,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     state.actors = [ActorSeen(id: "live:1", name: "Cascaded Local", voice: nil, working_on: nil, speaking: false, provider: "xdive", on_call: true)]
 
     func height() -> CGFloat {
-        PopoverView(state: state, maximumHeight: 900).makeController()
+        PopoverView(state: state, maximumHeight: 900, initialComposerOpen: true).makeController()
             .sizeThatFits(in: CGSize(width: 480, height: 900)).height
     }
     state.setPopoverCustomSize(width: 480, height: nil)
@@ -910,12 +915,12 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     let auto = height()
     state.setPopoverCustomSize(width: 480, height: 260)
 
-    #expect(PopoverView(state: state, maximumHeight: 900).activeCustomHeight == nil)
+    #expect(PopoverView(state: state, maximumHeight: 900, initialComposerOpen: true).activeCustomHeight == nil)
     #expect(abs(height() - auto) < 1)
     #expect(auto > quiet + 30, "the notice adds to the popover instead of replacing the composer")
 
     if let out = ProcessInfo.processInfo.environment["XDIVE_NOTICE_SHOT"] {
-        let host = PopoverView(state: state, maximumHeight: 900).environment(\.colorScheme, .dark)
+        let host = PopoverView(state: state, maximumHeight: 900, initialComposerOpen: true).environment(\.colorScheme, .dark)
         let view = NSHostingView(rootView: host)
         view.appearance = NSAppearance(named: .darkAqua)
         view.frame = CGRect(x: 0, y: 0, width: 480, height: 420)
@@ -945,7 +950,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     })])
 
     func height(room: CGFloat?) -> CGFloat {
-        PopoverView(state: state, maximumHeight: room, initialAddPeerExpanded: true).makeController()
+        PopoverView(state: state, maximumHeight: room, initialAddPeerExpanded: true, initialComposerOpen: true).makeController()
             .sizeThatFits(in: CGSize(width: PopoverView.fixedWidth, height: 2000)).height
     }
     let whole = height(room: nil)

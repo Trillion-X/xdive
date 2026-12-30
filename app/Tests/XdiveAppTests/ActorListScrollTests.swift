@@ -8,7 +8,7 @@ import Testing
 @testable import XdiveClient
 import XdiveCore
 
-// The menu's list of AIs, measured: the real popover, in a window that is never on the screen, scrolled by a script.
+// The organized list of AIs, measured in a window that is never on the screen, scrolled by a script.
 // Lines that start with MEASURED are the numbers. Times are the main thread's own processor time, which does not grow
 // because this Mac is busy with something else; the clock time is beside them. Among all the other tests, which share the
 // main thread, a time says nothing, and a job in the background gets the slow cores. So times are only judged when asked:
@@ -83,6 +83,15 @@ private final class Menu {
     let openedMs: Double
     let rowsAtOpen: Int
 
+    private struct ListSurface: View {
+        @ObservedObject var state: AppState
+
+        var body: some View {
+            OrganizedActorsView(actors: state.liveAgents, list: state.aiList, width: PopoverView.fixedWidth - 32)
+                .environment(\.popoverLookOverride, PopoverLookStore.standardID)
+        }
+    }
+
     init(_ actors: [ActorSeen], style: String = "illustrated-character", still: Bool = false, dark: Bool = false) throws {
         _ = NSApplication.shared
         let suite = "ai.xdive.actor-list-tests.\(UUID().uuidString)"
@@ -96,7 +105,7 @@ private final class Menu {
         self.suite = suite
         self.state = state
         let began = threadMs()
-        let view = PopoverView(state: state, maximumHeight: 937)
+        let view = ListSurface(state: state)
             .environment(\.avatarStyleOverride, AvatarStylePreference(rawValue: style))
             .environment(\.livingAvatarStatic, still)
             .environment(\.drawProbe, probe)

@@ -216,7 +216,9 @@ extension OpenedScreensTests {
                 try await settle(window)
                 let words = labels(in: window.contentView)
                 #expect(words.contains("AIs can see your screen"))
-                #expect(words.contains("What they see") == yes && words.contains("They also see xdive") == yes)
+                #expect(words.contains("What they see") == yes)
+                #expect(words.contains("Protected apps & windows"))
+                #expect(!words.contains("They also see xdive"))
                 #expect(!words.contains("Local memory") && !words.contains("Clear memory"))
             }
         }

@@ -121,25 +121,23 @@ struct UniversalTalkBar: View {
                 }
             }
             if isMentionPickerVisible { inlineMentionPickerDropdown(options: filteredMentionOptions) }
-            ScreenOpener.open("screen:xdive/chat-composer") {
-                VStack(alignment: .leading, spacing: Theme.Space.s4) {
-                    if let attachment {
-                        HStack {
-                            if let image = attachment.preview {
-                                Image(nsImage: image).resizable().scaledToFit().frame(width: 44, height: 36)
-                            }
-                            Text(attachment.name).lineLimit(1).truncationMode(.middle)
-                            ScreenLookTactileButton(symbol: "xmark", variant: .subtle, accessibilityLabelText: "Remove attachment") { self.attachment = nil }
+            VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                if let attachment {
+                    HStack {
+                        if let image = attachment.preview {
+                            Image(nsImage: image).resizable().scaledToFit().frame(width: 44, height: 36)
                         }
+                        Text(attachment.name).lineLimit(1).truncationMode(.middle)
+                        ScreenLookTactileButton(symbol: "xmark", variant: .subtle, accessibilityLabelText: "Remove attachment") { self.attachment = nil }
                     }
-                    input.padding(.horizontal, Theme.Space.s4).padding(.top, Theme.Space.s4)
-                    controls
                 }
-                .padding(PopoverRoomMetrics.composerRailInset)
-                .background { BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.composerTrayRadius, focused: focus.wrappedValue) }
-                .disabled(sending)
-                .onDrop(of: [.fileURL, .image], isTargeted: nil, perform: drop)
+                input.padding(.horizontal, Theme.Space.s4).padding(.top, Theme.Space.s4)
+                controls
             }
+            .padding(PopoverRoomMetrics.composerRailInset)
+            .background { BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.composerTrayRadius, focused: focus.wrappedValue) }
+            .disabled(sending)
+            .onDrop(of: [.fileURL, .image], isTargeted: nil, perform: drop)
         }
         .onAppear {
             mentionPickerForcedOpen = initiallyPicking

@@ -232,17 +232,17 @@ struct CoordinatorPopoverDecisionsTests {
         defer { store.removePersistentDomain(forName: suite) }
 
         // 1. Nobody is here: one row of AIs to add, one that says how another comes, and no more
-        let emptyHost = PopoverView(state: state, maximumHeight: 937).makeController()
+        let emptyHost = PopoverView(state: state, maximumHeight: 937, initialComposerOpen: true).makeController()
         emptyHost.view.layoutSubtreeIfNeeded()
-        #expect(emptyHost.preferredContentSize.width == 548)
-        #expect(emptyHost.preferredContentSize.height <= 320,
-                "0-peer popover must stay <= 320pt, got \(emptyHost.preferredContentSize.height)")
+        #expect(emptyHost.preferredContentSize.width == PopoverView.fixedWidth)
+        #expect(emptyHost.preferredContentSize.height <= 380,
+                "0-peer composer popover must stay <= 380pt, got \(emptyHost.preferredContentSize.height)")
 
         // 2. 1-peer + pending peer-attributed decision card expands cleanly within maxCompactHeight (420pt)
         state.actors = [
             ActorSeen(id: "agy:install-fresh", name: "Install Fresh", voice: nil, working_on: "Reviewing", speaking: false, provider: "antigravity", on_call: true),
         ]
-        let quietHost = PopoverView(state: state, maximumHeight: 937).makeController()
+        let quietHost = PopoverView(state: state, maximumHeight: 937, initialComposerOpen: true).makeController()
         quietHost.view.layoutSubtreeIfNeeded()
         state.pendingDecisions = [
             CoordinatorDecisionItem(
@@ -258,9 +258,9 @@ struct CoordinatorPopoverDecisionsTests {
             ),
         ]
 
-        let pendingHost = PopoverView(state: state, maximumHeight: 937).makeController()
+        let pendingHost = PopoverView(state: state, maximumHeight: 937, initialComposerOpen: true).makeController()
         pendingHost.view.layoutSubtreeIfNeeded()
-        #expect(pendingHost.preferredContentSize.width == 548)
+        #expect(pendingHost.preferredContentSize.width == PopoverView.fixedWidth)
         #expect(pendingHost.preferredContentSize.height > quietHost.preferredContentSize.height + 40,
                 "peer decision card should render visibly inside PopoverView")
         #expect(pendingHost.preferredContentSize.height <= PopoverView.maxCompactHeight,

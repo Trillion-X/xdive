@@ -74,7 +74,13 @@ private enum Made {
         return one
     }
 
-    static func ais(_ count: Int) -> [ActorSeen] { (0..<count).map { ai($0) } }
+    static func ais(_ count: Int, onCall: Bool = true) -> [ActorSeen] {
+        (0..<count).map { i in
+            var actor = ai(i)
+            actor.on_call = onCall
+            return actor
+        }
+    }
 }
 
 @MainActor private func key(_ i: Int) -> String { AIList.key(of: Made.ai(i)) }
@@ -97,6 +103,7 @@ private final class PretendMic: MicrophoneStreaming {
     /// What this menu draws, and no other.
     let probe = DrawProbe()
     private let suite: String
+    private let hoverGroup = ScreenLookHoverPopoverGroup.xdive()
     /// Whom a click chose to talk to, each time.
     var targets: [[String]] { chosen.targets }
     var follows: [[String]] { chosen.follows }
@@ -107,23 +114,46 @@ private final class PretendMic: MicrophoneStreaming {
         var toldEverybody = false
     }
 
-    // At the socket both calls look alike. Listen where the view tells them apart.
+    // The arranged list owns the two reorder lanes. The popover's People directory presents presence and group previews.
     private struct WithBindings: View {
         @ObservedObject var state: AppState
         let chosen: Chosen
+        let listen: Bool
+        let width: CGFloat
         @ViewState private var focus: String?
         @ViewState private var targets: [String] = []
 
+        private var place: AIList.Place { state.showsAllRooms ? .allRooms : .room(state.activeRoomID) }
+
         var body: some View {
-            TeammatesView(actors: state.actors, list: state.aiList, focusedActorID: $focus, targetedActorIDs: $targets,
-                           onSelectTargets: { chosen.targets.append($0) }, onFollow: { chosen.follows.append($0) })
-                .frame(width: 424)
+            GivesWay(most: AIRoomsMeasure.most) {
+                OrganizedActorsView(
+                    actors: state.liveAgents, list: state.aiList,
+                    rooms: state.showsAllRooms ? Dictionary(uniqueKeysWithValues: state.rooms.map { ($0.id, $0) }) : [:],
+                    isFiltered: true, width: width, onGoToRoom: { state.goToRoom($0.id) },
+                    focusedActorID: $focus, targetedActorIDs: $targets,
+                    onSelectTargets: { ids in
+                        if listen {
+                            chosen.targets.append(ids)
+                        } else {
+                            state.saveAudience(state.aiList.told(ids))
+                            if !state.isReplayedInput() { state.talk(with: ids) }
+                        }
+                    },
+                    opensMicrophone: { !listen && state.aPressOpensTheMicrophone },
+                    onFollow: { if listen { chosen.follows.append($0) } }
+                )
+                .environment(\.popoverLookOverride, PopoverLookStore.standardID)
+            }
+            .frame(width: width)
+            .onChange(of: place, initial: true) { _, next in state.aiList.go(to: next) }
+            .onChange(of: state.liveAgents, initial: true) { _, actors in state.aiList.know(actors) }
         }
     }
     private let chosen = Chosen()
     var list: AIList { state.aiList }
 
-    init(_ ais: [ActorSeen], still: Bool = true, dark: Bool = false, width: CGFloat? = nil, listen: Bool = false, arrange: (ListService) -> Void = { _ in }) async throws {
+    init(_ ais: [ActorSeen], still: Bool = true, dark: Bool = false, width: CGFloat? = nil, listen: Bool = false, composer: Bool = false, arrange: (ListService) -> Void = { _ in }) async throws {
         _ = NSApplication.shared
         UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
         suite = "ai.xdive.ai-list-screen-tests.\(UUID().uuidString)"
@@ -147,10 +177,15 @@ private final class PretendMic: MicrophoneStreaming {
         state.actors = ais
         self.state = state
         service.hears.append(state.aiList)
-        let callbacks = chosen
+        let callbacks = chosen, group = hoverGroup
+        group.ordersPanelFront = false
+        group.coldDwellMs = 0
         let view = Group {
-            if listen { WithBindings(state: state, chosen: callbacks) } else {
-                PopoverView(state: state, maximumHeight: 937, preferredWidth: width)
+            if composer {
+                PopoverView(state: state, hoverGroup: group, maximumHeight: 937,
+                            initialComposerOpen: true, preferredWidth: width)
+            } else {
+                WithBindings(state: state, chosen: callbacks, listen: listen, width: (width ?? PopoverView.fixedWidth) - 32)
             }
         }
             .environment(\.drawProbe, probe)
@@ -188,6 +223,7 @@ private final class PretendMic: MicrophoneStreaming {
 
     func close() {
         listening.removeAll()
+        hoverGroup.dismissAll()
         state.setPopoverOpen(false)
         window.orderOut(nil)
         window.contentViewController = nil
@@ -277,11 +313,29 @@ private final class PretendMic: MicrophoneStreaming {
         state.wire(state.session!)
     }
 
-    /// Presses an AI in the list the way a screen reader does, so no window has to be there for it.
+    /// The composer stays in the pill while People opens in its own window.
+    private func peopleWindow() async throws -> NSWindow {
+        try XdiveAppTests.press("People", in: window.contentView)
+        try await wait(100)
+        try #require(hoverGroup.activeID == "people")
+        return try #require(NSApp.windows.compactMap { $0 as? ScreenLookHoverPopoverPanel }.first {
+            !$0.ordersFront && $0.triggerScreenRect.intersects(window.frame)
+        })
+    }
+
+    func openPeople(in panel: NSWindow? = nil) throws {
+        let view = (panel ?? window).contentView
+        let label = try #require(labels(in: view).first { $0.hasPrefix("Choose who to talk to. ") })
+        try XdiveAppTests.press(label, in: view)
+    }
+
+    /// Presses an AI through the People panel's accessibility action.
     func choose(_ i: Int, waitingFor line: String? = nil) async throws {
         try await withAScreenReader {
-            try await wait(100)
-            try XdiveAppTests.press(Made.ai(i).name, in: window.contentView)
+            defer { hoverGroup.dismissAll() }
+            let panel = try await peopleWindow()
+            try await settle(panel)
+            try XdiveAppTests.press(Made.ai(i).name, in: panel.contentView, allowingDetail: true)
             guard let line else { return try await wait(400) }
             // The press, the saved choice and the new accessibility label arrive on separate turns.
             let until = ContinuousClock.now + .seconds(2)
@@ -454,12 +508,17 @@ extension ActorListScrollTests {
     }
 
     @Test func anEmptyGroupNeverMeansEverybody() async throws {
-        let stage = try await Stage(Made.ais(3), listen: true) { twoGroups($0) }
+        let stage = try await Stage(Made.ais(4), listen: true) { twoGroups($0) }
         defer { stage.close() }
+        // The list hides empty groups. Select Launch before its last member leaves.
         try await stage.press(try stage.point("g100"))
+        #expect(stage.targets == [[Made.ai(3).id]])
+        stage.state.actors = Made.ais(3)
+        try await stage.wait(400)
         #expect(stage.list.whoHears == .group("g100") && stage.list.hearers.isEmpty)
         #expect(stage.list.nobodyHears?.contains("Launch") == true)
-        #expect(stage.targets == [[]], "a press on it ends what was said to the one before")
+        #expect(stage.follows == [[]], "losing the group's last member ends delivery to that member")
+        #expect(stage.list.told([])["nobody"] as? Bool == true, "an empty group never broadcasts")
     }
 
     @Test func aDepartureAndAReturnFollowTheGroupWithoutAnotherPress() async throws {
@@ -502,7 +561,8 @@ extension ActorListScrollTests {
         var ais = (0..<7).map { Made.ai($0, room: $0 == 4 ? "studio" : "main") }
         // Only the group matches "Launch".
         ais[1].sessionTitle = "Write the spring invitation"
-        let stage = try await Stage(ais) { twoGroups($0, room: "all") }
+        for i in ais.indices { ais[i].on_call = false }
+        let stage = try await Stage(ais, composer: true) { twoGroups($0, room: "all") }
         defer { stage.close() }
         stage.state.showsAllRooms = true
         try await stage.wait(400)
@@ -590,7 +650,7 @@ extension ActorListScrollTests {
     @Test func whoeverSleepsIsThereAndHearsThem() async throws {
         var ais = Made.ais(6)
         for i in [0, 1] { (ais[i].rests, ais[i].atWork, ais[i].working_on, ais[i].on_call) = (true, false, nil, false) }
-        let stage = try await Stage(ais) { service in
+        let stage = try await Stage(ais, composer: true) { service in
             var all = AIArrangement((0..<6).map { ListRow(id: key($0), isGroup: false) })
             all.change([key(1)]) { $0.isPinned = true }
             service.lists["ais-main"] = all
@@ -610,12 +670,12 @@ extension ActorListScrollTests {
     }
 
     @Test func aClickOpensTheMicrophoneAndSaysWhoHearsYou() async throws {
-        let stage = try await Stage(Made.ais(6))
+        let stage = try await Stage(Made.ais(6), composer: true)
         defer { stage.close() }
         stage.letsYouTalk()
         try await withAScreenReader {
             let quiet = stage.window.frame.height
-            #expect(stage.says("Message everyone…"))
+            #expect(stage.says("Message Ada…"))
             try await stage.choose(0)
             #expect(stage.mic.isOpen && stage.says("Ada hears you…") && !stage.says("Message Ada…"))
             try stage.picture("talk-hears-you")
@@ -661,7 +721,7 @@ extension ActorListScrollTests {
 
     /// On a new Mac what hears them is still on its way.
     @Test func itSaysHowFarItIsUntilSomebodyCanHearYou() async throws {
-        let stage = try await Stage(Made.ais(6)), folder = FileManager.default.temporaryDirectory.appendingPathComponent("ears-\(UUID().uuidString)")
+        let stage = try await Stage(Made.ais(6), composer: true), folder = FileManager.default.temporaryDirectory.appendingPathComponent("ears-\(UUID().uuidString)")
         defer { stage.close(); try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let ears = folder.appendingPathComponent("ears"), comes = "Getting ready to hear you: 175 of 700 MB. Or type…"
@@ -691,7 +751,7 @@ extension ActorListScrollTests {
         for streams in [false, true] {
             var ais = Made.ais(6)
             ais[0].hasStreamSlot = streams
-            let stage = try await Stage(ais)
+            let stage = try await Stage(ais, composer: true)
             defer { stage.close() }
             stage.letsYouTalk()
             try await stage.choose(0)
@@ -714,7 +774,7 @@ extension ActorListScrollTests {
 
     @Test func theFirstLetterClosesTheMicrophoneUnlessYouSpoke() async throws {
         for hasSpoken in [false, true] {
-            let stage = try await Stage(Made.ais(6))
+            let stage = try await Stage(Made.ais(6), composer: true)
             defer { stage.close() }
             stage.letsYouTalk()
             try await stage.choose(0)
@@ -733,7 +793,7 @@ extension ActorListScrollTests {
 
     /// It may choose whom you talk to. Whether you're heard is yours.
     @Test func anAIsPressNeverTouchesTheMicrophone() async throws {
-        let stage = try await Stage(Made.ais(6))
+        let stage = try await Stage(Made.ais(6), composer: true)
         defer { stage.close() }
         stage.letsYouTalk()
         for isOpen in [false, true] {
@@ -766,7 +826,7 @@ extension ActorListScrollTests {
     }
 
     @Test func oneButtonTurnsAMutedMicrophoneOnAgain() async throws {
-        let stage = try await Stage(Made.ais(6))
+        let stage = try await Stage(Made.ais(6), composer: true)
         defer { stage.close() }
         stage.letsYouTalk()
         stage.state.setMicMuted(true)
@@ -783,7 +843,7 @@ extension ActorListScrollTests {
 
     /// A gesture or an AI can close it too, and the button beside Live shows that and opens it with one press.
     @Test func theButtonBesideLiveOpensWhatAGestureClosed() async throws {
-        let stage = try await Stage(Made.ais(6))
+        let stage = try await Stage(Made.ais(6), composer: true)
         defer { stage.close() }
         stage.letsYouTalk()
         try await stage.choose(0)
@@ -799,7 +859,7 @@ extension ActorListScrollTests {
     }
 
     @Test func aSecondClickOnTheSameOneClosesIt() async throws {
-        let stage = try await Stage(Made.ais(6))
+        let stage = try await Stage(Made.ais(6), composer: true)
         defer { stage.close() }
         stage.letsYouTalk()
         for isOpen in [true, false] {
@@ -846,9 +906,9 @@ extension ActorListScrollTests {
 
     /// During a size change the menu and its window may disagree for one frame. The first row stays put.
     @Test func theMenuStaysAtTheTopEvenWhileItsWindowIsTooSmall() async throws {
-        let stage = try await Stage(Made.ais(12))
+        let stage = try await Stage(Made.ais(12, onCall: false), composer: true)
         defer { stage.close() }
-        let menu = PopoverView(state: stage.state, maximumHeight: 937)
+        let menu = PopoverView(state: stage.state, maximumHeight: 937, initialComposerOpen: true)
         let probe = DrawProbe()
         let host = NSHostingController(rootView: PopoverPanelHostView(
             anchor: PopoverAnchorState(), buildContent: { _, _, _, _, _ in menu }, onSizeChange: { _ in }
@@ -865,6 +925,12 @@ extension ActorListScrollTests {
             CATransaction.flush()
             return try #require(probe.places[Made.ai(0).id]?()).minY
         }
+        window.setContentSize(CGSize(width: PopoverView.fixedWidth, height: 700))
+        try await withAScreenReader {
+            try await settle(window)
+            try stage.openPeople(in: window)
+            try await settle(window)
+        }
         let tall = try await firstRow(700)
         let short = try await firstRow(400)
         let back = try await firstRow(700)
@@ -873,8 +939,11 @@ extension ActorListScrollTests {
 
     /// The list scrolls and nothing around it does, so the search above it and a notice below it can always be seen.
     @Test func theListGivesWayToANotice() async throws {
-        let stage = try await Stage(Made.ais(42))
+        let stage = try await Stage(Made.ais(42, onCall: false), composer: true)
         defer { stage.close() }
+        try await withAScreenReader {
+            try stage.openPeople()
+        }
         func scrolling() -> [NSScrollView] {
             found(NSScrollView.self, in: stage.window.contentView).filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1 }
         }

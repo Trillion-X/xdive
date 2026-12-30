@@ -6,6 +6,7 @@ import SharedCameraBus
 import Testing
 @testable import XdiveClient
 import XdiveCore
+import os
 
 @Suite struct CameraSilentSpeechTests {
     private let outer = [
@@ -184,6 +185,7 @@ import XdiveCore
 
         let closed = try geometry(aperture: 0.15)
         let open = try geometry(aperture: 0.95)
+        let analyzed = OSAllocatedUnfairLock(initialState: Set<Double>())
         let bridge = CameraSilentSpeechBridge(
             cameraBus: nil, config: config,
             localProviders: ["reader": { request in
@@ -192,8 +194,9 @@ import XdiveCore
                 return [.init(text: "Open Notes", confidence: 0.93)]
             }],
             analyze: { packet in
-                .init(timestampMs: packet.timestampMs,
-                      geometry: packet.timestampMs == 40 ? open : closed, jpeg: Data([1]))
+                analyzed.withLock { _ = $0.insert(packet.timestampMs) }
+                return .init(timestampMs: packet.timestampMs,
+                             geometry: packet.timestampMs == 40 ? open : closed, jpeg: Data([1]))
             }
         )
         var observed: [CapabilityTelemetryState] = []
@@ -217,21 +220,23 @@ import XdiveCore
         try #require(status == kCVReturnSuccess)
         let buffer = try #require(storage)
 
-        func feed(_ timestamp: Double, until expected: CapabilityTelemetryState? = nil) async throws {
-            for _ in 0..<12 {
+        func feed(_ timestamp: Double, until received: () -> Bool) async throws {
+            // The worker may drop frames while delivering the previous update.
+            // Wait for this timestamp before feeding the next part of the movement.
+            for _ in 0..<100 {
                 bridge.ingestExternalFrame(buffer, timestampMs: timestamp, sourceID: "room-camera")
                 try await Task.sleep(for: .milliseconds(10))
-                if let expected, bridge.telemetryState == expected { return }
+                if analyzed.withLock({ $0.contains(timestamp) }) && received() { return }
             }
-            if let expected { #expect(bridge.telemetryState == expected) }
+            Issue.record("Frame at \(timestamp) ms did not reach its expected state")
         }
 
-        try await feed(0, until: .enabled)
+        try await feed(0) { bridge.telemetryState == .enabled }
         #expect(!observed.contains(.tracking))
-        try await feed(40, until: .tracking)
-        try await feed(80)
-        try await feed(120, until: .enabled)
-        try await feed(320, until: .enabled)
+        try await feed(40) { bridge.telemetryState == .tracking }
+        try await feed(80) { bridge.telemetryState == .tracking }
+        try await feed(120) { bridge.telemetryState == .enabled }
+        try await feed(360) { emitted != nil && bridge.telemetryState == .enabled }
 
         #expect(emitted?.word == "Open Notes")
         #expect(stateAtEmission == .acting)
@@ -241,7 +246,7 @@ import XdiveCore
 
         bridge.checkForStalledInput(at: ProcessInfo.processInfo.systemUptime + 2)
         #expect(bridge.telemetryState == .interrupted)
-        try await feed(360, until: .enabled)
+        try await feed(400) { bridge.telemetryState == .enabled }
         bridge.stop()
         #expect(bridge.telemetryState == .available)
         #expect(observed == [.available, .enabled, .tracking, .enabled, .recognizing, .acting, .enabled, .interrupted, .enabled, .available])

@@ -140,17 +140,28 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
         controller.triggers.setGesture("open_palm", label: "Open palm", operation: "pause_mic")
         let saved = controller.triggers.bindings
         try await withTheHandsSwitch { camera in
+            let palm = GesturePoolTemplate(id: "open_palm", title: "Open palm", modality: "hand_gesture")
+            let lesson = SoundLesson(ask: { _ in [:] }, listen: { _, _ in {} }, mayListen: { true })
+            let walkthrough = GestureWalkthroughSession(
+                triggers: controller.triggers, gazeStore: camera, soundLesson: lesson,
+                askService: { _ in [:] }, listenMic: { _, _ in {} }, isHeadlessStatic: true
+            )
             camera.handGesturesEnabled = false
             try await withAScreenReader {
                 let pane = ProfileSetupView(state: makeTestAppState(), controller: controller).environment(\.profileShotStatic, true)
                 let window = hidden(pane, size: CGSize(width: 600, height: 2200))
                 try await settle(window)
-                let off = labels(in: window.contentView, role: "AXStaticText")
-                #expect(off.contains("Off"))
+                @MainActor func setupStatus() -> String? {
+                    let words = labels(in: window.contentView, role: "AXStaticText")
+                    return words.drop(while: { $0 != "Your own gestures" }).dropFirst().first
+                }
+                #expect(setupStatus() == "Ready")
+                #expect(walkthrough.currentBoundAction(for: palm) == "pause_mic")
+                #expect(!walkthrough.isBound(palm))
                 camera.handGesturesEnabled = true
                 try await settle(window)
-                let on = labels(in: window.contentView, role: "AXStaticText")
-                #expect(on.filter { $0 == "Ready" }.count > off.filter { $0 == "Ready" }.count)
+                #expect(setupStatus() == "Ready")
+                #expect(walkthrough.isBound(palm))
                 #expect(controller.triggers.bindings == saved)
             }
         }

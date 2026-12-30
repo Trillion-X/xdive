@@ -76,10 +76,18 @@ extension OpenedScreensTests {
         let state = try sampleState()
         state.status = .connected
         state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: nil, speaking: false, provider: "claude", on_call: true)]
-        let window = hidden(PopoverView(state: state, maximumHeight: 900), size: CGSize(width: 548, height: 500))
+        let window = hidden(PopoverView(state: state, maximumHeight: 900, initialComposerOpen: true),
+                            size: CGSize(width: PopoverView.fixedWidth, height: 500))
+        defer { window.close() }
         try await settle(window)
         let view = try #require(window.contentView)
-        let field = try #require(views(NSTextField.self, in: view).first)
+        func composer() -> NSView? {
+            if let input = views(NSTextView.self, in: view).first(where: { $0.isEditable && !$0.isFieldEditor }) {
+                return input
+            }
+            return views(NSTextField.self, in: view).first(where: \.isEditable)
+        }
+        let field = try #require(composer())
         window.makeFirstResponder(field)
         let editor = try #require(window.firstResponder as? NSTextView)
         editor.insertText("hello there", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -101,16 +109,18 @@ extension OpenedScreensTests {
                 #expect(view.fittingSize.height == quiet, "\(card.name) stayed")
             }
             #expect(kept, "\(card.name) took the focus")
-            #expect(views(NSTextField.self, in: view).first === field && field.stringValue == "hello there", "\(card.name)")
+            let draft = (field as? NSTextView)?.string ?? (field as? NSTextField)?.stringValue
+            #expect(composer() === field && draft == "hello there", "\(card.name)")
         }
     }
 }
 
 /// Whether the field still has the focus after `happening`. A text field that gets it in another window takes it away from this
 /// one, and tests run side by side, so losing it once proves nothing. What `happening` takes away, it takes every time.
-@MainActor private func keepsTheFocus(_ field: NSTextField, in window: NSWindow, while happening: () async throws -> Void) async throws -> Bool {
+@MainActor private func keepsTheFocus(_ field: NSView, in window: NSWindow, while happening: () async throws -> Void) async throws -> Bool {
     for _ in 0..<5 {
-        if (window.firstResponder as? NSTextView)?.delegate !== field { window.makeFirstResponder(field) }
+        let focused = window.firstResponder as? NSTextView
+        if focused !== field, focused?.delegate !== field { window.makeFirstResponder(field) }
         let editor = try #require(window.firstResponder as? NSTextView)
         try await happening()
         if window.firstResponder === editor { return true }

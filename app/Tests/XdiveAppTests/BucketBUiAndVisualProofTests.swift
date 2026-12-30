@@ -259,9 +259,9 @@ import XdiveCore
             try writePNG(canvas, filename: "live-surface-share-idle-light.png", minWidth: 1500, minHeight: 1500)
         }
 
-        // 4. Decluttered Popover (Light & Dark + subtle ephemeral VoiceGate caption)
+        // 4. Open composer in light and dark, including the ignored-background-voice fixture.
         for (scheme, suffix) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
-            let cleanPopover = PopoverView(state: state, showArrow: true)
+            let cleanPopover = PopoverView(state: state, initialComposerOpen: true, showArrow: true)
                 .padding(16)
                 .background(scheme == .dark ? Color(white: 0.10) : Color(white: 0.92))
                 .environment(\.colorScheme, scheme)
@@ -271,7 +271,7 @@ import XdiveCore
         }
 
         state.voiceGateNotice = "Ignored background voice"
-        let voiceCaptionPopover = PopoverView(state: state, showArrow: true)
+        let voiceCaptionPopover = PopoverView(state: state, initialComposerOpen: true, showArrow: true)
             .padding(16)
             .background(Color(white: 0.10))
             .environment(\.colorScheme, .dark)

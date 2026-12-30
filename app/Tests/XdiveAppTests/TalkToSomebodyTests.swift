@@ -22,6 +22,21 @@ import Testing
         func stop() { isOpen = false }
     }
 
+    private struct TalkingRoom: RoomVideoRoomTransport {
+        private let member = ["actor_id": "guest", "acl_mode": "draw", "session_id": "visit-1"]
+
+        func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
+            path.hasSuffix("/join") ? ["peer": member] : [:]
+        }
+
+        func readEvents(origin: URL, roomID: String, token: String, onOpen: @escaping @Sendable () -> Void,
+                        onEvent: @escaping @Sendable (String, [String: Any]) -> Void) async throws {
+            onOpen()
+            onEvent("room.snapshot", ["peers": [member]])
+            try await Task.sleep(for: .seconds(3600))
+        }
+    }
+
     private final class Desk {
         let state: AppState
         let mic = StillMic()
@@ -65,6 +80,21 @@ import Testing
             session.connection.sentTap = { [weak self] in self?.sent.append($0) }
             session.events.connected(SessionCreated(session: UUID().uuidString))
             session.handle(Envelope(type: EventType.micState, ts: 0, data: ["state": .string("open"), "how": .string("session.create")]))
+        }
+
+        @MainActor func joinFriendsRoom() async throws -> RoomVideoSender {
+            let room = RoomVideoSender(room: TalkingRoom())
+            let share = LiveSurfaceShareController(
+                appState: state, guestRoom: room, mayHearMe: { true },
+                transport: { _ in [:] }, defaults: store, openURL: { _ in false }
+            )
+            state.surfaceShare = share
+            let key = String(repeating: "A", count: 43)
+            share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(key)"
+            try #require(share.joinSharedScreen())
+            for _ in 0..<200 where !room.ready { try await Task.sleep(for: .milliseconds(25)) }
+            try #require(room.ready)
+            return room
         }
 
         // What the service says.
@@ -672,17 +702,28 @@ import Testing
         let panel = NSPanel(contentRect: CGRect(x: 60, y: 60, width: 40, height: 40), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.level = .popUpMenu
+        panel.center()
         defer { panel.close() }
-        state.endsDictating(whenNobodySees: { [panel] })
-        func comes(_ what: () -> Bool) async throws { for _ in 0 ..< 200 where !what() { try await Task.sleep(for: .milliseconds(20)) } }
+        func comes(_ what: () -> Bool) async throws { for _ in 0..<200 where !what() { try await Task.sleep(for: .milliseconds(20)) } }
         panel.orderFrontRegardless()
         try await comes { panel.occlusionState.contains(.visible) }
-        try #require(panel.occlusionState.contains(.visible), "on a locked screen this shows nothing")
+        let hasVisibleDesktop = panel.occlusionState.contains(.visible)
+        if hasVisibleDesktop {
+            state.endsDictating(whenNobodySees: { [panel] })
+        } else {
+            // A locked or unattended WindowServer never reports the panel as unoccluded.
+            state.endsDictating(whenNobodySees: { [panel] }, isSeen: { $0.isVisible })
+        }
+        try #require(panel.isVisible)
         state.startTurnDictation()
         try #require(desk.mic.isOpen)
         panel.orderOut(nil)
+        #expect(!panel.isVisible)
+        if !hasVisibleDesktop {
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: panel)
+        }
         try await comes { !desk.mic.isOpen }
-        #expect(!desk.mic.isOpen)
+        #expect(!desk.mic.isOpen && state.voiceCaptureMode == .idle)
     }
 
     /// The words arrive after the panel went out of sight. It may be a new panel that shows them.
@@ -717,20 +758,24 @@ import Testing
         #expect(PopoverView(state: state, initialInlineChatDraft: "Make it blue.").showsBox, "what they said waits there to be sent")
     }
 
-    @Test func aFriendsRoomThatHearsThemIsShownUntilTheyCloseIt() {
+    @Test func aFriendsRoomThatHearsThemIsShownUntilTheyCloseIt() async throws {
         let desk = desk(clicked: []), state = desk.state
+        let room = try await desk.joinFriendsRoom()
+        defer { state.surfaceShare.leaveRoom() }
         state.showWhoHears()
         #expect(state.overlay.model.hears == nil)
-        state.isHeardInRoom = true
+        await state.surfaceShare.talkInRoom(host: false)
+        try #require(room.isTalking && state.isHeardInRoom)
         state.showWhoHears()
         #expect(state.overlay.model.hears == .init(words: "The room hears you"))
         state.overlay.model.onHangUp?()
         state.showWhoHears()
-        #expect(!state.isHeardInRoom && state.overlay.model.hears == nil)
+        #expect(!room.isTalking && !state.isHeardInRoom && state.overlay.model.hears == nil)
         // An AI hears them at the same time: it says both, and closes both.
         state.talk(with: ["ada"])
         desk.tells("room:talks_with", ["ada"])
-        state.isHeardInRoom = true
+        await state.surfaceShare.talkInRoom(host: false)
+        try #require(room.isTalking && state.isHeardInRoom)
         state.showWhoHears()
         #expect(state.overlay.model.hears == .init(who: ["ada"], words: "The room hears you. Ada hears you"))
         state.setMicMuted(true)
@@ -738,19 +783,22 @@ import Testing
         #expect(state.overlay.model.hears == .init(words: "The room hears you"), "muted for the AIs only")
         state.setMicMuted(false)
         state.overlay.model.onHangUp?()
-        #expect(!state.isHeardInRoom && !desk.isListening)
+        #expect(!room.isTalking && !state.isHeardInRoom && !desk.isListening)
     }
 
     /// Nobody can see behind a locked screen who hears them.
-    @Test func aLockedScreenClosesEveryMicrophone() {
+    @Test func aLockedScreenClosesEveryMicrophone() async throws {
         let desk = desk(Self.always, clicked: []), state = desk.state
+        let room = try await desk.joinFriendsRoom()
+        defer { state.surfaceShare.leaveRoom() }
         state.microphoneMayWorkAgain()
         #expect(state.listening && desk.mic.isOpen)
-        state.isHeardInRoom = true
+        await state.surfaceShare.talkInRoom(host: false)
+        try #require(room.isTalking && state.isHeardInRoom)
         nonisolated(unsafe) var isLocked = true
         state.macIsLocked = { isLocked }
         state.screenLocked(true)
-        #expect(!state.listening && !desk.mic.isOpen && !state.isHeardInRoom)
+        #expect(!state.listening && !desk.mic.isOpen && !room.isTalking && !state.isHeardInRoom)
         state.microphoneMayWorkAgain()
         #expect(!desk.mic.isOpen, "the Mac woke, and is still locked")
         isLocked = false
@@ -888,14 +936,17 @@ import Testing
         #expect(state.takeWhatWasLeft() == nil)
     }
 
-    @Test func closingTheRoomLeavesTheDictatingAlone() {
+    @Test func closingTheRoomLeavesTheDictatingAlone() async throws {
         let desk = desk(clicked: []), state = desk.state
+        let room = try await desk.joinFriendsRoom()
+        defer { state.surfaceShare.leaveRoom() }
         state.startTurnDictation()
-        state.isHeardInRoom = true
+        await state.surfaceShare.talkInRoom(host: false)
+        try #require(room.isTalking && state.isHeardInRoom)
         state.showWhoHears()
         #expect(state.overlay.model.hears == .init(words: "The room hears you"))
         state.overlay.model.onHangUp?()
-        #expect(!state.isHeardInRoom && desk.mic.isOpen && state.voiceCaptureMode == .turnDictate)
+        #expect(!room.isTalking && !state.isHeardInRoom && desk.mic.isOpen && state.voiceCaptureMode == .turnDictate)
     }
 
     /// Between the end of a sentence and its words the box stands still, and closing the panel loses nothing.

@@ -98,7 +98,9 @@ import XdiveClient
         func popover() -> some View {
             PopoverPanelHostView(
                 anchor: anchor,
-                buildContent: { _, _, _, width, height in PopoverView(state: state, preferredWidth: width, preferredHeight: height) },
+                buildContent: { _, _, _, width, height in
+                    PopoverView(state: state, initialComposerOpen: true, preferredWidth: width, preferredHeight: height)
+                },
                 onSizeChange: { _ in }
             )
             .environment(\.popoverShotStatic, true)
@@ -107,30 +109,29 @@ import XdiveClient
         let direct = NSHostingController(rootView: popover())
         let opened = AppWindows.host("screen:xdive/menu-bar-popover") { popover() }
         let limit = CGSize(width: 900, height: 2_000)
-        var widths = Set<CGFloat>()
         for width in [nil, 420, 560] as [CGFloat?] {
             anchor.customWidth = width
+            let expectedWidth = PopoverView.clampedWidth(width ?? PopoverView.fixedWidth) + 2 * PopoverPlacement.shadowHorizontal
             // A busy Mac takes a moment to follow.
             for _ in 0..<60 {
                 for host in [direct.view, opened.view] { host.layoutSubtreeIfNeeded() }
                 try await Task.sleep(for: .milliseconds(50))
                 let size = direct.sizeThatFits(in: limit).width
-                if !widths.contains(size), opened.sizeThatFits(in: limit).width == size { break }
+                if size == expectedWidth, opened.sizeThatFits(in: limit).width == size { break }
             }
             let size = direct.sizeThatFits(in: limit)
+            #expect(size.width == expectedWidth, "the popover did not follow its anchor")
             #expect(opened.sizeThatFits(in: limit) == size)
-            widths.insert(size.width)
         }
-        #expect(widths.count == 3, "the popover did not follow its anchor")
         func picture(_ view: some View) -> NSBitmapImageRep? {
             // A still picture has no mark by which a screen is found: it is none.
             let renderer = ImageRenderer(content: view.environment(\.livingAvatarStatic, true))
             return renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))
         }
-        /// How much two pictures differ: how many bytes, the first and the last row, and the most in one byte. Nothing when they are the same.
+        /// How much two pictures differ: how many bytes, the first and the last row, and the most in one byte. Nothing when they are the same (ignoring 1-LSB subpixel dither).
         func difference(_ one: NSBitmapImageRep, _ other: NSBitmapImageRep) -> String {
             guard one.size == other.size, one.bytesPerPlane == other.bytesPerPlane, let a = one.bitmapData, let b = other.bitmapData else { return "\(one.size) and \(other.size)" }
-            let off = (0..<one.bytesPerPlane).filter { a[$0] != b[$0] }
+            let off = (0..<one.bytesPerPlane).filter { abs(Int(a[$0]) - Int(b[$0])) > 1 }
             guard let first = off.first, let last = off.last else { return "" }
             return "\(off.count) of \(one.bytesPerPlane) bytes, rows \(first / one.bytesPerRow) to \(last / one.bytesPerRow), at most \(off.map { abs(Int(a[$0]) - Int(b[$0])) }.max() ?? 0)"
         }

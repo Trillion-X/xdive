@@ -52,14 +52,22 @@ struct EqualPeerPopoverTests {
         outURL: URL
     ) throws -> CGImage {
         let appearance = try #require(NSAppearance(named: appearanceName))
-        let view = PopoverView(
+        let popover = PopoverView(
             state: state,
             initialAddPeerExpanded: initialAddPeerExpanded,
             initialAddPeerTab: initialAddPeerTab,
             initialSelectedCatalogItemID: initialSelectedCatalogItemID,
+            initialComposerOpen: state.actors.isEmpty,
             showArrow: true,
             arrowOffsetX: 180
         )
+        let view = Group {
+            if initialAddPeerExpanded || state.actors.isEmpty {
+                popover
+            } else {
+                popover.peopleHoverPopoverView
+            }
+        }
         .environment(\.colorScheme, colorScheme)
         .environment(\.popoverShotStatic, true)
         .environment(\.livingAvatarStatic, true)
@@ -971,14 +979,15 @@ struct EqualPeerPopoverTests {
         }
     }
 
-    /// The narrowest popover still fits both button rows without pushing past its edges.
+    /// The opened composer fits at the minimum width, and the Controls drawer fits within it.
     @Test func controlRowsFitAtMinimumWidth() throws {
         let (state, store, suite) = try makeIsolatedState()
         defer { store.removePersistentDomain(forName: suite) }
         state.actors = roomLikeARealMac
         state.answer = "Accessibility is off."
         state.answerIsProblem = true
-        let view = PopoverView(state: state, preferredWidth: PopoverView.minWidth)
+        let popover = PopoverView(state: state, initialComposerOpen: true, preferredWidth: PopoverView.minWidth)
+        let view = popover
             .environment(\.colorScheme, .dark)
             .environment(\.popoverShotStatic, true)
             .environment(\.livingAvatarStatic, true)
@@ -988,6 +997,12 @@ struct EqualPeerPopoverTests {
         try #require(NSAppearance(named: .darkAqua)).performAsCurrentDrawingAppearance { image = renderer.cgImage }
         let img = try #require(image)
         #expect(img.width == Int(PopoverView.minWidth) * 2)
+        let controls = ImageRenderer(content: popover.controlsHoverPopoverView
+            .environment(\.colorScheme, .dark)
+            .environment(\.popoverShotStatic, true))
+        controls.scale = renderer.scale
+        let drawer = try #require(controls.cgImage)
+        #expect(drawer.width <= img.width, "Controls must fit at the minimum popover width")
         let png = try #require(NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]))
         let outDir = URL(fileURLWithPath: "/tmp/xdive-equal-peer-proofs", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)

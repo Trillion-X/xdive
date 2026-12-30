@@ -753,6 +753,34 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "PresenceRowLabel",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PresenceActionRow",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "LiveCapabilitiesStripView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "SenseCard",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "SensingMenuRow",
+      "part_of": "screen:xdive/controls-popover"
+    },
+    {
+      "symbol": "PopoverAudioContent",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PeoplePanelContent",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
       "symbol": "DirectTalk",
       "part_of": "screen:xdive/chat-composer"
     },

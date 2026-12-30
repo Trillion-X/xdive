@@ -212,7 +212,7 @@ struct OrganizedActorsView: View {
                             list: list, ais: here(ais), width: width, hidesEmpty: true,
                             memory: memory, hands: hands, mutedActorIDs: mutedActorIDs, onToggleMute: onToggleMute
                         ),
-                        forcingStandard: presence != nil || list.search != nil
+                        forcingStandard: list.search != nil
                     ).transition(.opacity)
                 }
                 AIListLine(list)

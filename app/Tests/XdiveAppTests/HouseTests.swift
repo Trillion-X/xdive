@@ -390,30 +390,35 @@ struct HouseTests {
                 name: "AI \(i)",
                 voice: nil,
                 working_on: works ? "Working on task \(i)" : nil,
-                speaking: i == 0,
+                speaking: false,
                 provider: ["claude", "openai", "gemini"][i % 3],
-                on_call: true,
+                on_call: false,
                 sessionTitle: "Task \(i)",
                 lifecycle: works ? "active" : "idle_ready",
-                atWork: works,
-                rests: !works
+                atWork: works
             )
         }
         state.aiList.know(state.actors)
         state.aiList.go(to: .room("__init__"))
         state.aiList.go(to: .room("main"))
+        #expect(OrganizedActorsView.available(state.liveAgents).count == 45)
 
         final class QuietWindow: NSWindow {
             override var occlusionState: NSWindow.OcclusionState { .visible }
             override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
         }
         let openStart = ContinuousClock.now
-        let view = PopoverView(state: state, maximumHeight: 700, preferredWidth: 548)
+        let view = PopoverView(state: state, preferredWidth: PopoverView.fixedWidth).peopleHoverPopoverView
+            .frame(maxHeight: PopoverView.maxListHeight)
             .environment(\.popoverLookOverride, PopoverLookStore.houseID)
             .environment(\.livingAvatarStatic, true)
         let host = NSHostingController(rootView: view)
         host.sizingOptions = [.preferredContentSize]
         let window = QuietWindow(contentViewController: host)
+        defer {
+            window.orderOut(nil)
+            window.contentViewController = nil
+        }
         window.styleMask = [.borderless]
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
         window.layoutIfNeeded()
@@ -436,6 +441,10 @@ struct HouseTests {
         try await Task.sleep(for: .milliseconds(250))
         window.layoutIfNeeded()
         window.displayIfNeeded()
+        try await withAScreenReader {
+            try await settle(window)
+            try #require(labels(in: window.contentView).contains("Dog"), "People must display House when that look is selected")
+        }
         let scroll = findScroll(window.contentView)
         var stepTimes: [Double] = []
         if let scroll {
@@ -460,7 +469,5 @@ struct HouseTests {
             print(String(format: "HOUSE_SCROLL_45 open_ms=%.1f scroll_view=not_found", openMs))
             Issue.record("House vertical NSScrollView not found")
         }
-        window.orderOut(nil)
-        window.contentViewController = nil
     }
 }

@@ -1903,7 +1903,11 @@ struct PopoverView: View {
                 },
                 onSelectTargets: { nextTargets in
                     choseRoom = false
-                    guard !nextTargets.isEmpty else { return }
+                    if nextTargets.isEmpty {
+                        syncTargetedActorsToBrain([])
+                        talk(with: [])
+                        return
+                    }
                     choosing = false
                     hoverPopoverGroup.dismissAll()
                     syncTargetedActorsToBrain(nextTargets)
@@ -2174,10 +2178,12 @@ struct PopoverView: View {
     }
 
     private var peerComposerSection: some View {
-        UniversalTalkBar(state: state, draft: $inlineChatDraft, focus: $inlineComposerFocused,
-                         audience: conversation, room: true, initiallyPicking: initialMentionPickerOpen,
-                         pickerChanged: onMentionPickerOpenChanged, registerDismiss: registerDismissMentionPicker,
-                         chat: visibleRoomMessages.isEmpty ? nil : { coordinatorChatExpanded.toggle() })
+        ScreenOpener.open("screen:xdive/chat-composer") {
+            UniversalTalkBar(state: state, draft: $inlineChatDraft, focus: $inlineComposerFocused,
+                             audience: conversation, room: true, initiallyPicking: initialMentionPickerOpen,
+                             pickerChanged: onMentionPickerOpenChanged, registerDismiss: registerDismissMentionPicker,
+                             chat: visibleRoomMessages.isEmpty ? nil : { coordinatorChatExpanded.toggle() })
+        }
     }
 
     private var speakingActor: ActorSeen? {

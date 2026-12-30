@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import XdiveCore
+@testable import XdiveApp
 @testable import XdiveClient
 
 /// The card a resting pointer opens in the menu, measured from what its panel draws. Its panel is never put on screen.
@@ -297,10 +298,28 @@ struct HoverCardFullSizeTests {
 
     /// After a message goes, the box it was written in says so.
     @Test func theBoxSaysSentForAMoment() async throws {
+        let actor = Self.agents[0]
+        let suite = "ai.xdive.tests.hover-card-send.\(UUID().uuidString)"
+        let app = try OpenedScreensTests().sampleState(in: suite)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        app.status = .connected
+        app.actors = [actor]
+        let previousBar = ActorHoverGlanceCard.talkBar
+        let previousDraft = ActorHoverGlanceCard.drafts.removeValue(forKey: actor.id)
+        app.installTalkBar()
+        defer {
+            withExtendedLifetime(app) { ActorHoverGlanceCard.talkBar = previousBar }
+            ActorHoverGlanceCard.drafts[actor.id] = previousDraft
+        }
         var sent: [String] = []
-        let card = ActorHoverGlanceCard(actor: Self.agents[0], messageExpanded: .constant(true),
-                                        onSendMessage: { _, text in sent.append(text); return true })
+        let card = ActorHoverGlanceCard(actor: actor, messageExpanded: .constant(true),
+                                        onSendMessage: { recipient, text in
+                                            #expect(recipient.id == actor.id)
+                                            sent.append(text)
+                                            return true
+                                        })
         let window = hidden(card.frame(width: 300).fixedSize(), size: CGSize(width: 340, height: 420))
+        defer { window.close() }
         try await settle(window, 8)
         let field = try #require(views(NSTextField.self, in: window.contentView).first)
         window.makeFirstResponder(field)
@@ -308,24 +327,28 @@ struct HoverCardFullSizeTests {
         editor.insertText("hello", replacementRange: NSRange(location: NSNotFound, length: 0))
         try await settle(window)
         try await withAScreenReader {
-            #expect(!labels(in: window.contentView).contains("Sent."))
-            try press("Send message to Ada", in: window.contentView)
+            let receipt = "Sent to Ada"
+            #expect(!labels(in: window.contentView).contains(receipt))
+            try press("Send message", in: window.contentView)
             try await settle(window)
             #expect(sent == ["hello"])
-            #expect(labels(in: window.contentView).contains("Sent."))
+            #expect(labels(in: window.contentView).contains(receipt))
+            #expect(field.stringValue.isEmpty)
         }
     }
 }
 
 /// Presses the control a screen reader would call `label`.
-@MainActor func press(_ label: String, in view: NSView?) throws {
+@MainActor func press(_ label: String, in view: NSView?, allowingDetail: Bool = false) throws {
     func find(_ element: Any?, depth: Int) -> NSObject? {
         guard let element = element as? NSObject, depth < 60 else { return nil }
         func ask(_ name: String) -> Any? {
             let question = NSSelectorFromString(name)
             return element.responds(to: question) ? element.perform(question)?.takeUnretainedValue() : nil
         }
-        if ask("accessibilityLabel") as? String == label, element.responds(to: NSSelectorFromString("accessibilityPerformPress")) {
+        let names = ["accessibilityLabel", "accessibilityTitle"].compactMap { ask($0) as? String }
+        if element.responds(to: NSSelectorFromString("accessibilityPerformPress")),
+           names.contains(where: { $0 == label || allowingDetail && $0.hasPrefix(label + ", ") }) {
             return element
         }
         for child in (ask("accessibilityChildren") as? [Any]) ?? [] {
