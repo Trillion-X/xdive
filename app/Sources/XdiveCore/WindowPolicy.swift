@@ -308,6 +308,24 @@ public final class WindowPolicyStore: ObservableObject, @unchecked Sendable {
         persist(next)
     }
 
+    /// Whether somebody's own AIs see xDive's windows.
+    public func letOwnAIsSee(_ bundleID: String, _ see: Bool) {
+        let id = "owner-ai-xdive"
+        var rule = current.rules.first { $0.id == id } ?? WindowPolicyRule(
+            id: id, label: "xDive", match: WindowPolicyMatch(bundleID: bundleID, app: "xDive"), actorScope: "owner_ai", see: .hide, act: .allow
+        )
+        guard rule.see != (see ? .allow : .hide) || !current.rules.contains(where: { $0.id == id }) else { return }
+        rule.see = see ? .allow : .hide
+        upsert(rule)
+    }
+
+    /// A choice from before there was a policy moves into it, once. From then on only the policy knows it.
+    public func takeOver(_ key: String, from old: UserDefaults, for bundleID: String) {
+        guard let see = old.object(forKey: key) as? Bool else { return }
+        letOwnAIsSee(bundleID, see)
+        if lastSaveError == nil { old.removeObject(forKey: key) }
+    }
+
     public func remove(id: String) {
         var next = current
         next.rules.removeAll { $0.id == id }

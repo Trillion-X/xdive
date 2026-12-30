@@ -90,4 +90,23 @@ import XdiveCore
         #expect(cursors.shown.first?.arrow != nil || cursors.shown.first?.face != nil, "wave motion actually triggered on joined cursor")
         #expect(!settings.showsEverybody, "global hide-all toggle stays intact for everyone else")
     }
+
+    /// Whoever had switched off that their AIs see xDive's windows still has it off after the update.
+    @Test func aChoiceFromBeforeThePolicyMovesIntoItOnce() throws {
+        for see in [false, true] {
+            let name = "ai.xdive.tests.policy.\(UUID().uuidString)", old = try #require(UserDefaults(suiteName: name))
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).json")
+            defer { old.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: file) }
+            let policy = WindowPolicyStore(fileURL: file), xdive = WindowPolicyTarget(bundleID: "ai.xdive.app", app: "xDive")
+            policy.takeOver("seeXdive", from: old, for: "ai.xdive.app")
+            #expect(policy.maySee(target: xdive) && !FileManager.default.fileExists(atPath: file.path), "nobody chose anything")
+            old.set(see, forKey: "seeXdive")
+            policy.takeOver("seeXdive", from: old, for: "ai.xdive.app")
+            #expect(policy.maySee(target: xdive) == see && old.object(forKey: "seeXdive") == nil)
+            #expect(WindowPolicyStore(fileURL: file).maySee(target: xdive) == see, "also after a restart")
+            policy.letOwnAIsSee("ai.xdive.app", !see)
+            policy.takeOver("seeXdive", from: old, for: "ai.xdive.app")
+            #expect(policy.maySee(target: xdive) == !see, "what somebody chooses later stays")
+        }
+    }
 }
