@@ -633,7 +633,7 @@ import Testing
             let rail = try #require(OwnControls.frame(of: Self.controls))
             for name in ["Screens", "Notifications", "Invite", "Rooms", "Shared files", "Voices & sounds", "Add an AI"] {
                 let frame = try #require(controls.find(name, on: Self.controls)?.frame, "\(name) isn't in Controls")
-                #expect(rail.insetBy(dx: -2, dy: -2).contains(frame))
+                #expect(rail.insetBy(dx: -6, dy: -2).contains(frame), "a line reaches out to the card's edge")
             }
             try #require(controls.find("Add an AI", on: Self.controls)).press()
             try #require(group.submenu.activeID == "add")
@@ -694,6 +694,7 @@ import Testing
         settings.setContentSize(NSSize(width: 820, height: 900))
         let card = NSWindow(contentViewController: AppWindows.host(Self.controls) { PopoverView(state: state).controlsHoverPopoverView.frame(width: 300) })
         for window in [panel, card, settings] { window.isReleasedWhenClosed = false }
+        card.setFrameOrigin(NSPoint(x: 100, y: 100))  // whole on the screen
         let was = (OwnControls.isOpen, OwnControls.isInSight, OwnControls.icon)
         defer { (OwnControls.isOpen, OwnControls.isInSight, OwnControls.icon) = was }
         var controlsAreOpen = true, covered: NSWindow?

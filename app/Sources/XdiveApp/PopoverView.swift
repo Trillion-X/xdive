@@ -858,7 +858,8 @@ struct PopoverView: View {
     }
 
     private var showsExpandedChrome: Bool {
-        showsComposerTray || choosing || aiList.search != nil || showsConversation || showAddPeerLauncher || showRoomSwitcherCard
+        // Whoever has no AI here yet sees at once how one comes.
+        !state.showsAIs && !isCutOff || showsComposerTray || choosing || aiList.search != nil || showsConversation || showAddPeerLauncher || showRoomSwitcherCard
     }
 
     var body: some View {
