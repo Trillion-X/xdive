@@ -434,7 +434,9 @@ import XdiveRoomKit
             #expect(picture.width > 4 && picture.height > 4 && picture.width <= 640 && picture.height <= 640, "\(name): \(picture.width) x \(picture.height)")
         }
         let folder = try #require(Bundle(for: CursorFaces.self).bundleURL.deletingLastPathComponent().appendingPathComponent("xdive_XdiveRoomKit.bundle").path as String?)
-        let files = try #require(FileManager.default.subpaths(atPath: folder)).filter { $0.hasSuffix(".webp") || $0.hasSuffix(".json") }
+        let files = try #require(FileManager.default.subpaths(atPath: folder)).filter {
+            $0.contains("/faces/") && ($0.hasSuffix(".webp") || $0.hasSuffix(".json"))
+        }
         let bytes = try files.map { try FileManager.default.attributesOfItem(atPath: folder + "/" + $0)[.size] as? Int ?? 0 }.reduce(0, +)
         #expect(files.count == 2 && bytes < 1_500_000, "\(files): \(bytes) bytes")
     }

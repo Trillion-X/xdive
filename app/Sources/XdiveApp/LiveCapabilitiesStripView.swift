@@ -238,7 +238,7 @@ struct SensingMenuRow: View {
 
     var body: some View {
         let isOn = camera.handGesturesEnabled || camera.gazeState.gazeEnabled || directPlane.anyToggleableExpressionOn
-        ScreenLookMenuRow(label: isOn ? "Turn all sensing off" : "Turn all sensing on", symbol: "sensor") {
+        ScreenLookMenuRow(label: isOn ? "Disable hands, eyes & voice" : "Enable hands, eyes & voice", symbol: "sensor") {
             if isOn {
                 if camera.handGesturesEnabled { camera.setHandGesturesEnabled(false) }
                 if camera.gazeState.gazeEnabled { camera.setGazeEnabled(false) }

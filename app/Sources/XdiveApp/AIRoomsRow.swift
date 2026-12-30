@@ -139,6 +139,8 @@ struct AIRoomsRowView: View {
     var into: String?
     var isInTheAir = false
     @Environment(\.peoplePresence) private var presence
+    @Environment(\.peopleCascade) private var peopleCascade
+    @Environment(\.popoverShotStatic) private var shotStatic
 
     var body: some View {
         Group {
@@ -181,12 +183,12 @@ struct AIRoomsRowView: View {
             }
         case .group(let group):
             let members = group.everybody.map(\.actor)
-            PresenceActionRow(
+            let groupRow = PresenceActionRow(
                 isSelected: row.stands == .chosen,
                 actions: [("Talk", { hands.enter(group.id) }), ("Bring in", { presence.bring(members) })]
                     + presence.screenActions(for: members)
             ) {
-                AIGroupButton(group: group, list: list, hands: hands, choices: row.choices, isChosen: row.stands == .chosen) { _ in
+                AIGroupButton(group: group, list: list, hands: hands, choices: row.choices, isChosen: row.stands == .chosen, cascade: false) { _ in
                     PresenceRowLabel(name: group.name, activity: nil) { AISign(group: group) }
                 }
             }
@@ -195,6 +197,15 @@ struct AIRoomsRowView: View {
                 guard !keys.isEmpty else { return false }
                 list.put(keys, in: group.id, true)
                 return true
+            }
+            if let peopleCascade, !group.things.isEmpty {
+                groupRow.screenLookHoverPopover(id: group.id, group: peopleCascade, arrowEdge: .leading,
+                                                enabled: !shotStatic, handlesTap: false, contentStamp: group.everybody.map(\.id)) {
+                    GroupPreview(group: group, list: list, hands: hands, level: peopleCascade)
+                        .environment(\.peoplePresence, presence)
+                }
+            } else {
+                groupRow
             }
         }
     }
@@ -638,6 +649,7 @@ private struct AIGroupButton<Label: View>: View {
     let hands: AIHands
     let choices: [GroupChoice]
     let isChosen: Bool
+    var cascade: Bool = true
     @Environment(\.peopleCascade) private var level
     @Environment(\.peoplePresence) private var presence
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -660,7 +672,7 @@ private struct AIGroupButton<Label: View>: View {
             .accessibilityAddTraits(isChosen ? .isSelected : [])
             .accessibilityActions { AIListActions(list: list, id: group.id, isPinned: group.row.isPinned, isInside: group.row.parent != nil) }
         return Group {
-            if let level, !group.things.isEmpty {
+            if cascade, let level, !group.things.isEmpty {
                 button.screenLookHoverPopover(id: group.id, group: level, arrowEdge: .leading,
                                               enabled: !shotStatic, handlesTap: false, contentStamp: group.everybody.map(\.id)) {
                     GroupPreview(group: group, list: list, hands: hands, level: level)

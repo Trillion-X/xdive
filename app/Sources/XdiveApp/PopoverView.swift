@@ -1335,7 +1335,7 @@ struct PopoverView: View {
                         PartyPresenceHoverContent(controller: state.partyPresence) { hoverPopoverGroup.dismissAll() }
                     }
                 }
-                branch("Drops", "tray", "drops") {
+                branch("Shared files", "tray", "drops") {
                     ScreenOpener.open("screen:xdive/drops-inbox-popover") { dropsInboxPopoverView }
                         .onAppear { if !shotStatic { Task { _ = await state.refreshDropsInbox() } } }
                 }
@@ -1805,6 +1805,8 @@ struct PopoverView: View {
         let hearing = state.overlay.model.hears.flatMap { $0.isOpen ? Set($0.who) : nil } ?? []
         let present = Self.withYou(OrganizedActorsView.available(state.displayedActors),
                                    roomID: state.activeRoomID, hearing: hearing)
+        let presentIDs = Set(present.map(\.id))
+        let availableToBring = visible.filter { !presentIDs.contains($0.id) }
         let faces = Self.distinctAvatarKeys(for: present)
         let knownRooms = Dictionary(state.rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let waiting = Set(visible.filter { $0.question != nil || $0.activity?.needsYou == true }.map(\.id))
@@ -1846,12 +1848,12 @@ struct PopoverView: View {
             }
 
             presenceHeading("Bring into this moment")
-            if visible.isEmpty {
-                Text("Invite a friend or add an AI to get started.")
+            if availableToBring.isEmpty {
+                Text(visible.isEmpty ? "Invite a friend or add an AI to get started." : "Everyone is already with you.")
                     .font(Theme.Typography.callout).foregroundStyle(P.ink2)
             }
             OrganizedActorsView(
-                actors: visible,
+                actors: availableToBring,
                 list: aiList,
                 needing: waiting,
                 questions: questions,

@@ -93,7 +93,7 @@ struct ScreenLookAudioMixerPanel: View {
                 channel("Effects", symbol: "bell.fill", off: "bell.slash.fill", isMuted: $sfxMuted, volume: $sfxVolume, usual: 0.72)
             }
             if speaker != nil || !peers.isEmpty {
-                MenuCardLines(high: 204) {
+                MenuCardLines(high: 192) {
                     if let speaker {
                         ScreenLookMenuRow(label: "Skip \(speaker)", mark: AnyView(Image(systemName: "forward.end.fill").foregroundStyle(P.ink2).frame(width: Self.face)), action: onSkipCurrentReply)
                     }
