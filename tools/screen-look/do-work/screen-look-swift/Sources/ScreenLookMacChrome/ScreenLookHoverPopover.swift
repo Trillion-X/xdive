@@ -1389,14 +1389,15 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
                         group.toggleClickPin(id: id)
                     }
                 )
+                .accessibilityAction {
+                    controller.setLatestContent(popoverContent)
+                    group.toggleClickPin(id: id)
+                }
             } else {
+                // The button does it all by itself, for a click and for a screen reader alike.
                 base
             }
         }
-            .accessibilityAction {
-                controller.setLatestContent(popoverContent)
-                group.toggleClickPin(id: id)
-            }
             .onAppear {
                 controller.setLatestContent(popoverContent)
                 registerWithGroup()
