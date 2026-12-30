@@ -86,7 +86,7 @@ struct UniversalTalkBar: View {
         return "\(lhs) \(rhs)"
     }
 
-    private var recipients: [ActorSeen] { OrganizedActorsView.available(room ? state.liveAgents : state.displayedActors) }
+    private var recipients: [ActorSeen] { OrganizedActorsView.available(room ? state.liveAgents : state.displayedActors, resting: room) }
     private var addresses: [String] {
         let kept = selected.filter { TeammatesSelection.containsMention($0.value, in: draft) }
         let typed = TeammatesSelection.resolveMentionedActorIDs(in: draft, actors: recipients)

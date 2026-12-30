@@ -63,6 +63,7 @@ struct TalkAndPeopleTests {
         retired.name += " (retired)"
         resting.rests = true
         #expect(OrganizedActorsView.available([all[0], retired, resting]).map(\.id) == [all[0].id])
+        #expect(OrganizedActorsView.available([all[0], retired, resting], resting: true).map(\.id) == [all[0].id, resting.id])
         #expect(list.ids(among: all) == [all[0].id])
     }
 

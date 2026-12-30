@@ -1235,7 +1235,7 @@ struct PopoverView: View {
     }
 
     private var roomAudience: [ActorSeen] {
-        OrganizedActorsView.available(state.liveAgents)
+        OrganizedActorsView.available(state.liveAgents, resting: true)
     }
 
     private var available: [ActorSeen] {
@@ -1808,7 +1808,7 @@ struct PopoverView: View {
     private func peopleDirectory(friends: [RoomFriend], shared: [SharedScreen]) -> some View {
         let visible = RoomKindFilter.orderedForVoiceMode(available, mode: state.voiceCaptureMode)
         let hearing = state.overlay.model.hears.flatMap { $0.isOpen ? Set($0.who) : nil } ?? []
-        let present = Self.withYou(OrganizedActorsView.available(state.displayedActors),
+        let present = Self.withYou(OrganizedActorsView.available(state.displayedActors, resting: true),
                                    roomID: state.activeRoomID, hearing: hearing)
         let presentIDs = Set(present.map(\.id))
         let availableToBring = visible.filter { !presentIDs.contains($0.id) }

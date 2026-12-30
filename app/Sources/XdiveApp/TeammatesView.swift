@@ -45,8 +45,10 @@ typealias TeammatesView = OrganizedActorsView
 
 struct OrganizedActorsView: View {
     /// Filter only the projection. Pins, nested folders and resting actors survive in the list.
-    static func available(_ actors: [ActorSeen]) -> [ActorSeen] {
-        ActiveActors.strip(from: actors).visible.filter { actor in
+    /// `resting`: with those whose program is closed, where the person picks who hears them.
+    static func available(_ actors: [ActorSeen], resting: Bool = false) -> [ActorSeen] {
+        let visible = ActiveActors.strip(from: actors).visible
+        return (resting ? visible : ActiveActors.awake(visible)).filter { actor in
             !["retired", "archived", "dormant"].contains(actor.lifecycle?.lowercased() ?? "") &&
             [actor.name, actor.sessionTitle ?? ""].allSatisfy {
                 $0.range(of: #"\(\s*retired\b"#, options: [.regularExpression, .caseInsensitive]) == nil
