@@ -526,7 +526,7 @@ enum GestureWalkthroughPhase: Equatable, Sendable {
 
 @MainActor
 final class GestureWalkthroughSession: ObservableObject {
-    typealias AskDaemon = ([String: Any]) async throws -> [String: Any]
+    typealias AskService = ([String: Any]) async throws -> [String: Any]
 
     @Published var selectedModality: String = "all"
     @Published var selectedTemplateID: String = ""
@@ -543,7 +543,7 @@ final class GestureWalkthroughSession: ObservableObject {
     let gazeStore: MultimodalGazeGesturesStore
     let soundLesson: SoundLesson
 
-    private let askDaemon: AskDaemon
+    private let askService: AskService
     private let listenMic: SoundLesson.Listen
     private let requestMicAccess: () async -> Bool
     private var stopMic: (() -> Void)?
@@ -556,7 +556,7 @@ final class GestureWalkthroughSession: ObservableObject {
         triggers: ProfileTriggersStore,
         gazeStore: MultimodalGazeGesturesStore? = nil,
         soundLesson: SoundLesson,
-        askDaemon: @escaping AskDaemon,
+        askService: @escaping AskService,
         listenMic: @escaping SoundLesson.Listen,
         requestMicAccess: @escaping () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
         initialTemplateID: String? = nil,
@@ -571,7 +571,7 @@ final class GestureWalkthroughSession: ObservableObject {
         self.triggers = triggers
         self.gazeStore = resolvedGaze
         self.soundLesson = soundLesson
-        self.askDaemon = askDaemon
+        self.askService = askService
         self.listenMic = listenMic
         self.requestMicAccess = requestMicAccess
         self.isHeadlessStatic = isHeadlessStatic
@@ -881,7 +881,7 @@ final class GestureWalkthroughSession: ObservableObject {
             for try await burst in clips {
                 guard !Task.isCancelled else { return }
                 let b64 = burst.withUnsafeBytes { Data($0) }.base64EncodedString()
-                let reply = try? await askDaemon([
+                let reply = try? await askService([
                     "op": "sound_gesture_practice_match",
                     "pcm16_b64": b64,
                     "sample_rate": SoundCut.rate,

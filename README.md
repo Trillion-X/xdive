@@ -21,9 +21,9 @@ Most software makes you stop and start over every time you change how you work. 
 **xdive** keeps what you are doing open and moving with you. Hold your talk keys, circle anything on your screen, and say what you want. Switch from speaking to typing in the same thought, wave your pointer to call an AI over, invite friends from any device so everyone brings their own cursor and drawing layer, or change your mind halfway without starting over.
 
 - **Circle, speak, and type in one thought.** Hold your talk keys, circle what you mean on screen, and talk or type into the same message so your AI sees the exact thing you pointed at instead of guessing.
-- **Bring any AI you already use.** Connect Claude Code, Codex, Antigravity, Gemini, Cursor, OpenCode, Pi, Hermes, local models, or any MCP client with one command (`xdive-daemon mcp`), with zero vendor lock-in and no required local model server.
+- **Bring any AI you already use.** Connect Claude Code, Codex, Antigravity, Gemini, Cursor, OpenCode, Pi, Hermes, local models, or any MCP client with one command (`xdive-service mcp`), with zero vendor lock-in and no required local model server.
 - **Invite friends from any device.** Friends open your link from iPhone, Android, Windows, Mac, Linux, or any browser with nothing to install, bringing their own cursor, live voice, and toggleable drawing layer without stealing your mouse.
-- **Fast and local first.** Screen capture, voice routing, spatial layers, permissions, and double-Escape emergency stop stay on your device through a native compiled Rust daemon (`xdive-daemon`: `8.3 ms` cold boot, `82 µs` p50).
+- **Fast and local first.** Screen capture, voice routing, spatial layers, permissions, and double-Escape emergency stop stay on your device through a native compiled Rust service (`xdive-service`: `8.3 ms` cold boot, `82 µs` p50).
 
 ---
 
@@ -73,7 +73,7 @@ To host your own global room signaling and TURN relay on your own machine or VPS
 ## What is in this repo
 
 - **`app/`**: Native desktop menu-bar host (currently SwiftUI on macOS), hand-circle and voice interactions, multiplayer rooms, Surface Viewer (`1 | All | Spatial`), Screen Look controls, and live audio playback.
-- **`crates/xdive-daemon/`**: Native compiled Rust control socket, HTTP, and RFC 6455 WebSocket daemon (`8.3 ms` boot, `82 µs` p50) with an open MCP stdio bridge (`xdive-daemon mcp`).
+- **`crates/xdive-service/`**: Native compiled Rust control socket, HTTP, and RFC 6455 WebSocket service (`8.3 ms` boot, `82 µs` p50) with an open MCP stdio bridge (`xdive-service mcp`).
 - **`tools/`**: Composable tools (`screens`, `screen-look`, `addressed-marks`, `share-live-screens-and-surfaces`, `check-an-action-before-an-ai-takes-it`, `talk-to-my-ais-by-voice`).
 
 ---

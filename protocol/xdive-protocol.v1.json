@@ -4617,7 +4617,7 @@
       ]
     },
     "RoomMessageIn": {
-      "description": "A friend's message in the room, handed over by the owner's app. `payload` is the text exactly as it arrived on the friend's connection (a sealed envelope, as viewer.js writes it). `from_actor` is the person whose verified connection carried it; the daemon never takes the sender from the payload. Only the owner's app may send it.",
+      "description": "A friend's message in the room, handed over by the owner's app. `payload` is the text exactly as it arrived on the friend's connection (a sealed envelope, as viewer.js writes it). `from_actor` is the person whose verified connection carried it; the service never takes the sender from the payload. Only the owner's app may send it.",
       "x-direction": "client-to-brain",
       "x-events": [
         "room.message.in"
@@ -4676,7 +4676,7 @@
       }
     },
     "RoomItemLocal": {
-      "description": "A point, drawing, sticker or erase the owner's overlay shows on the shared screen, for the daemon to seal and send to the friends (room.message.out). origin must be owner: a friend's item is refused. A cursor event carries its position only.",
+      "description": "A point, drawing, sticker or erase the owner's overlay shows on the shared screen, for the service to seal and send to the friends (room.message.out). origin must be owner: a friend's item is refused. A cursor event carries its position only.",
       "x-direction": "client-to-brain",
       "x-events": [
         "room.item.local"
@@ -4747,7 +4747,7 @@
       }
     },
     "RoomCursorShow": {
-      "description": "A friend's cursor, for the owner's app to draw (LiveCursors.show). whose is the friend whose connection the daemon checked, never a value from the message. name is an AI's name from the message; for a person it is null, and the app takes the person's display name from the room's peer list (none: Guest). tip is in the points all screens of this computer share, Y down. state is an AI's state; say is what an AI does, in few words. Sent when the cursor moves, changes, or goes (gone true).",
+      "description": "A friend's cursor, for the owner's app to draw (LiveCursors.show). whose is the friend whose connection the service checked, never a value from the message. name is an AI's name from the message; for a person it is null, and the app takes the person's display name from the room's peer list (none: Guest). tip is in the points all screens of this computer share, Y down. state is an AI's state; say is what an AI does, in few words. Sent when the cursor moves, changes, or goes (gone true).",
       "x-direction": "brain-to-client",
       "x-events": [
         "room.cursor.show"
@@ -4928,7 +4928,7 @@
       ]
     },
     "RoomCursorForget": {
-      "description": "A friend and their AIs left the room, were removed, or the share ended: the app forgets their cursors (LiveCursors.forget). whose is the friend the daemon checked.",
+      "description": "A friend and their AIs left the room, were removed, or the share ended: the app forgets their cursors (LiveCursors.forget). whose is the friend the service checked.",
       "x-direction": "brain-to-client",
       "x-events": [
         "room.cursor.forget"

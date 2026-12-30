@@ -103,32 +103,32 @@ import Testing
                                 environment: environment, exists: { files.contains($0) })
     }
 
-    @Test func prefersBundledRustDaemonThenRepoThenRecordedRoot() throws {
+    @Test func prefersBundledRustServiceThenRepoThenRecordedRoot() throws {
         #expect(BrainLaunch.rootNextTo(bundlePath: app) == "/src/freefall")
-        let bundled = BrainLaunch.bundledRustDaemon(bundlePath: app)
-        let resDaemon = app + "/" + BrainLaunch.bundledBrainDir + "/xdive-daemon"
-        let nearDaemon = "/src/freefall/crates/xdive-daemon/target/release/xdive-daemon"
-        let recordedDaemon = "/x/crates/xdive-daemon/target/release/xdive-daemon"
+        let bundled = BrainLaunch.bundledRustService(bundlePath: app)
+        let resService = app + "/" + BrainLaunch.bundledBrainDir + "/xdive-service"
+        let nearService = "/src/freefall/crates/xdive-service/target/release/xdive-service"
+        let recordedService = "/x/crates/xdive-service/target/release/xdive-service"
 
         let cmd = try command(.init(python: "/x/.venv/bin/python", root: "/x"),
-                              files: [bundled, resDaemon, nearDaemon, recordedDaemon, "/x/.venv/bin/python", "/x/pyproject.toml"])
-        #expect(cmd.executable == bundled && cmd.bundled && cmd.isRustDaemon)
+                              files: [bundled, resService, nearService, recordedService, "/x/.venv/bin/python", "/x/pyproject.toml"])
+        #expect(cmd.executable == bundled && cmd.bundled && cmd.isRustService)
         #expect(cmd.arguments == ["serve", "--host", "127.0.0.1", "--port", "8765"])
 
-        let res = try command(.init(root: "/x"), files: [resDaemon, nearDaemon, recordedDaemon])
-        #expect(res.executable == resDaemon && res.bundled && res.isRustDaemon)
+        let res = try command(.init(root: "/x"), files: [resService, nearService, recordedService])
+        #expect(res.executable == resService && res.bundled && res.isRustService)
 
-        let near = try command(.init(root: "/x"), files: [nearDaemon, recordedDaemon])
-        #expect(near.executable == nearDaemon && !near.bundled && near.isRustDaemon)
+        let near = try command(.init(root: "/x"), files: [nearService, recordedService])
+        #expect(near.executable == nearService && !near.bundled && near.isRustService)
 
-        let recorded = try command(.init(root: "/x"), files: [recordedDaemon])
-        #expect(recorded.executable == recordedDaemon && !recorded.bundled && recorded.isRustDaemon)
+        let recorded = try command(.init(root: "/x"), files: [recordedService])
+        #expect(recorded.executable == recordedService && !recorded.bundled && recorded.isRustService)
     }
 
     @Test func ignoresPythonEngineOverrideAndNeverFallsBackToPythonOrUv() throws {
-        let bundled = BrainLaunch.bundledRustDaemon(bundlePath: app)
+        let bundled = BrainLaunch.bundledRustService(bundlePath: app)
         let cmd = try command(nil, files: [bundled], environment: ["XDIVE_ENGINE": "python"])
-        #expect(cmd.executable == bundled && cmd.isRustDaemon)
+        #expect(cmd.executable == bundled && cmd.isRustService)
 
         let legacyPy = app + "/Contents/Resources/brain/python/bin/python3"
         #expect(throws: BrainLaunch.LaunchError.notInstalled) {
@@ -169,8 +169,8 @@ import Testing
 
 /// Downloading a speech model was dead in every release without Python: the app must run its own service for it.
 @Test func aServiceToolRunsTheProgramInsideTheApp() throws {
-    let daemon = "/Applications/xdive.app/Contents/MacOS/xdive-daemon"
+    let service = "/Applications/xdive.app/Contents/MacOS/xdive-service"
     let c = try BrainLaunch.tool(install: nil, bundlePath: "/Applications/xdive.app", uvCandidates: [],
-                                 arguments: ["speech-model", "status"], exists: { $0 == daemon })
-    #expect(c.executable == daemon && c.arguments == ["speech-model", "status"])
+                                 arguments: ["speech-model", "status"], exists: { $0 == service })
+    #expect(c.executable == service && c.arguments == ["speech-model", "status"])
 }

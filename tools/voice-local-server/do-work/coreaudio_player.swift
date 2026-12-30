@@ -110,7 +110,7 @@ private func keepsPrivacy(_ route: JSON, of uid: String?) -> Bool {
         || (route["device_uid"] as? String == uid && route["may_be_private"] as? Bool == true)
 }
 
-final class CoreAudioPlayerDaemon: @unchecked Sendable {
+final class CoreAudioPlayerService: @unchecked Sendable {
     private let queue = DispatchQueue(label: "xdive.player")
     private let halQueue = DispatchQueue(label: "xdive.hal")
     private static func argument(_ name: String) -> String? {
@@ -540,4 +540,4 @@ final class CoreAudioPlayerDaemon: @unchecked Sendable {
     }
 }
 
-CoreAudioPlayerDaemon().run()
+CoreAudioPlayerService().run()

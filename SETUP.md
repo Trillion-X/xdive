@@ -13,7 +13,7 @@ This document is written so **any Steward AI** (Claude Code, Codex, Cursor, Anti
 2. **Never lock the user into one vendor.** Every database, sync layer, file store, model provider, and host below is a replaceable DATA recipe. If the user already has a preferred DB, host, or model provider, use theirs.
 3. **Never write secrets into files, git history, logs, or chat.** Keys live in environment variables or the user's OS Keychain / secret store.
 4. **Do every step you can execute yourself; hand back only human-only steps** (macOS TCC privacy toggles, creating a third-party cloud account if they chose Path 3, pasting an API key).
-5. **Prove live health before declaring done.** Every setup ends with real command output (`make doctor`, `xdive-daemon bootstrap --verify`, and `trillion check` when Trillion is installed).
+5. **Prove live health before declaring done.** Every setup ends with real command output (`make doctor`, `xdive-service bootstrap --verify`, and `trillion check` when Trillion is installed).
 
 ---
 
@@ -147,10 +147,10 @@ Keys are read from environment variables at call time (or stored in the user's m
 
 `xdive` includes an idempotent, DATA-driven installer (`tools/route-model-calls/read-data/agent-harnesses.json`) covering **22 agent harnesses** (`claude-code`, `codex`, `antigravity`, `t3-code`, `opencode`, `pi`, `hermes`, `cursor`, `windsurf`, `claude-desktop`, `cline`, `roo-code`, `aider`, `goose`, `zed-acp`, `mastra`, `gemini-cli`, `amp`, `qwen-code`, `github-copilot-cli`, `custom-mcp`, `custom-acp`).
 
-`xdive-daemon` is inside the app. Set its path once (`/Applications/xdive.app` if you used the download):
+`xdive-service` is inside the app. Set its path once (`/Applications/xdive.app` if you used the download):
 
 ```bash
-XDIVE="$PWD/app/build/xdive.app/Contents/MacOS/xdive-daemon"
+XDIVE="$PWD/app/build/xdive.app/Contents/MacOS/xdive-service"
 ```
 
 Preview first, then attach:

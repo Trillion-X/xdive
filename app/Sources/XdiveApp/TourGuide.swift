@@ -14,7 +14,7 @@ struct TourLook: LookRows {
     var words: Words
 }
 
-/// A tour, as the service keeps it (`crates/xdive-daemon/src/tours.rs`): what to light, what to press, and what must be true before the
+/// A tour, as the service keeps it (`crates/xdive-service/src/tours.rs`): what to light, what to press, and what must be true before the
 /// next step.
 struct Tour: Decodable, Identifiable, Equatable, Sendable {
     struct Target: Decodable, Equatable, Sendable {

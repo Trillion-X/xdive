@@ -70,15 +70,32 @@ public struct MarkResult: Codable, Equatable, Sendable {
 public struct MarkOutcome: Codable, Equatable, Sendable {
     public var id: String
     public var ok: Bool
-    /// gone, covered, off_screen, password, paused, hidden, seen or unreadable, when it is not ok.
+    /// gone, covered, off_screen, password, paused, hidden, seen, unreadable or no_overlay, when it is not ok.
     public var why: String?
     /// Which of the mark's spots it was about: counted from 0, `at` first, then `to`.
     public var spot: Int?
+    /// Renderer truth: "painted", "accepted" (queued), "unavailable", or "refused".
+    public var state: String?
+    /// The display ID on which the mark was registered, when known.
+    public var display: UInt32?
+    /// Mark lifetime in seconds; nil when persistent (`keep: true`) or not drawn.
+    public var seconds: Double?
 
-    public init(id: String, ok: Bool, why: String? = nil, spot: Int? = nil) {
+    public init(
+        id: String,
+        ok: Bool,
+        why: String? = nil,
+        spot: Int? = nil,
+        state: String? = nil,
+        display: UInt32? = nil,
+        seconds: Double? = nil
+    ) {
         self.id = id
         self.ok = ok
         self.why = why
         self.spot = spot
+        self.state = state
+        self.display = display
+        self.seconds = seconds
     }
 }

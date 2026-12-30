@@ -14,15 +14,15 @@
       "/Applications/xdive.app",
       "{home}/Applications/xdive.app"
     ],
-    "daemon_relpath": "Contents/MacOS/xdive-daemon"
+    "service_relpath": "Contents/MacOS/xdive-service"
   },
   "ai_setup_prompt": "Set up xdive from https://goxdive.com/setup.md — verify the signed app, run xdive bootstrap --apply to wire native 34-tool Rust MCP and pointer-mount my existing rules/skills without copying, launch xdive, join my screen, and say hi out loud.",
   "ai_call_prompt": "Say hi to me on my screen with xdive, in your own words, and wait for my answer. If you have no xdive tools yet, run this: {xdive} say \"Hi\" --wait_s 60",
   "cli_shim": {
     "install_path": "{home}/.local/bin/xdive",
     "target_candidates": [
-      "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
-      "{home}/Applications/xdive.app/Contents/MacOS/xdive-daemon"
+      "/Applications/xdive.app/Contents/MacOS/xdive-service",
+      "{home}/Applications/xdive.app/Contents/MacOS/xdive-service"
     ],
     "fallback_command": "xdive",
     "mode": "0755"
@@ -31,8 +31,8 @@
     "server_name": "xdive",
     "transport": "stdio",
     "command_candidates": [
-      "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
-      "{home}/Applications/xdive.app/Contents/MacOS/xdive-daemon"
+      "/Applications/xdive.app/Contents/MacOS/xdive-service",
+      "{home}/Applications/xdive.app/Contents/MacOS/xdive-service"
     ],
     "fallback_command": "xdive",
     "args": [

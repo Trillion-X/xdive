@@ -412,25 +412,25 @@ import WebKit
     }
 
     @Test func noTestAsksTheXDiveOfThisMac() {
-        #expect(ScreenLayerHostController.daemonURL() != ScreenLayerHostController.defaultDaemonURL, "run the tests with scripts/test.sh")
+        #expect(ScreenLayerHostController.serviceURL() != ScreenLayerHostController.defaultServiceURL, "run the tests with scripts/test.sh")
     }
 
-    @Test func daemonURLResolutionOrder() throws {
+    @Test func serviceURLResolutionOrder() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-sl-url-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp.appendingPathComponent(".xdive"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
 
         // Default when neither env nor file exists
-        #expect(ScreenLayerHostController.daemonURL(home: tmp, environment: [:]) == ScreenLayerHostController.defaultDaemonURL)
+        #expect(ScreenLayerHostController.serviceURL(home: tmp, environment: [:]) == ScreenLayerHostController.defaultServiceURL)
 
         // Reads ~/.xdive/screen-layer-url when present
         let file = tmp.appendingPathComponent(".xdive/screen-layer-url")
         try "http://127.0.0.1:9911/\n".write(to: file, atomically: true, encoding: .utf8)
-        #expect(ScreenLayerHostController.daemonURL(home: tmp, environment: [:]).absoluteString == "http://127.0.0.1:9911/")
+        #expect(ScreenLayerHostController.serviceURL(home: tmp, environment: [:]).absoluteString == "http://127.0.0.1:9911/")
 
         // Environment variable overrides file
         #expect(
-            ScreenLayerHostController.daemonURL(
+            ScreenLayerHostController.serviceURL(
                 home: tmp,
                 environment: ["XDIVE_SCREEN_LAYER_URL": "http://127.0.0.1:9922/"]
             ).absoluteString == "http://127.0.0.1:9922/"
@@ -675,7 +675,7 @@ import WebKit
         for _ in 0..<500 where try await web.evaluateJavaScript("Boolean(window.xdiveLayerBridge)") as? Bool != true { try await Task.sleep(for: .milliseconds(10)) }
         _ = try await web.evaluateJavaScript("window.words = document.createElement('div'); words.contentEditable = 'true'; document.body.append(words); words.focus()")
         ctrl.isPressed = { false }
-        ctrl.loadLiveDaemonIfReachable()
+        ctrl.loadLiveServiceIfReachable()
         for _ in 0..<100 where web.url?.isFileURL == true { try await Task.sleep(for: .milliseconds(10)) }
         #expect(web.url?.isFileURL == true)
         _ = try await web.evaluateJavaScript("words.blur()")

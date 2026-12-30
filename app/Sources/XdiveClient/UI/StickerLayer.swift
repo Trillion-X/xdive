@@ -84,15 +84,15 @@ public struct StickerCatalogEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// Best source URI for network/WebView placement (prefers loopback asset URL, falls back to data URI or file).
-    public func resolvedPlacementSrc(daemonOrigin: String = "http://127.0.0.1:8765") -> String {
+    public func resolvedPlacementSrc(serviceOrigin: String = "http://127.0.0.1:8765") -> String {
         if let url, url.hasPrefix("http://") || url.hasPrefix("https://") {
             return url
         }
         if let assetURL, !assetURL.isEmpty {
-            return assetURL.hasPrefix("/") ? "\(daemonOrigin)\(assetURL)" : assetURL
+            return assetURL.hasPrefix("/") ? "\(serviceOrigin)\(assetURL)" : assetURL
         }
         if let file, !file.isEmpty {
-            return "\(daemonOrigin)/api/stickers/asset/\(file)"
+            return "\(serviceOrigin)/api/stickers/asset/\(file)"
         }
         return dataURI
     }
@@ -696,7 +696,7 @@ public struct StickerPlacement: Identifiable, Equatable, Sendable {
     public static let directEditableKinds: Set<String> = ["sticker", "gif", "meme", "image"]
 
     /// Parses a stored board/placed item row, as `sticker.show` carries it.
-    public init?(daemonItem dict: [String: Any]) {
+    public init?(serviceItem dict: [String: Any]) {
         func doubleValue(_ raw: Any?) -> Double? {
             if let d = raw as? Double { return d }
             if let i = raw as? Int { return Double(i) }
@@ -1168,8 +1168,8 @@ public enum StickerOverlayHitTest {
     }
 
     /// Canonical `DELETE /api/items/:id` URL with safe percent-encoding for item IDs (including `:` and `/`).
-    public static func deleteItemURL(daemonBaseURL: String, itemID: String) -> URL? {
-        let trimmedBase = daemonBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    public static func deleteItemURL(serviceBaseURL: String, itemID: String) -> URL? {
+        let trimmedBase = serviceBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let trimmedID = itemID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBase.isEmpty, !trimmedID.isEmpty else { return nil }
         var allowed = CharacterSet.alphanumerics
@@ -1306,7 +1306,7 @@ public final class StickerDirectOverlayController: ObservableObject {
     @Published public var hoveredStickerID: String?
     @Published public var isInteracting: Bool = false { didSet { if !isInteracting { settle() } } }
 
-    public var daemonBaseURL: String = "http://127.0.0.1:8765"
+    public var serviceBaseURL: String = "http://127.0.0.1:8765"
     public var actorID: String = "actor:me"
     public var isDrawModeActive: () -> Bool = { false }
     public var onLocalRemove: ((String) -> Void)?
@@ -1335,10 +1335,10 @@ public final class StickerDirectOverlayController: ObservableObject {
     private(set) var isAsking = false
 
     public init(
-        daemonBaseURL: String = "http://127.0.0.1:8765",
+        serviceBaseURL: String = "http://127.0.0.1:8765",
         transport: HTTPTransport? = nil
     ) {
-        self.daemonBaseURL = daemonBaseURL
+        self.serviceBaseURL = serviceBaseURL
         self.transport = transport ?? { req in
             let (data, resp) = try await URLSession.shared.data(for: req)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
@@ -1347,14 +1347,14 @@ public final class StickerDirectOverlayController: ObservableObject {
     }
 
     public func configure(
-        daemonBaseURL: String,
+        serviceBaseURL: String,
         actorID: String? = nil,
         isDrawModeActive: (() -> Bool)? = nil,
         onLocalRemove: ((String) -> Void)? = nil,
         onLocalMove: ((String, CGPoint) -> Void)? = nil,
         onLocalResize: ((String, CGSize) -> Void)? = nil
     ) {
-        self.daemonBaseURL = daemonBaseURL
+        self.serviceBaseURL = serviceBaseURL
         if let actorID, !actorID.isEmpty {
             self.actorID = actorID
         }
@@ -1376,7 +1376,7 @@ public final class StickerDirectOverlayController: ObservableObject {
 
     /// `sticker.show`: one that is new or has changed, as its whole stored row.
     public func show(_ row: [String: Any]) {
-        guard let sticker = StickerPlacement(daemonItem: row) else {
+        guard let sticker = StickerPlacement(serviceItem: row) else {
             clear(id: row["item_id"] as? String ?? row["id"] as? String ?? "")
             return
         }
@@ -1578,7 +1578,7 @@ public final class StickerDirectOverlayController: ObservableObject {
 
     // MARK: Moving, resizing and removing
 
-    public func moveSticker(id: String, to origin: CGPoint, commitToDaemon: Bool = false) {
+    public func moveSticker(id: String, to origin: CGPoint, commitToService: Bool = false) {
         guard let idx = stickers.firstIndex(where: { $0.id == id }) else { return }
         let clamped = CGPoint(
             x: origin.x.isFinite ? origin.x : stickers[idx].origin.x,
@@ -1586,26 +1586,26 @@ public final class StickerDirectOverlayController: ObservableObject {
         )
         stickers[idx].origin = clamped
         onLocalMove?(id, clamped)
-        if commitToDaemon {
+        if commitToService {
             Task { [weak self] in
-                await self?.sendMoveToDaemon(id: id, origin: clamped)
+                await self?.sendMoveToService(id: id, origin: clamped)
             }
         }
     }
 
-    public func resizeSticker(id: String, to size: CGSize, commitToDaemon: Bool = false) {
+    public func resizeSticker(id: String, to size: CGSize, commitToService: Bool = false) {
         guard let idx = stickers.firstIndex(where: { $0.id == id }) else { return }
         let clamped = StickerPlacement.clampedSize(size)
         stickers[idx].size = clamped
         onLocalResize?(id, clamped)
-        if commitToDaemon {
+        if commitToService {
             Task { [weak self] in
-                await self?.sendResizeToDaemon(id: id, size: clamped)
+                await self?.sendResizeToService(id: id, size: clamped)
             }
         }
     }
 
-    /// Removes the sticker/meme locally AND sends `DELETE /api/items/:id` to `xdive-daemon`
+    /// Removes the sticker/meme locally AND sends `DELETE /api/items/:id` to `xdive-service`
     /// so all surfaces (overlay, WebView, remote peers) stay in sync.
     @discardableResult
     public func deleteSticker(id: String) async -> Bool {
@@ -1616,7 +1616,7 @@ public final class StickerDirectOverlayController: ObservableObject {
         isInteracting = false
         onLocalRemove?(trimmed)
 
-        guard let url = StickerOverlayHitTest.deleteItemURL(daemonBaseURL: daemonBaseURL, itemID: trimmed) else {
+        guard let url = StickerOverlayHitTest.deleteItemURL(serviceBaseURL: serviceBaseURL, itemID: trimmed) else {
             return false
         }
         var req = URLRequest(url: url, timeoutInterval: 8)
@@ -1637,8 +1637,8 @@ public final class StickerDirectOverlayController: ObservableObject {
         return await deleteSticker(id: target)
     }
 
-    public func sendMoveToDaemon(id: String, origin: CGPoint) async {
-        let base = daemonBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    public func sendMoveToService(id: String, origin: CGPoint) async {
+        let base = serviceBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(base)/api/items") else { return }
         var req = URLRequest(url: url, timeoutInterval: 6)
         req.httpMethod = "POST"
@@ -1654,8 +1654,8 @@ public final class StickerDirectOverlayController: ObservableObject {
         _ = try? await transport(req)
     }
 
-    public func sendResizeToDaemon(id: String, size: CGSize) async {
-        let base = daemonBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    public func sendResizeToService(id: String, size: CGSize) async {
+        let base = serviceBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(base)/api/items") else { return }
         var req = URLRequest(url: url, timeoutInterval: 6)
         req.httpMethod = "POST"
@@ -1697,16 +1697,16 @@ struct StickerDirectOverlaySurfaceView: View {
                         }
                     },
                     onMove: { nextOrigin in
-                        controller.moveSticker(id: sticker.id, to: nextOrigin, commitToDaemon: false)
+                        controller.moveSticker(id: sticker.id, to: nextOrigin, commitToService: false)
                     },
                     onMoveEnded: { finalOrigin in
-                        controller.moveSticker(id: sticker.id, to: finalOrigin, commitToDaemon: true)
+                        controller.moveSticker(id: sticker.id, to: finalOrigin, commitToService: true)
                     },
                     onResize: { nextSize in
-                        controller.resizeSticker(id: sticker.id, to: nextSize, commitToDaemon: false)
+                        controller.resizeSticker(id: sticker.id, to: nextSize, commitToService: false)
                     },
                     onResizeEnded: { finalSize in
-                        controller.resizeSticker(id: sticker.id, to: finalSize, commitToDaemon: true)
+                        controller.resizeSticker(id: sticker.id, to: finalSize, commitToService: true)
                     },
                     onDelete: {
                         Task { @MainActor in
@@ -1763,18 +1763,18 @@ public final class StickerMediaPickerModel: ObservableObject {
     /// Who the GIFs shown now are from.
     @Published public private(set) var source: StickerMediaSource?
 
-    public let daemonBaseURL: String
+    public let serviceBaseURL: String
     private let dataLoader: (URL) async throws -> (Data, URLResponse)
     private var debounceTask: Task<Void, Never>?
     private var fetchGeneration: Int = 0
 
     public init(
-        daemonBaseURL: String = "http://127.0.0.1:8765",
+        serviceBaseURL: String = "http://127.0.0.1:8765",
         dataLoader: @escaping (URL) async throws -> (Data, URLResponse) = { url in
             try await StickerCatalog.web.data(from: url)
         }
     ) {
-        self.daemonBaseURL = daemonBaseURL
+        self.serviceBaseURL = serviceBaseURL
         self.dataLoader = dataLoader
     }
 
@@ -1815,7 +1815,7 @@ public final class StickerMediaPickerModel: ObservableObject {
     }
 
     private func fetchRemote(kind: String, query: String, generation: Int) async {
-        var comps = URLComponents(string: "\(daemonBaseURL)/api/stickers/\(query.isEmpty ? "trending" : "search")")
+        var comps = URLComponents(string: "\(serviceBaseURL)/api/stickers/\(query.isEmpty ? "trending" : "search")")
         var qItems: [URLQueryItem] = [
             URLQueryItem(name: "kind", value: kind),
             URLQueryItem(name: "limit", value: "24"),
@@ -1879,11 +1879,11 @@ public struct StickerGifMemePickerView: View {
     ]
 
     public init(
-        daemonBaseURL: String = "http://127.0.0.1:8765",
+        serviceBaseURL: String = "http://127.0.0.1:8765",
         onSelectSticker: @escaping (StickerCatalogEntry) -> Void,
         onSelectRemoteMedia: @escaping (StickerSearchResult) -> Void
     ) {
-        _model = StateObject(wrappedValue: StickerMediaPickerModel(daemonBaseURL: daemonBaseURL))
+        _model = StateObject(wrappedValue: StickerMediaPickerModel(serviceBaseURL: serviceBaseURL))
         self.onSelectSticker = onSelectSticker
         self.onSelectRemoteMedia = onSelectRemoteMedia
     }

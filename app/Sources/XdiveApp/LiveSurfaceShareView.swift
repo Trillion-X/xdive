@@ -231,8 +231,8 @@ final class LiveSurfaceShareController: ObservableObject {
         self.selectedEndRuleID = policyRegistry.endRules.first?.id ?? "never"
         self.videoSender.onComputerSound = { [weak self] in self?.soundChanged($0, guest: false) }
         self.guestRoom.onComputerSound = { [weak self] in self?.soundChanged($0, guest: true) }
-        // Room messages and surface updates go to the daemon through the same call as every other operation.
-        self.videoSender.daemon = { [weak self] payload in
+        // Room messages and surface updates go to the service through the same call as every other operation.
+        self.videoSender.service = { [weak self] payload in
             _ = try? await self?.send(payload)
         }
         // Room frames go on the owner's web socket, not the control socket (room-messages.md).
@@ -644,7 +644,7 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     /// Ensures a live room invite link is available with minimal latency:
-    /// reuses any already-active daemon room first (`surface_list`), and only
+    /// reuses any already-active service room first (`surface_list`), and only
     /// makes a new one (`surface_share`) when none is active. The screen is not sent until `linkHandedOut()`.
     @discardableResult
     func ensureShareLink() async -> Bool {
@@ -1132,7 +1132,7 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     /// Instant stop (`Esc×2` / Stop button): synchronously bumps `HostControlDoor` stop generation, releases held keys/buttons,
-    /// and revokes the room approval in daemon + relay (H6).
+    /// and revokes the room approval in service + relay (H6).
     func stopGuestControl() async {
         _ = controlDoor.stopAll()
         let active = activeGuestController

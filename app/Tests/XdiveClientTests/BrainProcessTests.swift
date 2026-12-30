@@ -96,7 +96,7 @@ import Testing
         try FileManager.default.createDirectory(at: macOSDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpBundle) }
         try FileManager.default.createSymbolicLink(
-            at: macOSDir.appendingPathComponent("xdive-daemon"),
+            at: macOSDir.appendingPathComponent("xdive-service"),
             withDestinationURL: URL(fileURLWithPath: "/usr/bin/false")
         )
 
@@ -135,7 +135,7 @@ import Testing
         let programs = app.appendingPathComponent("Contents/MacOS")
         try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: app) }
-        let service = programs.appendingPathComponent("xdive-daemon")
+        let service = programs.appendingPathComponent("xdive-service")
         try Data(#"""
         #!/usr/bin/python3
         import base64, hashlib, http.server, signal, struct, sys, time
@@ -190,7 +190,7 @@ import Testing
         try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: app) }
         // It takes every line and never says a word.
-        let service = programs.appendingPathComponent("xdive-daemon")
+        let service = programs.appendingPathComponent("xdive-service")
         try Data("""
         #!/bin/sh
         while [ $# -gt 0 ]; do [ "$1" = --port ] && port=$2; shift; done
@@ -219,7 +219,7 @@ import Testing
         let programs = app.appendingPathComponent("Contents/MacOS")
         try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: app) }
-        let service = programs.appendingPathComponent("xdive-daemon")
+        let service = programs.appendingPathComponent("xdive-service")
         // One starts slowly. The other closes its port after the startup check but keeps running.
         try Data("""
         #!/bin/sh

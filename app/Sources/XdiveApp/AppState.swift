@@ -76,9 +76,9 @@ enum CoordinatorMessageDeduplicator {
             .lowercased()
     }
 
-    /// Parses RFC 3339 / ISO-8601 timestamps emitted by `xdive-daemon` — supporting both
+    /// Parses RFC 3339 / ISO-8601 timestamps emitted by `xdive-service` — supporting both
     /// fractional seconds (microseconds from `now_iso_utc()`) and whole seconds.
-    static func parseDaemonTimestamp(_ raw: String?) -> Date? {
+    static func parseServiceTimestamp(_ raw: String?) -> Date? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -381,9 +381,9 @@ struct DictationFinalEvent: Equatable, Sendable {
 }
 
 /// Deterministic client-side hands-free auto-endpoint tracker.
-/// Gives the daemon's Silero VAD (`800–950 ms`) first chance to endpoint via `input.audio.ended`,
+/// Gives the service's Silero VAD (`800–950 ms`) first chance to endpoint via `input.audio.ended`,
 /// and guarantees automatic `input.audio.end` flush after `pauseBudget` (`1.15 s`) of silence
-/// whenever speech occurred without daemon endpointing — preventing Live/Hands-Free turns from
+/// whenever speech occurred without service endpointing — preventing Live/Hands-Free turns from
 /// ever stalling silently after the user finishes talking.
 struct HandsFreeEndpointTracker: Equatable, Sendable {
     var speechThreshold: Double
@@ -415,9 +415,9 @@ struct HandsFreeEndpointTracker: Equatable, Sendable {
         silenceStartedAt = nil
     }
 
-    /// Disarms the current utterance when the daemon already endpointed it (`input.audio.ended`
+    /// Disarms the current utterance when the service already endpointed it (`input.audio.ended`
     /// or final user `live.transcript`), preventing any duplicate `input.audio.end` flush.
-    mutating func noteDaemonEndpointed() {
+    mutating func noteServiceEndpointed() {
         reset()
     }
 
@@ -793,7 +793,7 @@ final class AppState: ObservableObject {
             syncVoiceVolume()
         }
     }
-    /// Global AI voice playback volume `0.0...1.0` (persisted in `defaults`, synced to daemon & Kokoro `:8179`).
+    /// Global AI voice playback volume `0.0...1.0` (persisted in `defaults`, synced to service & Kokoro `:8179`).
     @Published var voiceVolume: Double {
         didSet {
             let clamped = max(0.0, min(1.0, voiceVolume.isFinite ? voiceVolume : 1.0))
@@ -940,7 +940,7 @@ final class AppState: ObservableObject {
     /// Emitted once when a `.turnDictate` utterance finalizes (`dictation.final`), carrying `autoSend` intent.
     @Published var dictationFinalEvent: DictationFinalEvent? = nil
     private var dictationAutoSendRequested: Bool = false
-    /// Daemon-minted `event_id` captured from the current `live.transcript` envelope before `s.events.liveTranscript` fires.
+    /// Service-minted `event_id` captured from the current `live.transcript` envelope before `s.events.liveTranscript` fires.
     private var pendingLiveTranscriptEventID: String? = nil
     /// Non-reflowing subtle overlay toast for `actor_open_in` clipboard/focus feedback.
     @Published var openInToast: String? = nil
@@ -954,7 +954,7 @@ final class AppState: ObservableObject {
     private var activeVoiceAssistantText: String = ""
 
     /// Deterministic client-side hands-free auto-endpoint safety net (guarantees that speaking
-    /// and pausing ~pauseBudget automatically sends `input.audio.end` even if daemon VAD misses).
+    /// and pausing ~pauseBudget automatically sends `input.audio.end` even if service VAD misses).
     var handsFreeEndpointTracker = HandsFreeEndpointTracker()
     /// Injectable hook for unit-testing hands-free auto-endpoint dispatch without a live socket.
     var onHandsFreeAutoEndpoint: (() -> Void)?
@@ -1067,13 +1067,13 @@ final class AppState: ObservableObject {
     private var lastChimedAssistantNorm: String = ""
     private var lastChimedAssistantAt: Date = .distantPast
     private var previousActiveActorWork: [String: String] = [:]
-    private var daemonActivityWSTask: URLSessionWebSocketTask?
-    private var daemonActivityWSSession: URLSession?
+    private var serviceActivityWSTask: URLSessionWebSocketTask?
+    private var serviceActivityWSSession: URLSession?
     private var timesAskedWho: [String: Int] = [:]
     var hasCompletedInitialDecisionPoll: Bool = false
     /// Optional hook for unit testing sound cue dispatches cleanly without hardware audio.
     var onSoundCue: ((SoundCueEvent) -> Void)?
-    /// Active verified speaker / owner profile identity synced from daemon voice-print & person profile DATA.
+    /// Active verified speaker / owner profile identity synced from service voice-print & person profile DATA.
     @Published var activeSpeakerId: String? = nil
     @Published var activeSpeakerName: String? = nil {
         didSet { overlay.model.activeSpeakerName = activeSpeakerName }
@@ -1081,7 +1081,7 @@ final class AppState: ObservableObject {
     @Published var activeSpeakerVerified: Bool = false {
         didSet { overlay.model.activeSpeakerVerified = activeSpeakerVerified }
     }
-    /// Per-agent muted IDs persisted in `~/.xdive/muted-actors.json` and honored by `xdive-daemon`.
+    /// Per-agent muted IDs persisted in `~/.xdive/muted-actors.json` and honored by `xdive-service`.
     @Published var mutedActorIDs: Set<String> = AppState.loadMutedActorIDs()
     /// User-resized menu-bar popover dimensions persisted in `defaults` (`nil` = default auto-sizing).
     static let popoverCustomWidthKey = "popoverCustomWidth"
@@ -1098,7 +1098,7 @@ final class AppState: ObservableObject {
     @Published var activeAttentionSeq = 0
     @Published var attentionProblem: String?
 
-    /// The daemon reports rendering separately from dispatch. This records no transcript.
+    /// The service reports rendering separately from dispatch. This records no transcript.
     struct VoiceDelivery: Decodable {
         struct Audio: Decodable {
             struct Route: Decodable {
@@ -1139,7 +1139,7 @@ final class AppState: ObservableObject {
     /// How many AIs the person's last message went to and how many went out, and how many things they put on the drawing layer.
     private(set) var written = (to: 0, times: 0), itemsDrawn = 0
 
-    lazy var gazeClicks: EventPoster = reachesDaemon ? CGEventPoster() : RecordingPoster()
+    lazy var gazeClicks: EventPoster = reachesService ? CGEventPoster() : RecordingPoster()
     /// The stickers you picked yourself: they make no sound, you know that they are there.
     var pickedStickers: Set<String> = []
 
@@ -1312,11 +1312,11 @@ final class AppState: ObservableObject {
             syncOverlayActors()
         }
     }
-    /// How the app talks to its daemon. Only the app's own state may: one built on other settings
+    /// How the app talks to its service. Only the app's own state may: one built on other settings
     /// (a test) must never change the person's real rooms, voices or volume.
     var controlSocketSend: (_ socketPath: String, _ payload: [String: Any], _ timeoutSeconds: Double) async throws -> [String: Any] = BrainControlSocketClient.send
 
-    private let reachesDaemon: Bool
+    private let reachesService: Bool
 
     var controlSocketPort: Int {
         if let port = brain.listeningPort { return port }
@@ -1395,7 +1395,7 @@ final class AppState: ObservableObject {
     /// The voice an AI speaks with now, as the service says it.
     @MainActor
     private func voiceNow(of key: String) async -> String? {
-        var request = URLRequest(url: ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors"))
+        var request = URLRequest(url: ScreenLayerHostController.serviceURL().appendingPathComponent("api/actors"))
         request.timeoutInterval = 3
         guard let (data, _) = try? await performPeerHTTPRequest(request), let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = said["actors"] as? [[String: Any]] else { return nil }
@@ -1619,15 +1619,15 @@ final class AppState: ObservableObject {
         self.defaults = store
         self.memory = memory
         speech = SpeechModels()
-        self.reachesDaemon = store === AppState.store
-        if !reachesDaemon { controlSocketSend = { _, _, _ in throw URLError(.cannotConnectToHost) } }
+        self.reachesService = store === AppState.store
+        if !reachesService { controlSocketSend = { _, _, _ in throw URLError(.cannotConnectToHost) } }
         self.overlay = OverlayController(model: BuddyModel(defaults: store))
         self.loginItem = loginItem
         self.launchAtLoginEnabled = loginItem.isOn
         self.launchAtLoginNote = loginItem.note
         self.microphones = microphones
         self.mic = mic
-        if reachesDaemon, let shared = mic as? MicStreamer {  // the running app, always made on the main thread
+        if reachesService, let shared = mic as? MicStreamer {  // the running app, always made on the main thread
             MainActor.assumeIsolated { LosslessVoiceDictationController.lentInput = shared.dictationInput }
         }
         let d = store
@@ -1717,7 +1717,7 @@ final class AppState: ObservableObject {
         overlay.screenLayer.setTheme(Theme.webThemePayload(for: initialPreset.id, isDark: effectiveIsDark))
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
         overlay.screenLayer.isPaused = !drawingOn
-        if reachesDaemon {
+        if reachesService {
             AvatarStyleStore.shared.keepCharacter = { [weak self] actor, character in
                 Task { @MainActor [weak self] in self?.setCharacter(of: actor, to: character) }
             }
@@ -1793,6 +1793,24 @@ final class AppState: ObservableObject {
         whoHearsWatch.append(Publishers.Merge(objectWillChange.map { _ in }, overlay.model.$isPenOut.removeDuplicates().map { _ in })
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in MainActor.assumeIsolated { self?.showWhoHears() } })
+        NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, !self.overlay.model.isPenOut, !self.overlay.marks.shown.isEmpty else { return }
+                    self.overlay.marks.clearAll()
+                }
+            }
+        }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 {
+                MainActor.assumeIsolated {
+                    guard let self, !self.overlay.model.isPenOut, !self.overlay.marks.shown.isEmpty else { return }
+                    self.overlay.marks.clearAll()
+                }
+            }
+            return event
+        }
         MainActor.assumeIsolated {
             overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
             speech.$soon.assign(to: &$hearsSoon)
@@ -1804,7 +1822,7 @@ final class AppState: ObservableObject {
             }
             overlay.whoIsAsked = { [weak self] in self?.whoIsAsked($0) }
         }
-        if reachesDaemon { installTalkBar() }
+        if reachesService { installTalkBar() }
         overlay.actorActions = FloatingActorActionHandlers(
             onLoadHarnesses: { [weak self] actor in
                 guard let self else { return [] }
@@ -1834,8 +1852,8 @@ final class AppState: ObservableObject {
         hasCustomFloatingPillOffset = false
     }
 
-    /// Resolved loopback HTTP origin of the local `xdive-daemon` (`http://127.0.0.1:8765`).
-    var daemonHTTPOrigin: String {
+    /// Resolved loopback HTTP origin of the local `xdive-service` (`http://127.0.0.1:8765`).
+    var serviceHTTPOrigin: String {
         if let u = URL(string: brainURL), let host = u.host, let port = u.port {
             return "http://\(host):\(port)"
         }
@@ -2238,7 +2256,7 @@ final class AppState: ObservableObject {
     /// Starts the brain we own (or finds one running), then calls `done` on
     /// the main queue; replaced in tests so no real brain starts.
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
-        guard self.reachesDaemon else {
+        guard self.reachesService else {
             DispatchQueue.main.async { done(.failed("Only the app starts the service.")) }
             return
         }
@@ -2333,7 +2351,7 @@ final class AppState: ObservableObject {
     }
 
     /// Taps raw `/v1/session` envelopes without modifying `XdiveClient` so `AppState` can read
-    /// daemon `event_id` on `live.transcript` and handle `dictation.preview` / `dictation.final`.
+    /// service `event_id` on `live.transcript` and handle `dictation.preview` / `dictation.final`.
     private func installEnvelopeTap(on s: ClientSession) {
         let existing = s.connection.onEvent
         s.connection.onEvent = { [weak self, weak s] env in
@@ -2504,7 +2522,7 @@ final class AppState: ObservableObject {
                 self?.holdStickers()
                 _ = await self?.refreshDropsInbox()
             }
-            self.startDaemonActivityWebSocketIfNeeded()
+            self.startServiceActivityWebSocketIfNeeded()
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -2515,7 +2533,7 @@ final class AppState: ObservableObject {
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.brainNote = nil  // A launch note no longer describes a disconnected session.
             self.status = .unreachable(why)
-            self.stopDaemonActivityWebSocket()
+            self.stopServiceActivityWebSocket()
             if lost { self.triggerSoundCue(.agentError) }
             self.failPending(why)
             if self.live || self.voiceCaptureMode.isLive {
@@ -2568,10 +2586,10 @@ final class AppState: ObservableObject {
                 self.finalizeActiveVoiceAssistantTurn()
                 if self.takesTurns, self.lastWords != .none { self.lastWords = .heard }
                 self.lastHeardUtterance = trimmed
-                self.handsFreeEndpointTracker.noteDaemonEndpointed()
-                let daemonEventID = self.pendingLiveTranscriptEventID
+                self.handsFreeEndpointTracker.noteServiceEndpointed()
+                let serviceEventID = self.pendingLiveTranscriptEventID
                 self.recordCoordinatorMessage(
-                    id: daemonEventID ?? "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))",
+                    id: serviceEventID ?? "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))",
                     role: "user",
                     text: trimmed,
                     partial: false,
@@ -2579,21 +2597,21 @@ final class AppState: ObservableObject {
                     speakerId: self.activeSpeakerId,
                     speakerName: self.activeSpeakerName,
                     speakerVerified: self.activeSpeakerVerified,
-                    persistedEventID: daemonEventID
+                    persistedEventID: serviceEventID
                 )
             } else {
                 // NEVER insert internal `"Sent to "` ack strings into room messages.
                 guard !trimmed.hasPrefix("Sent to ") else { return }
                 // Coalesce streaming `say` clauses and final `live.transcript` (`role: "agent"`)
                 // onto ONE deterministic event ID strictly AFTER the latest user message.
-                let daemonEventID = self.pendingLiveTranscriptEventID
+                let serviceEventID = self.pendingLiveTranscriptEventID
                 let reusableID = self.activeVoiceAssistantEventID.flatMap {
                     CoordinatorMessageDeduplicator.canContinueAssistantBubble(eventID: $0, in: self.coordinatorMessages) ? $0 : nil
                 }
-                let eventID = daemonEventID
+                let eventID = serviceEventID
                     ?? reusableID
                     ?? "desk:app:assistant:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
-                if reusableID == nil && daemonEventID == nil {
+                if reusableID == nil && serviceEventID == nil {
                     self.activeVoiceAssistantText = ""
                 }
                 if partial {
@@ -2609,7 +2627,7 @@ final class AppState: ObservableObject {
                     text: t.text,
                     partial: partial,
                     modality: "voice",
-                    persistedEventID: daemonEventID
+                    persistedEventID: serviceEventID
                 )
             }
         }
@@ -2651,7 +2669,7 @@ final class AppState: ObservableObject {
         // the mic open for the next hands-free turn or close it for one-shot modes.
         s.events.audioEnded = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
-            self.handsFreeEndpointTracker.noteDaemonEndpointed()
+            self.handsFreeEndpointTracker.noteServiceEndpointed()
             if self.lastWords == .sent {
                 self.lastWords = .ended
             } else if self.voiceCaptureMode != .turnTalk {  // there `input.audio.heard` sounds
@@ -2793,7 +2811,7 @@ final class AppState: ObservableObject {
         }
         syncSoundCueContext()
         if expanded && decisionsTransport == nil {
-            startDaemonActivityWebSocketIfNeeded()
+            startServiceActivityWebSocketIfNeeded()
         }
     }
 
@@ -3213,7 +3231,7 @@ final class AppState: ObservableObject {
     /// What one AI is doing exactly, for the lines under its word. The service answers only this app.
     private func exactWork(of id: String) async -> [String] {
         struct Answer: Decodable { let ai: AIAtWork.Detail? }
-        guard let data = await askDaemon("api/ais-at-work", [URLQueryItem(name: "about", value: id)]) else { return [] }
+        guard let data = await askService("api/ais-at-work", [URLQueryItem(name: "about", value: id)]) else { return [] }
         return (try? JSONDecoder().decode(Answer.self, from: data))?.ai?.lines() ?? []
     }
 
@@ -3233,8 +3251,8 @@ final class AppState: ObservableObject {
         previousActiveActorWork = nextWork
     }
 
-    private func startDaemonActivityWebSocketIfNeeded() {
-        guard decisionsTransport == nil, daemonActivityWSTask == nil else { return }
+    private func startServiceActivityWebSocketIfNeeded() {
+        guard decisionsTransport == nil, serviceActivityWSTask == nil else { return }
         let base = coordinatorDecisionsBaseURL
         guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
         comps.scheme = (comps.scheme == "https") ? "wss" : "ws"
@@ -3246,21 +3264,21 @@ final class AppState: ObservableObject {
         cfg.connectionProxyDictionary = [:]
         let urlSession = URLSession(configuration: cfg)
         let wsTask = urlSession.webSocketTask(with: wsURL)
-        daemonActivityWSSession = urlSession
-        daemonActivityWSTask = wsTask
+        serviceActivityWSSession = urlSession
+        serviceActivityWSTask = wsTask
         wsTask.resume()
-        receiveNextDaemonActivityFrame(wsTask)
+        receiveNextServiceActivityFrame(wsTask)
         Task { @MainActor [weak self] in
             await self?.refreshPrivateReplies()
             _ = await self?.refreshDeviceAttention()
         }
     }
 
-    private func stopDaemonActivityWebSocket() {
-        daemonActivityWSTask?.cancel(with: .normalClosure, reason: nil)
-        daemonActivityWSTask = nil
-        daemonActivityWSSession?.finishTasksAndInvalidate()
-        daemonActivityWSSession = nil
+    private func stopServiceActivityWebSocket() {
+        serviceActivityWSTask?.cancel(with: .normalClosure, reason: nil)
+        serviceActivityWSTask = nil
+        serviceActivityWSSession?.finishTasksAndInvalidate()
+        serviceActivityWSSession = nil
     }
 
     /// With a session open that one says how it is. While the service runs alone, this line does.
@@ -3275,15 +3293,15 @@ final class AppState: ObservableObject {
         scheduleReconnect(pause, DispatchWorkItem { [weak self] in
             guard let self else { return }
             alone.since = ProcessInfo.processInfo.systemUptime
-            startsServiceAlone ? startAlone(again: true) : startDaemonActivityWebSocketIfNeeded()
+            startsServiceAlone ? startAlone(again: true) : startServiceActivityWebSocketIfNeeded()
         })
     }
 
     private var activitySocketDropped = false
 
-    private func receiveNextDaemonActivityFrame(_ wsTask: URLSessionWebSocketTask) {
+    private func receiveNextServiceActivityFrame(_ wsTask: URLSessionWebSocketTask) {
         wsTask.receive { [weak self, weak wsTask] result in
-            guard let self, let wsTask, self.daemonActivityWSTask === wsTask else { return }
+            guard let self, let wsTask, self.serviceActivityWSTask === wsTask else { return }
             switch result {
             case .success(let message):
                 let rawData: Data?
@@ -3304,11 +3322,11 @@ final class AppState: ObservableObject {
                         self?.handleCoordinatorActivityEvent(type: type, payload: obj)
                     }
                 }
-                self.receiveNextDaemonActivityFrame(wsTask)
+                self.receiveNextServiceActivityFrame(wsTask)
             case .failure:
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.daemonActivityWSTask === wsTask else { return }
-                    self.stopDaemonActivityWebSocket()
+                    guard let self, self.serviceActivityWSTask === wsTask else { return }
+                    self.stopServiceActivityWebSocket()
                     self.serviceIs(there: false)
                     self.activitySocketDropped = true
                     MainActor.assumeIsolated { self.voiceStack.resetGeneration() }
@@ -3319,7 +3337,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Resilient parser for daemon actor rows (`GET /api/actors`, `/ws` `state` snapshot, `actors:updated`).
+    /// Resilient parser for service actor rows (`GET /api/actors`, `/ws` `state` snapshot, `actors:updated`).
     /// Never drops the actor strip if any single row omits optional keys like `speaking`.
     static func parseActors(from rows: [[String: Any]]) -> [ActorSeen] {
         var out: [ActorSeen] = []
@@ -3444,11 +3462,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Hydrates live connected actors directly from `GET /api/actors` on the local daemon so the
-    /// popover strip is always populated immediately on launch, reconnect, or daemon restart.
+    /// Hydrates live connected actors directly from `GET /api/actors` on the local service so the
+    /// popover strip is always populated immediately on launch, reconnect, or service restart.
     @MainActor
     func refreshActors() async {
-        guard let data = await askDaemon("api/actors"),
+        guard let data = await askService("api/actors"),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = root["actors"] as? [[String: Any]] else {
             return
@@ -3457,7 +3475,7 @@ final class AppState: ObservableObject {
     }
 
     /// One quick question to the service on this computer. Nil when it does not answer, and always in tests.
-    private func askDaemon(_ path: String, _ query: [URLQueryItem] = []) async -> Data? {
+    private func askService(_ path: String, _ query: [URLQueryItem] = []) async -> Data? {
         guard decisionsTransport == nil else { return nil }
         var url = coordinatorDecisionsBaseURL.appendingPathComponent(path)
         if !query.isEmpty { url.append(queryItems: query) }
@@ -3649,7 +3667,7 @@ final class AppState: ObservableObject {
     func refreshCoordinatorMessages() async {
         guard decisionsTransport == nil || coordinatorMessagesTransport != nil else { return }
         var comps = URLComponents(
-            url: ScreenLayerHostController.daemonURL().appendingPathComponent("v1/desk/events"),
+            url: ScreenLayerHostController.serviceURL().appendingPathComponent("v1/desk/events"),
             resolvingAgainstBaseURL: false
         )
         comps?.queryItems = [URLQueryItem(name: "limit", value: "24")]
@@ -3688,7 +3706,7 @@ final class AppState: ObservableObject {
             if modality == "decision" { continue }
             let mine = (row["mine"] as? Bool) ?? ((row["actor_id"] as? String) == "user")
             let partial = (row["partial"] as? Bool) ?? false
-            let ts = CoordinatorMessageDeduplicator.parseDaemonTimestamp(row["ts_iso"] as? String) ?? Date()
+            let ts = CoordinatorMessageDeduplicator.parseServiceTimestamp(row["ts_iso"] as? String) ?? Date()
             let norm = CoordinatorMessageDeduplicator.normalizedText(text)
             if !norm.isEmpty,
                let dupIdx = dedupedRows.lastIndex(where: { existing in
@@ -3696,7 +3714,7 @@ final class AppState: ObservableObject {
                    guard exMine == mine else { return false }
                    let exText = (existing["text"] as? String) ?? ""
                    let exNorm = CoordinatorMessageDeduplicator.normalizedText(exText)
-                   let exTs = CoordinatorMessageDeduplicator.parseDaemonTimestamp(existing["ts_iso"] as? String) ?? ts
+                   let exTs = CoordinatorMessageDeduplicator.parseServiceTimestamp(existing["ts_iso"] as? String) ?? ts
                    let exPartial = (existing["partial"] as? Bool) ?? false
                    guard abs(exTs.timeIntervalSince(ts)) <= CoordinatorMessageDeduplicator.windowSeconds else {
                        return false
@@ -3719,7 +3737,7 @@ final class AppState: ObservableObject {
             let role = mine ? "user" : "assistant"
             let id = row["id"] as? String
             let partial = (row["partial"] as? Bool) ?? false
-            let ts = CoordinatorMessageDeduplicator.parseDaemonTimestamp(row["ts_iso"] as? String) ?? Date()
+            let ts = CoordinatorMessageDeduplicator.parseServiceTimestamp(row["ts_iso"] as? String) ?? Date()
             let speakerId = row["speaker_id"] as? String
             let speakerName = row["speaker_name"] as? String
             let speakerVerified = (row["speaker_verified"] as? Bool) ?? false
@@ -3742,7 +3760,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func postDeskEventToDaemon(
+    private func postDeskEventToService(
         role: String,
         text: String,
         modality: String,
@@ -3755,7 +3773,7 @@ final class AppState: ObservableObject {
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let endpoint = ScreenLayerHostController.daemonURL().appendingPathComponent("v1/desk/events")
+        let endpoint = ScreenLayerHostController.serviceURL().appendingPathComponent("v1/desk/events")
         let isUser = role == "user"
         let resolvedID = eventID ?? "desk:app:\(role):\(Int(Date().timeIntervalSince1970 * 1000))"
         var payload: [String: Any] = [
@@ -3836,7 +3854,7 @@ final class AppState: ObservableObject {
         var payload: [String: Any] = [:]
         if let speakReplies { payload["speak_replies"] = speakReplies }
         if let speechRate { payload["speech_rate"] = speechRate }
-        guard reachesDaemon || peerTransport != nil, !payload.isEmpty,
+        guard reachesService || peerTransport != nil, !payload.isEmpty,
               let body = try? JSONSerialization.data(withJSONObject: payload, options: [])
         else { return }
         let endpoint = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/voice/settings")
@@ -3860,7 +3878,7 @@ final class AppState: ObservableObject {
     /// Reads pure voice I/O settings from `GET /api/voice/settings`.
     @MainActor
     func refreshVoiceSettings() async {
-        guard reachesDaemon || peerTransport != nil else { return }
+        guard reachesService || peerTransport != nil else { return }
         let endpoint = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/voice/settings")
         var req = URLRequest(url: endpoint)
         req.timeoutInterval = 1.5
@@ -3908,7 +3926,7 @@ final class AppState: ObservableObject {
     /// Who is here and what they do, also without a session.
     func hearWhoIsHere() {
         guard decisionsTransport == nil else { return }
-        startDaemonActivityWebSocketIfNeeded()
+        startServiceActivityWebSocketIfNeeded()
         Task { @MainActor [weak self] in
             await self?.refreshActors()
             await self?.voiceStack.refresh()
@@ -4004,7 +4022,13 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
-        DirectPlaneRuntime.shared.revokeAllLeases(resetEpoch: false)
+        DirectPlaneRuntime.shared.revokeAllLeases(resetRound: false)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                self.overlay.model.clearInk()
+                self.overlay.marks.clearAll()
+            }
+        }
         stopProfileRecording.send()
         Moments.appStops(self)
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
@@ -4046,7 +4070,7 @@ final class AppState: ObservableObject {
 
     private var voiceVolumeSync: Task<Void, Never>?
 
-    /// Tells the daemon how loud every voice is, and each agent's own. The last of a drag's many values wins.
+    /// Tells the service how loud every voice is, and each agent's own. The last of a drag's many values wins.
     func syncVoiceVolume() {
         let payload: [String: Any] = [
             "op": "voice_volume_set",
@@ -4451,7 +4475,7 @@ final class AppState: ObservableObject {
         if overlay.model.spoken?.notice == nil { clearSpeech() }
         if takesTurns, lastWords != .none { lastWords = .heard }
         (lastHeardUtterance, liveVoicePartialText) = (nil, "")
-        handsFreeEndpointTracker.noteDaemonEndpointed()
+        handsFreeEndpointTracker.noteServiceEndpointed()
     }
 
     private func putThePenAway() {
@@ -5197,7 +5221,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Asks the daemon to do something the person clicked; a click that did not work says so.
+    /// Asks the service to do something the person clicked; a click that did not work says so.
     @MainActor
     @discardableResult
     func ask(_ payload: [String: Any], failed: String) async -> Bool {
@@ -5315,7 +5339,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Parses daemon socket responses wrapped as `{"value": {...}}` or flat `{...}`.
+    /// Parses service socket responses wrapped as `{"value": {...}}` or flat `{...}`.
     private static func unwrapSocketPayload(_ reply: [String: Any]?) -> [String: Any]? {
         guard let reply else { return nil }
         return (reply["value"] as? [String: Any]) ?? reply
@@ -5335,7 +5359,7 @@ final class AppState: ObservableObject {
     }
 
     /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers)
-    /// via `actor_steer` and returns the real delivery receipt from the daemon.
+    /// via `actor_steer` and returns the real delivery receipt from the service.
     func steerPeersWithReceipt(targetIDs: [String], text: String, spoken: Bool = false) async -> PeerSteerResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -5859,7 +5883,7 @@ final class AppState: ObservableObject {
     private var lastUserSettingsReport: JSONValue?
     private var userSettingsWatch: AnyCancellable?
 
-    /// Adapters for the app's existing controls. The daemon owns names, defaults and validation.
+    /// Adapters for the app's existing controls. The service owns names, defaults and validation.
     @MainActor
     private func appUserSettings() -> [String: (value: JSONValue, apply: (JSONValue) -> Void)] {
         func bool(_ path: ReferenceWritableKeyPath<AppState, Bool>) -> (JSONValue, (JSONValue) -> Void) {
@@ -5968,7 +5992,7 @@ final class AppState: ObservableObject {
         guard let revision = data["revision"]?.double, let values = data["values"]?.object else { return }
         if data["initial"]?.bool == true {
             lastUserSettingsReport = nil
-            DirectPlaneRuntime.shared.republishCapabilitiesToDaemon()
+            DirectPlaneRuntime.shared.republishCapabilitiesToService()
         }
         userSettingsRevision = revision
         if let keep = values["keep_mouse"]?.bool {
@@ -6384,7 +6408,7 @@ final class AppState: ObservableObject {
         syncMute(nextMuted, for: actor)
     }
 
-    /// The daemon silences the agent; when it could not, the button goes back to what is true.
+    /// The service silences the agent; when it could not, the button goes back to what is true.
     private func syncMute(_ muted: Bool, for actor: ActorSeen) {
         Task { @MainActor in
             let worked = await ask(
@@ -6397,7 +6421,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Persists a peer identity rename canonically through daemon `POST /api/peers/{canonicalKey}/identity`
+    /// Persists a peer identity rename canonically through service `POST /api/peers/{canonicalKey}/identity`
     /// (`name_locked: true`). False: it wasn't kept.
     @MainActor
     @discardableResult
@@ -6426,7 +6450,7 @@ final class AppState: ObservableObject {
     @MainActor
     private func postPeerIdentity(_ canonicalKey: String, _ body: [String: Any]) async -> Bool {
         // Appending encodes the key. Encoded here too, the service saved "t3:…" under "t3%3A…" and said yes.
-        let url = ScreenLayerHostController.daemonURL().appendingPathComponent("api/peers/\(canonicalKey)/identity")
+        let url = ScreenLayerHostController.serviceURL().appendingPathComponent("api/peers/\(canonicalKey)/identity")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 3.0
@@ -6456,7 +6480,7 @@ final class AppState: ObservableObject {
         return succeeded
     }
 
-    /// Renames a peer seat (1 to 40 characters), routing through daemon `POST /api/peers/{canonicalKey}/identity`
+    /// Renames a peer seat (1 to 40 characters), routing through service `POST /api/peers/{canonicalKey}/identity`
     /// and updating local `actors` immediately so the popover row reflects the new name.
     @discardableResult
     func renameActor(_ actor: ActorSeen, to rawName: String) -> Bool {

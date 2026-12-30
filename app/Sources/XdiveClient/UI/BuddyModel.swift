@@ -229,7 +229,7 @@ public final class BuddyModel: ObservableObject {
         return hears.reach != .open && hearsCursorIDs.isEmpty
     }
     var showsPill: Bool { hears != nil ? (showsHearsPill || visible && state == .error && confirm == nil) : visible }
-    /// Active turn ID mirrored from daemon stream (if any) so floating pill Stop cancels it cleanly.
+    /// Active turn ID mirrored from service stream (if any) so floating pill Stop cancels it cleanly.
     @Published public var coordinatorActiveTurnID: String? = nil
     /// Active speaker identity mirrored across all 6 surfaces (Menu Bar, Popover, Floating Pill, Settings, Desk).
     @Published public var activeSpeakerName: String? = nil

@@ -2,7 +2,7 @@ import Foundation
 import XdiveClient
 import XdiveCore
 
-/// Settings > "What AIs see and know"'s notes for one app, kept by xdive-daemon (`/api/app-notes`).
+/// Settings > "What AIs see and know"'s notes for one app, kept by xdive-service (`/api/app-notes`).
 @MainActor
 final class AppNotesModel: ObservableObject {
     static let unreachable = AppState.noService
@@ -27,7 +27,7 @@ final class AppNotesModel: ObservableObject {
         guard !working else { return false }
         working = true
         defer { working = false }
-        var request = URLRequest(url: ScreenLayerHostController.daemonURL().appendingPathComponent("api/app-notes"))
+        var request = URLRequest(url: ScreenLayerHostController.serviceURL().appendingPathComponent("api/app-notes"))
         request.httpMethod = method
         request.timeoutInterval = 3
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

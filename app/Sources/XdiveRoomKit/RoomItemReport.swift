@@ -55,7 +55,7 @@ public enum ShownItem: Equatable {
     case clear(actorID: String, actorKind: String)
 }
 
-/// A friend's cursor as the daemon sends it to the app (`room.cursor.show`). `whose` is the friend the daemon
+/// A friend's cursor as the service sends it to the app (`room.cursor.show`). `whose` is the friend the service
 /// checked the connection of, never a value read from the message.
 public struct RoomCursorFrame: Equatable {
     public var roomID: String
@@ -99,7 +99,7 @@ public struct RoomCursorFrame: Equatable {
     }
 }
 
-/// Turns what the owner's overlay shows on the shared screen into `room.item.local` data: the event the daemon
+/// Turns what the owner's overlay shows on the shared screen into `room.item.local` data: the event the service
 /// seals and sends to the friends. Plain inputs, so it runs with no UI.
 ///
 /// Rules (room-messages.md):

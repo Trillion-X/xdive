@@ -87,7 +87,7 @@ public struct WindowPolicyDocument: Codable, Equatable, Sendable {
         self.rules = rules
     }
 
-    /// Starter DATA matching `crates/xdive-daemon/read-data/window-policy.json`.
+    /// Starter DATA matching `crates/xdive-service/read-data/window-policy.json`.
     public static let starter = WindowPolicyDocument(
         version: 1,
         rules: [

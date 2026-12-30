@@ -90,10 +90,10 @@ import XdiveCore
         #expect(panel.frame.maxY == expectedTopY, "setFrame must re-pin top edge while docked")
     }
 
-    // MARK: - Item 4: "What AIs see and know" > Notes for one app are kept by the daemon
+    // MARK: - Item 4: "What AIs see and know" > Notes for one app are kept by the service
 
     @MainActor
-    @Test func appNotesGoToTheDaemonAndARefusalKeepsWhatWasThere() async {
+    @Test func appNotesGoToTheServiceAndARefusalKeepsWhatWasThere() async {
         var asked: [URLRequest] = []
         var reply = Data(#"{"ok": true, "app": "Mail", "apps": {"Mail": ["Sign Sam"]}, "enabled": true}"#.utf8)
         let model = AppNotesModel(send: { asked.append($0); return reply })

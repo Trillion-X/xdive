@@ -298,7 +298,7 @@ import Testing
         for _ in 0..<300 where !desk.card.isPresented { try? await Task.sleep(for: .milliseconds(5)) }
         defer { overlay.dismissActorHoverGlance() }
         let actor = try #require(desk.card.actor)
-        #expect(desk.card.beginning == "Make this." && desk.card.about == "your drawing")
+        #expect(desk.card.beginning == "Look at what I drew on screen." && desk.card.about == "your drawing")
         overlay.dismissActorHoverGlance()
         #expect(desk.card.beginning == nil && ActorHoverGlanceCard.drafts[actor.id] == nil)
     }
@@ -339,7 +339,7 @@ import Testing
         let give = try #require(overlay.screenLayer.onGive)
         give(next)
         await desk.settles { desk.told.count == 1 }
-        #expect(desk.told.last?.text.hasPrefix("Make this.") == true && desk.told.last?.text.contains("Its name is \(next.id).") == true)
+        #expect(desk.told.last?.text.hasPrefix("Look at what I drew on screen.") == true && desk.told.last?.text.contains("Its name is \(next.id).") == true)
         isHere = true
         await desk.settles { desk.told.count == 2 }
         #expect(desk.told.last?.text.hasPrefix("In green") == true && desk.told.last?.text.contains("Its name is \(Self.drawing.id).") == true)
@@ -389,10 +389,10 @@ import Testing
             overlay.dismissActorHoverGlance()
             try? FileManager.default.removeItem(at: folder)
         }
-        #expect(await overlay.actorHoverGlance.onSendMessage?(actor, "Make this.") == true)
-        for (box, left) in [("Make this. And in green", "And in green"), ("In red\nMake this.", "In red"), ("Make this.", "")] {
+        #expect(await overlay.actorHoverGlance.onSendMessage?(actor, "Look at what I drew on screen.") == true)
+        for (box, left) in [("Look at what I drew on screen. And in green", "And in green"), ("In red\nLook at what I drew on screen.", "In red"), ("Look at what I drew on screen.", "")] {
             ActorHoverGlanceCard.drafts[actor.id] = box
-            #expect(ActorHoverGlanceCard.went("Make this.", to: actor.id) == left && ActorHoverGlanceCard.drafts[actor.id] == (left.isEmpty ? nil : left))
+            #expect(ActorHoverGlanceCard.went("Look at what I drew on screen.", to: actor.id) == left && ActorHoverGlanceCard.drafts[actor.id] == (left.isEmpty ? nil : left))
         }
         ActorHoverGlanceCard.drafts[actor.id] = "And in green"
         try? await Task.sleep(for: .seconds(1.2))
@@ -412,7 +412,7 @@ import Testing
         give(Self.drawing)
         #expect(desk.card.isPresented && backAgain() == 1, "nobody has it while the card asks who gets it")
         let actor = try #require(desk.card.actor)
-        #expect(await overlay.actorHoverGlance.onSendMessage?(actor, "Make this.") == true)
+        #expect(await overlay.actorHoverGlance.onSendMessage?(actor, "Look at what I drew on screen.") == true)
         #expect(desk.card.isPresented, "it says that it went")
         await desk.settles { !desk.card.isPresented }
         #expect(!desk.card.isPresented && desk.told.count == 1)
@@ -497,7 +497,7 @@ import Testing
         let give = try #require(overlay.screenLayer.onGive)
         give(Self.drawing)
         let proposed = try #require(desk.card.actor)
-        #expect(desk.told.isEmpty && desk.card.isPresented && desk.card.beginning == "Make this.")
+        #expect(desk.told.isEmpty && desk.card.isPresented && desk.card.beginning == "Look at what I drew on screen.")
         overlay.dismissActorHoverGlance()
         #expect(desk.card.beginning == nil && ActorHoverGlanceCard.drafts[proposed.id] == nil)
 
@@ -509,12 +509,12 @@ import Testing
         give(Self.drawing)
         await desk.settles { !gave.isEmpty }
         #expect(gave == [actor.id] && desk.told.count == 1 && !desk.card.isPresented)
-        #expect(desk.told.first?.text.hasPrefix("Make this.\n\n[They drew") == true)
+        #expect(desk.told.first?.text.hasPrefix("Look at what I drew on screen.\n\n[They drew") == true)
 
         desk.state.controlSocketSend = { _, _, _ in ["ok": true, "delivered": false] }
         give(Self.drawing)
         await desk.settles { desk.card.isPresented }
-        #expect(gave == [actor.id] && desk.card.isPresented && desk.card.beginning == "Make this.")
+        #expect(gave == [actor.id] && desk.card.isPresented && desk.card.beginning == "Look at what I drew on screen.")
         overlay.dismissActorHoverGlance()
         #expect(ActorHoverGlanceCard.drafts[actor.id] == nil && desk.card.beginning == nil)
     }

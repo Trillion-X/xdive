@@ -1,11 +1,11 @@
 #!/bin/sh
-# Build the native arm64 Rust engines: xdive-daemon, and the tool dylibs that the app or the service loads (only those)
+# Build the native arm64 Rust engines: xdive-service, and the tool dylibs that the app or the service loads (only those)
 # with reproducible --remap-path-prefix flags (zero $HOME / build-root string leaks)
 # and @rpath install names, then optionally stage them into an .app bundle's
 # Contents/Frameworks/ and Contents/MacOS/.
 #
 # Usage:
-#   scripts/build_native_engines.sh                   build the dylibs + xdive-daemon in place
+#   scripts/build_native_engines.sh                   build the dylibs + xdive-service in place
 #   scripts/build_native_engines.sh --stage APP       build and stage into APP/Contents/{Frameworks,MacOS}
 #   scripts/build_native_engines.sh --verify-only     verify existing release artifacts have @rpath & 0 leaks
 #   scripts/build_native_engines.sh --for-tests       only the dylibs, where the service's tests find them (also on Linux)
@@ -137,25 +137,25 @@ for entry in $ENGINES; do
   build_one_dylib "$rel_dir" "$dylib_name"
 done
 
-DAEMON_DIR="$ROOT/crates/xdive-daemon"
-DAEMON_TARGET="$DAEMON_DIR/target"
-DAEMON_BIN="$DAEMON_TARGET/release/xdive-daemon"
-LOCAL_SESSION_BIN="$DAEMON_TARGET/release/xdive-local-session"
+SERVICE_DIR="$ROOT/crates/xdive-service"
+SERVICE_TARGET="$SERVICE_DIR/target"
+SERVICE_BIN="$SERVICE_TARGET/release/xdive-service"
+LOCAL_SESSION_BIN="$SERVICE_TARGET/release/xdive-local-session"
 
 if [ "$VERIFY_ONLY" = 0 ]; then
-  step "Building xdive-daemon and xdive-local-session"
+  step "Building xdive-service and xdive-local-session"
   RUSTFLAGS="$REMAP_FLAGS" cargo build --release \
-    --manifest-path "$DAEMON_DIR/Cargo.toml" \
-    --target-dir "$DAEMON_TARGET" \
-    --bin xdive-daemon \
+    --manifest-path "$SERVICE_DIR/Cargo.toml" \
+    --target-dir "$SERVICE_TARGET" \
+    --bin xdive-service \
     --bin xdive-local-session
-  [ -f "$DAEMON_BIN" ] || fail "missing built binary: $DAEMON_BIN"
+  [ -f "$SERVICE_BIN" ] || fail "missing built binary: $SERVICE_BIN"
   [ -f "$LOCAL_SESSION_BIN" ] || fail "missing built binary: $LOCAL_SESSION_BIN"
-  strip -S "$DAEMON_BIN" 2>/dev/null || true
+  strip -S "$SERVICE_BIN" 2>/dev/null || true
   strip -S "$LOCAL_SESSION_BIN" 2>/dev/null || true
 fi
 
-verify_macho "$DAEMON_BIN" ""
+verify_macho "$SERVICE_BIN" ""
 verify_macho "$LOCAL_SESSION_BIN" ""
 
 if [ -n "$STAGE_APP" ]; then
@@ -195,15 +195,17 @@ if [ -n "$STAGE_APP" ]; then
     done
     step "Staged libonnxruntime.dylib into $STAGE_APP/Contents/Frameworks/"
   fi
-  cp -f "$DAEMON_BIN" "$STAGE_APP/Contents/MacOS/xdive-daemon"
-  chmod +x "$STAGE_APP/Contents/MacOS/xdive-daemon"
+  cp -f "$SERVICE_BIN" "$STAGE_APP/Contents/MacOS/xdive-service"
+  chmod +x "$STAGE_APP/Contents/MacOS/xdive-service"
+  # OP-W5 one-release compatibility. The target is relative so the signed app remains relocatable.
+  ln -sfn xdive-service "$STAGE_APP/Contents/MacOS/xdive-daemon"
   cp -f "$LOCAL_SESSION_BIN" "$STAGE_APP/Contents/MacOS/xdive-local-session"
   chmod +x "$STAGE_APP/Contents/MacOS/xdive-local-session"
   step "Licences of the Rust libraries inside"
-  set -- "$ROOT/crates/xdive-daemon/Cargo.toml" "$ROOT/tools/play-moments/do-work/rust/Cargo.toml"
+  set -- "$ROOT/crates/xdive-service/Cargo.toml" "$ROOT/tools/play-moments/do-work/rust/Cargo.toml"
   for entry in $ENGINES; do
     set -- "$@" "$ROOT/${entry%%:*}/Cargo.toml"
   done
   python3 -I "$ROOT/scripts/collect-licences.py" "$STAGE_APP/Contents/Resources/licences/rust/LICENSES.txt" "$@"
-  step "Staged the native engine dylibs, xdive-daemon, and xdive-local-session into $STAGE_APP"
+  step "Staged the native engine dylibs, xdive-service, and xdive-local-session into $STAGE_APP"
 fi

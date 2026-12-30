@@ -1,6 +1,6 @@
 //! CLI runner for `surface-bridge-engine` (JSON on stdin, JSON on stdout):
 //!   surface-bridge-engine coords | acl | translate | classify-origin | resolve-origin | invite-url | validate-invite-url
-//! The live room runs inside `xdive-daemon`, which uses this crate as a library.
+//! The live room runs inside `xdive-service`, which uses this crate as a library.
 
 use std::env;
 use std::ffi::{CStr, CString};

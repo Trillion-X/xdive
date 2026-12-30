@@ -73,7 +73,7 @@ import Testing
             habits: habits,
             triggers: triggers,
             soundLesson: lesson,
-            askDaemon: { _ in [:] },
+            askService: { _ in [:] },
             listenMic: { _, _ in {} },
             initialTemplateID: "whistle_up",
             isHeadlessStatic: true
@@ -134,7 +134,7 @@ import Testing
             habits: habits,
             triggers: triggers,
             soundLesson: lesson,
-            askDaemon: { _ in [:] },
+            askService: { _ in [:] },
             listenMic: { _, _ in {} },
             initialTemplateID: "double_snap",
             isHeadlessStatic: true
@@ -168,7 +168,7 @@ import Testing
             habits: habits,
             triggers: triggers,
             soundLesson: lesson,
-            askDaemon: { _ in [:] },
+            askService: { _ in [:] },
             listenMic: { _, _ in {} },
             initialTemplateID: "whistle_up",
             initialPhase: .practicing(rep: 1, target: 2, feedback: "Got it. One more time, your own way."),

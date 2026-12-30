@@ -21,10 +21,11 @@ if ! codesign -dv --verbose=2 "$APP" 2>&1 | grep '^Authority='; then
   exit 1
 fi
 
-echo "==> Stopping running xdive & xdive-daemon, then swapping in the new app..."
+echo "==> Stopping running xdive & xdive-service, then swapping in the new app..."
 pkill -TERM -x xdive 2>/dev/null || true
-# Only the service: the `xdive-daemon mcp` a chat holds open reconnects by itself, and stopping it cuts the chat off.
-pkill -TERM -f "^$INSTALLED/Contents/MacOS/xdive-daemon serve" 2>/dev/null || true
+# Only the service: the `xdive-service mcp` a chat holds open reconnects by itself, and stopping it cuts the chat off.
+# OP-W5 one-release compatibility: stop the old serving process during the bundle swap too.
+pkill -TERM -f "^$INSTALLED/Contents/MacOS/xdive-(service|daemon) serve([[:space:]]|$)" 2>/dev/null || true
 sleep 1.2
 if [ -d "$INSTALLED" ]; then
   OLD="$(mktemp -d)/xdive.app"

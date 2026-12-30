@@ -239,7 +239,7 @@ def test_serve_mjs_exports_backend_resolution_wav_strip_and_hold_resume_controll
 # ------------------------------------------------------------------ 5. End-to-end HTTP hold/resume/stream + compat config
 
 
-# ------------------------------------------------------------------ 6. Native CoreAudio daemon (macOS, v8)
+# ------------------------------------------------------------------ 6. Native CoreAudio service (macOS, v8)
 @pytest.mark.skipif(sys.platform != "darwin" or not Path("/usr/bin/swiftc").is_file(), reason="macOS swiftc required")
 def test_native_coreaudio_player_compiles_and_reports_latency_and_hold_resume(tmp_path):
     swift_src = VOICE_SERVER_DIR / "do-work" / "coreaudio_player.swift"

@@ -1,6 +1,6 @@
 {
   "schema": "trillion.sound-gestures.v1",
-  "what_this_is": "Single canonical source of truth for always-ready non-overlapping built-in acoustic sound gesture templates consumed by liblive_audio_dsp, xdive-daemon, XdiveApp, and referenced by open ID from default-gestures.json and gesture-template-pool.json. Additional opt-in acoustic templates live in gesture-template-pool.json and ~/.xdive/gesture-packs/*.json. Zero closed enums.",
+  "what_this_is": "Single canonical source of truth for always-ready non-overlapping built-in acoustic sound gesture templates consumed by liblive_audio_dsp, xdive-service, XdiveApp, and referenced by open ID from default-gestures.json and gesture-template-pool.json. Additional opt-in acoustic templates live in gesture-template-pool.json and ~/.xdive/gesture-packs/*.json. Zero closed enums.",
   "templates": [
     {
       "id": "single_snap",

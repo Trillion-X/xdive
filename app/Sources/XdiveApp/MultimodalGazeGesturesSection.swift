@@ -193,7 +193,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     }
 
     func selectCamera(uid: String?) {
-        // The Settings picker and daemon updates take the same path.
+        // The Settings picker and service updates take the same path.
         guard cameraConfig.preferredDeviceUID != uid else { return }
         var next = cameraConfig
         next.preferredDeviceUID = uid

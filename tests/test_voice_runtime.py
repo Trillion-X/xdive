@@ -44,7 +44,7 @@ def test_voice_labels_and_spoken_identity():
         if "system_prompt" in engine:
             assert "{name}" in engine["system_prompt"]
     for path in [
-        ROOT / "crates/xdive-daemon/src/profiles.rs",
+        ROOT / "crates/xdive-service/src/profiles.rs",
         tools / "person-profile/read-data/profile-schema.json",
         tools / "route-model-calls/do-work/rust/src/errors.rs",
     ]:

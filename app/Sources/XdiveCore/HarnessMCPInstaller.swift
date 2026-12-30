@@ -1,6 +1,6 @@
 import Foundation
 
-/// Reads and writes real native pure-Rust `xdive-daemon mcp` (34+ tools) registrations across
+/// Reads and writes real native pure-Rust `xdive-service mcp` (34+ tools) registrations across
 /// local AI apps on this Mac. Every `Connect` button in Settings and the first minute
 /// calls this directly so `Connected` always reflects real on-disk MCP configuration — never
 /// fake UI state, and never legacy Python MCP.
@@ -100,7 +100,7 @@ public enum HarnessMCPInstaller {
         home: String = NSHomeDirectory()
     ) -> (command: String, args: [String])? {
         let apps = ["/Applications/xdive.app", bundlePath, (home as NSString).appendingPathComponent("Applications/xdive.app")]
-        return apps.filter(stays).map { $0 + "/Contents/MacOS/xdive-daemon" }
+        return apps.filter(stays).map { $0 + "/Contents/MacOS/xdive-service" }
             .first(where: FileManager.default.isExecutableFile(atPath:)).map { ($0, nativeMCPArgs) }
     }
 
@@ -256,7 +256,7 @@ public enum HarnessMCPInstaller {
         return (try? quoted(says)?.text) ?? yamlValue(says).value
     }
 
-    /// Atomically installs the native pure-Rust `xdive-daemon mcp` server into every target config
+    /// Atomically installs the native pure-Rust `xdive-service mcp` server into every target config
     /// file for the harness, preserving all existing MCP servers and user settings, then reads back.
     @discardableResult
     public static func connect(

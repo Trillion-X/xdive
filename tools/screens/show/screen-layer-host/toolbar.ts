@@ -235,13 +235,14 @@ export class DrawingBar {
     );
   }
 
-  /** What you press is what it says to them. Red only when there's something to press it for. */
-  private giveButton({ to, can, handed }: NonNullable<DrawingBarState['give']>): HTMLElement {
-    const words = handed?.name ? `${handed.name} has it` : handed ? 'On its way' : 'Make this';
+  /** Only appears once there is something drawn to send, with plain English wording. */
+  private giveButton({ to, can, handed }: NonNullable<DrawingBarState['give']>): HTMLElement | null {
+    if (!can && !handed) return null;
+    const words = handed?.name ? `Sent to ${handed.name}` : handed ? 'Sending…' : to?.name ? `Send to ${to.name}` : 'Send drawing';
     const isReady = can && !handed;
     const give = wordButton(words, this.on.give, {
       // Given away, the button itself says who has it. A hint would stay behind when the pen goes away under your pointer.
-      main: isReady, disabled: !isReady, title: handed ? '' : to ? `${to.name} gets your drawing` : 'An AI gets your drawing', data: { testid: 'give-drawing' },
+      main: isReady, disabled: !isReady, title: handed ? '' : to ? `Send your drawing to ${to.name}` : 'Send your drawing', data: { testid: 'give-drawing' },
     });
     give.classList.add('sl-give');
     if (to?.face) give.prepend(el('img', '', { src: to.face, alt: to.name, draggable: false }));

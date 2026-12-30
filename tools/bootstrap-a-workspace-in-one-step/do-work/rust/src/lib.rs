@@ -8,7 +8,7 @@
 //! Implements `--plan`, `--apply`, `--verify`, and `--rollback` with atomic pre-state
 //! backups, all-or-nothing partial-failure recovery, BLAKE3 content verification,
 //! read-only context pointer discovery (zero copying), atomic `~/.local/bin/xdive` shim
-//! installation, native 34-tool pure-Rust `xdive-daemon mcp` registration across all
+//! installation, native 34-tool pure-Rust `xdive-service mcp` registration across all
 //! detected harnesses (including multi-target paths), and atomic `bootstrap-receipt.json`
 //! for 0-click in-app onboarding handoff.
 
@@ -30,7 +30,7 @@ pub const EMBEDDED_AI_CLIENTS_JSON: &str =
 
 pub const RECEIPT_SCHEMA: &str = "trillion.bootstrap-receipt.v1";
 pub const BACKUP_SCHEMA: &str = "trillion.bootstrap-backup.v1";
-pub const DEFAULT_DAEMON_PATH: &str = "/Applications/xdive.app/Contents/MacOS/xdive-daemon";
+pub const DEFAULT_SERVICE_PATH: &str = "/Applications/xdive.app/Contents/MacOS/xdive-service";
 pub const FALLBACK_CLI_COMMAND: &str = "xdive";
 pub const SERVER_NAME: &str = "xdive";
 
@@ -62,7 +62,8 @@ pub struct AppSpec {
     pub releases_api_url: String,
     pub dmg_download_url: String,
     pub install_paths: Vec<String>,
-    pub daemon_relpath: String,
+    #[serde(alias = "service_relpath")]
+    pub service_relpath: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,7 +135,7 @@ pub struct BootstrapOptions {
     pub data_dir: Option<PathBuf>,
     pub apps_dirs: Vec<PathBuf>,
     pub path_env: Option<String>,
-    pub daemon_binary_override: Option<PathBuf>,
+    pub service_binary_override: Option<PathBuf>,
     pub catalog_path: Option<PathBuf>,
     pub manifest_path: Option<PathBuf>,
     pub harnesses: Option<Vec<String>>,
@@ -156,7 +157,7 @@ impl Default for BootstrapOptions {
             data_dir: None,
             apps_dirs,
             path_env: env::var("PATH").ok(),
-            daemon_binary_override: None,
+            service_binary_override: None,
             catalog_path: None,
             manifest_path: None,
             harnesses: None,
@@ -217,8 +218,8 @@ pub struct BootstrapPlan {
     pub manifest_blake3: String,
     pub plan_blake3: String,
     pub discovery_ms: u64,
-    pub daemon_binary: String,
-    pub daemon_executable_present: bool,
+    pub service_binary: String,
+    pub service_executable_present: bool,
     pub mcp_command: String,
     pub mcp_args: Vec<String>,
     pub cli_shim: ShimPlan,
@@ -244,7 +245,8 @@ pub struct BackupFileEntry {
 pub struct BackupManifest {
     pub schema: String,
     pub txn_id: String,
-    pub created_at_epoch_ms: u64,
+    #[serde(rename = "created_at_epoch_ms")] // Stored backup manifest, read by older versions on rollback.
+    pub created_at_unix_ms: u64,
     pub plan_blake3: String,
     pub entries: Vec<BackupFileEntry>,
 }
@@ -261,10 +263,12 @@ pub struct HarnessApplyOutcome {
 pub struct BootstrapReceipt {
     pub schema: String,
     pub txn_id: String,
-    pub applied_at_epoch_ms: u64,
+    #[serde(rename = "applied_at_epoch_ms")] // Stored receipt, read by older versions on rollback.
+    pub applied_at_unix_ms: u64,
     pub manifest_blake3: String,
     pub plan_blake3: String,
-    pub daemon_binary: String,
+    #[serde(rename = "service_binary")] // Stored receipt, read by older versions on rollback.
+    pub service_binary: String,
     pub cli_shim_path: String,
     pub mcp_command: String,
     pub mcp_args: Vec<String>,
@@ -329,7 +333,7 @@ pub fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
-fn now_epoch_ms() -> u64 {
+fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -415,8 +419,8 @@ fn is_denied_path(path: &Path, deny_globs: &[String]) -> bool {
     false
 }
 
-fn resolve_daemon_binary(manifest: &BootstrapManifest, opts: &BootstrapOptions) -> (String, bool) {
-    if let Some(ref explicit) = opts.daemon_binary_override {
+fn resolve_service_binary(manifest: &BootstrapManifest, opts: &BootstrapOptions) -> (String, bool) {
+    if let Some(ref explicit) = opts.service_binary_override {
         let present = is_executable_file(explicit);
         return (explicit.to_string_lossy().into_owned(), present);
     }
@@ -430,7 +434,7 @@ fn resolve_daemon_binary(manifest: &BootstrapManifest, opts: &BootstrapOptions) 
     for app_dir in &opts.apps_dirs {
         let p = app_dir
             .join(format!("{}.app", manifest.app.name))
-            .join(&manifest.app.daemon_relpath);
+            .join(&manifest.app.service_relpath);
         if is_executable_file(&p) {
             return (p.to_string_lossy().into_owned(), true);
         }
@@ -441,15 +445,15 @@ fn resolve_daemon_binary(manifest: &BootstrapManifest, opts: &BootstrapOptions) 
         .command_candidates
         .first()
         .map(|c| expand_tokens(c, opts).to_string_lossy().into_owned())
-        .unwrap_or_else(|| DEFAULT_DAEMON_PATH.to_string());
+        .unwrap_or_else(|| DEFAULT_SERVICE_PATH.to_string());
     (preferred, false)
 }
 
 fn resolve_mcp_invocation(manifest: &BootstrapManifest, opts: &BootstrapOptions) -> (String, Vec<String>, bool) {
-    let (daemon, present) = resolve_daemon_binary(manifest, opts);
+    let (service, present) = resolve_service_binary(manifest, opts);
     let args = manifest.mcp.args.clone();
-    if present || opts.daemon_binary_override.is_some() {
-        (daemon, args, present)
+    if present || opts.service_binary_override.is_some() {
+        (service, args, present)
     } else {
         (manifest.mcp.fallback_command.clone(), args, false)
     }
@@ -1190,7 +1194,7 @@ fn render_updated_config(
 pub fn plan(opts: &BootstrapOptions) -> Result<BootstrapPlan, String> {
     let start = Instant::now();
     let (manifest, manifest_blake3) = load_manifest(opts.manifest_path.as_deref())?;
-    let (daemon_binary, daemon_present) = resolve_daemon_binary(&manifest, opts);
+    let (service_binary, service_present) = resolve_service_binary(&manifest, opts);
     let (mcp_command, mcp_args, _) = resolve_mcp_invocation(&manifest, opts);
 
     // 1. CLI shim plan
@@ -1198,7 +1202,7 @@ pub fn plan(opts: &BootstrapOptions) -> Result<BootstrapPlan, String> {
     let current_target = fs::read_link(&shim_install)
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
-    let shim_action = if current_target.as_deref() == Some(daemon_binary.as_str()) {
+    let shim_action = if current_target.as_deref() == Some(service_binary.as_str()) {
         "already_linked"
     } else if shim_install.exists() || fs::symlink_metadata(&shim_install).is_ok() {
         "update"
@@ -1207,7 +1211,7 @@ pub fn plan(opts: &BootstrapOptions) -> Result<BootstrapPlan, String> {
     };
     let cli_shim = ShimPlan {
         install_path: shim_install.to_string_lossy().into_owned(),
-        target_path: daemon_binary.clone(),
+        target_path: service_binary.clone(),
         current_target,
         action: shim_action.to_string(),
     };
@@ -1391,7 +1395,7 @@ pub fn plan(opts: &BootstrapOptions) -> Result<BootstrapPlan, String> {
     // 4. Deterministic plan_blake3 (excluding volatile discovery_ms)
     let canonical_plan_payload = json!({
         "manifest_blake3": manifest_blake3,
-        "daemon_binary": daemon_binary,
+        "service_binary": service_binary,
         "mcp_command": mcp_command,
         "mcp_args": mcp_args,
         "cli_shim": cli_shim,
@@ -1423,8 +1427,8 @@ pub fn plan(opts: &BootstrapOptions) -> Result<BootstrapPlan, String> {
         manifest_blake3,
         plan_blake3,
         discovery_ms: start.elapsed().as_millis() as u64,
-        daemon_binary,
-        daemon_executable_present: daemon_present,
+        service_binary,
+        service_executable_present: service_present,
         mcp_command,
         mcp_args,
         cli_shim,
@@ -1469,7 +1473,7 @@ pub fn apply(opts: &BootstrapOptions) -> Result<BootstrapApplyResult, String> {
         }
     }
 
-    let now_ms = now_epoch_ms();
+    let now_ms = now_unix_ms();
     let txn_id = format!("bs-{now_ms}-{}", std::process::id());
     let backups_root = expand_tokens(&manifest.receipt.backups_dir, opts);
     let backup_dir = backups_root.join(&txn_id);
@@ -1495,10 +1499,10 @@ pub fn apply(opts: &BootstrapOptions) -> Result<BootstrapApplyResult, String> {
         let receipt = BootstrapReceipt {
             schema: RECEIPT_SCHEMA.to_string(),
             txn_id: txn_id.clone(),
-            applied_at_epoch_ms: now_ms,
+            applied_at_unix_ms: now_ms,
             manifest_blake3: planned.manifest_blake3,
             plan_blake3: planned.plan_blake3,
-            daemon_binary: planned.daemon_binary,
+            service_binary: planned.service_binary,
             cli_shim_path: planned.cli_shim.install_path,
             mcp_command: planned.mcp_command,
             mcp_args: planned.mcp_args,
@@ -1664,7 +1668,7 @@ pub fn apply(opts: &BootstrapOptions) -> Result<BootstrapApplyResult, String> {
     let backup_manifest = BackupManifest {
         schema: BACKUP_SCHEMA.to_string(),
         txn_id: txn_id.clone(),
-        created_at_epoch_ms: now_ms,
+        created_at_unix_ms: now_ms,
         plan_blake3: planned.plan_blake3.clone(),
         entries: applied_backups,
     };
@@ -1676,10 +1680,10 @@ pub fn apply(opts: &BootstrapOptions) -> Result<BootstrapApplyResult, String> {
     let receipt = BootstrapReceipt {
         schema: RECEIPT_SCHEMA.to_string(),
         txn_id: txn_id.clone(),
-        applied_at_epoch_ms: now_ms,
+        applied_at_unix_ms: now_ms,
         manifest_blake3: planned.manifest_blake3,
         plan_blake3: planned.plan_blake3,
-        daemon_binary: planned.daemon_binary,
+        service_binary: planned.service_binary,
         cli_shim_path: planned.cli_shim.install_path,
         mcp_command: planned.mcp_command,
         mcp_args: planned.mcp_args,
@@ -2024,8 +2028,8 @@ mod tests {
         fs::create_dir_all(&apps).unwrap();
         fs::create_dir_all(&fake_bin).unwrap();
 
-        let daemon = apps.join("xdive.app/Contents/MacOS/xdive-daemon");
-        make_exec(&daemon);
+        let service = apps.join("xdive.app/Contents/MacOS/xdive-service");
+        make_exec(&service);
         fs::create_dir_all(apps.join("Claude.app")).unwrap();
         make_exec(&fake_bin.join("opencode"));
 
@@ -2056,7 +2060,7 @@ mod tests {
             data_dir: None,
             apps_dirs: vec![apps.clone()],
             path_env: Some(fake_bin.to_string_lossy().into_owned()),
-            daemon_binary_override: Some(daemon.clone()),
+            service_binary_override: Some(service.clone()),
             catalog_path: Some(catalog),
             manifest_path: None,
             harnesses: None,
@@ -2067,7 +2071,7 @@ mod tests {
         // 1. Plan
         let p = plan(&opts).unwrap();
         assert!(p.ok);
-        assert_eq!(p.mcp_command, daemon.to_string_lossy());
+        assert_eq!(p.mcp_command, service.to_string_lossy());
         assert_eq!(p.mcp_args, vec!["mcp"]);
         assert_eq!(p.cli_shim.action, "install");
         assert!(p
@@ -2116,13 +2120,13 @@ mod tests {
         assert!(applied.ok);
         assert!(Path::new(&applied.receipt_path).is_file());
 
-        // Verify ~/.local/bin/xdive symlink points to daemon
-        assert_eq!(fs::read_link(home.join(".local/bin/xdive")).unwrap(), daemon);
+        // Verify ~/.local/bin/xdive symlink points to service
+        assert_eq!(fs::read_link(home.join(".local/bin/xdive")).unwrap(), service);
 
         // Verify zero legacy Python MCP remains across all upgraded/created configs
         let claude_after = fs::read_to_string(home.join(".claude.json")).unwrap();
         assert!(!claude_after.contains("xdive.cli"));
-        assert!(claude_after.contains("xdive-daemon"));
+        assert!(claude_after.contains("xdive-service"));
         assert!(claude_after.contains("\"other\""));
 
         let codex_after = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
@@ -2188,8 +2192,8 @@ mod tests {
         // Make codex config read-only (0444) to trigger mid-transaction failure
         fs::set_permissions(&codex_path, fs::Permissions::from_mode(0o444)).unwrap();
 
-        let daemon = tmp.join("xdive-daemon");
-        make_exec(&daemon);
+        let service = tmp.join("xdive-service");
+        make_exec(&service);
         let catalog = write_test_catalog(&tmp);
         let opts = BootstrapOptions {
             home: home.clone(),
@@ -2197,7 +2201,7 @@ mod tests {
             data_dir: None,
             apps_dirs: vec![],
             path_env: Some(String::new()),
-            daemon_binary_override: Some(daemon),
+            service_binary_override: Some(service),
             catalog_path: Some(catalog),
             manifest_path: None,
             harnesses: Some(vec!["claude-code".into(), "codex".into()]),

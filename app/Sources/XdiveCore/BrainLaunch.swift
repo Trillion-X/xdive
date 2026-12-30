@@ -45,7 +45,7 @@ public enum BrainLaunch {
     public static var keyAccounts: [String] { makers.map(\.account) }
 
     /// The account of a key for a server of the person's own. The service makes the same name from the server's id and takes no other
-    /// (`key_name_of_server` in crates/xdive-daemon/src/voice/thinks_with.rs).
+    /// (`key_name_of_server` in crates/xdive-service/src/voice/thinks_with.rs).
     public static func keyAccount(ofServer id: String) -> String {
         serverKeys + String(decoding: id.utf8.map { (97...122).contains($0) ? $0 - 32 : $0 == 45 ? 95 : $0 }, as: UTF8.self)
     }
@@ -271,8 +271,8 @@ public enum BrainLaunch {
         public var arguments: [String]
         /// True for the brain shipped inside xdive.app (the DMG build).
         public var bundled = false
-        /// True when `executable` is the native arm64 Rust `xdive-daemon` front-door.
-        public var isRustDaemon = false
+        /// True when `executable` is the native arm64 Rust `xdive-service` front-door.
+        public var isRustService = false
     }
 
     /// The resources directory shipped inside xdive.app (`Contents/Resources/brain`).
@@ -288,42 +288,42 @@ public enum BrainLaunch {
             .deletingLastPathComponent().path
     }
 
-    /// Native arm64 Rust daemon shipped inside xdive.app (`Contents/MacOS/xdive-daemon` or
-    /// `Contents/Resources/brain/xdive-daemon`) or built in the repo checkout
-    /// (`crates/xdive-daemon/target/release/xdive-daemon`).
-    public static func bundledRustDaemon(bundlePath: String) -> String {
-        bundlePath + "/Contents/MacOS/xdive-daemon"
+    /// Native arm64 Rust service shipped inside xdive.app (`Contents/MacOS/xdive-service` or
+    /// `Contents/Resources/brain/xdive-service`) or built in the repo checkout
+    /// (`crates/xdive-service/target/release/xdive-service`).
+    public static func bundledRustService(bundlePath: String) -> String {
+        bundlePath + "/Contents/MacOS/xdive-service"
     }
 
-    public static func rustDaemonCandidates(install: Install?, bundlePath: String) -> [String] {
+    public static func rustServiceCandidates(install: Install?, bundlePath: String) -> [String] {
         var out: [String] = []
         if bundlePath.hasPrefix("/") {
-            out.append(bundledRustDaemon(bundlePath: bundlePath))
-            out.append(bundlePath + "/" + bundledBrainDir + "/xdive-daemon")
+            out.append(bundledRustService(bundlePath: bundlePath))
+            out.append(bundlePath + "/" + bundledBrainDir + "/xdive-service")
             let nearRoot = rootNextTo(bundlePath: bundlePath)
-            out.append(nearRoot + "/crates/xdive-daemon/target/release/xdive-daemon")
+            out.append(nearRoot + "/crates/xdive-service/target/release/xdive-service")
         }
         if let root = install?.root, !root.isEmpty {
-            out.append(root + "/crates/xdive-daemon/target/release/xdive-daemon")
+            out.append(root + "/crates/xdive-service/target/release/xdive-service")
         }
         return out
     }
 
-    /// Resolves the native arm64 Rust `xdive-daemon` command when available.
+    /// Resolves the native arm64 Rust `xdive-service` command when available.
     /// Returns `nil` when no native binary is installed.
     public static func rustCommand(install: Install?, bundlePath: String,
                                    host: String, port: Int,
                                    environment: [String: String] = ProcessInfo.processInfo.environment,
                                    exists: (String) -> Bool) -> Command? {
         _ = environment
-        let candidates = rustDaemonCandidates(install: install, bundlePath: bundlePath)
+        let candidates = rustServiceCandidates(install: install, bundlePath: bundlePath)
         guard let bin = candidates.first(where: exists) else { return nil }
         let args = ["serve", "--host", host, "--port", String(port)]
         let isBundled = bin.hasPrefix(bundlePath + "/Contents/")
-        return Command(executable: bin, arguments: args, bundled: isBundled, isRustDaemon: true)
+        return Command(executable: bin, arguments: args, bundled: isBundled, isRustService: true)
     }
 
-    /// Pick the pure-Rust `xdive-daemon` command. Never falls back to Python or `uv`.
+    /// Pick the pure-Rust `xdive-service` command. Never falls back to Python or `uv`.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int,
                                environment: [String: String] = ProcessInfo.processInfo.environment,

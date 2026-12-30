@@ -430,7 +430,7 @@ public final class ClientSession {
     public func close() {
         dropStickers()
         stopped = true
-        DirectPlaneRuntime.shared.revokeAllLeases(resetEpoch: true)
+        DirectPlaneRuntime.shared.revokeAllLeases(resetRound: true)
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -886,7 +886,7 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text))
     }
 
-    /// Receives each room.message.out on the main actor, in the order the daemon sent them.
+    /// Receives each room.message.out on the main actor, in the order the service sent them.
     public static var roomMessageOut: (@MainActor (RoomMessageOutData) -> Void)?
     /// A friend's cursor (room.cursor.show), leaving (room.cursor.forget), and approved control input (room.control.input).
     public static var roomCursorShow: (@MainActor (RoomCursorFrame) -> Void)?
@@ -902,7 +902,7 @@ public final class ClientSession {
         return RoomCursorFrame(dict)
     }
 
-    /// The owner's own item on the shared screen (room.item.local). The daemon seals it for the friends.
+    /// The owner's own item on the shared screen (room.item.local). The service seals it for the friends.
     public func sendRoomItem(_ body: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: body),
               let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
@@ -1281,7 +1281,7 @@ public final class ClientSession {
     }
 
     /// Report the live acoustic echo-cancellation backend (`"voice-processing-io"` vs `"software-ducking-only"`)
-    /// to the Rust daemon so `echo-suppression.json` selects the exact matching policy row.
+    /// to the Rust service so `echo-suppression.json` selects the exact matching policy row.
     public func updateVqeBackend(_ backend: String) {
         let trimmed = backend.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != config.vqeBackend else { return }
@@ -1379,7 +1379,7 @@ public final class ClientSession {
                 sessionID = c.session
                 dropStickers()  // this session says its own
                 seenCmds.reset()  // a new session numbers its commands from 1 again
-                overlay?.screenLayer.loadLiveDaemonIfReachable()
+                overlay?.screenLayer.loadLiveServiceIfReachable()
                 events.connected(c)
             }
         case "sticker.show":
@@ -1447,7 +1447,7 @@ public final class ClientSession {
             if let ask = try? env.payload(CursorChange.self) { changeCursors(ask) }
         case EventType.roomMessageOut:
             if let message = try? env.payload(RoomMessageOutData.self) {
-                // handle runs on the main queue (BrainConnection), so the order the daemon sent them is kept.
+                // handle runs on the main queue (BrainConnection), so the order the service sent them is kept.
                 MainActor.assumeIsolated { ClientSession.roomMessageOut?(message) }
             }
         case EventType.roomCursorShow:
@@ -2210,7 +2210,7 @@ public final class ClientSession {
 
     public func userStop() {
         stopped = true
-        DirectPlaneRuntime.shared.revokeAllLeases(resetEpoch: false)
+        DirectPlaneRuntime.shared.revokeAllLeases(resetRound: false)
         halt(nack: .escape)
     }
 

@@ -792,16 +792,16 @@ fn legacy_stack_instructions_user_mounts_and_static_hygiene() {
     let patched_json = mount_system_context_by_pointer::patch_json_path(
         r#"{"mcpServers":{"other":{"command":"foo"}}}"#,
         &["mcpServers", "xdive"],
-        serde_json::json!({"command": "xdive-daemon", "args": ["mcp"]}),
+        serde_json::json!({"command": "xdive-service", "args": ["mcp"]}),
     )
     .unwrap();
     assert!(patched_json.contains("\"other\""));
-    assert!(patched_json.contains("\"xdive-daemon\""));
+    assert!(patched_json.contains("\"xdive-service\""));
 
     let patched_toml = mount_system_context_by_pointer::upsert_toml_table(
         "# Keep comment\n[other]\nk = \"v\"\n",
         "mcp_servers.xdive",
-        &[("command".to_string(), "\"xdive-daemon\"".to_string())],
+        &[("command".to_string(), "\"xdive-service\"".to_string())],
     );
     assert!(patched_toml.contains("# Keep comment"));
     assert!(patched_toml.contains("[mcp_servers.xdive]"));

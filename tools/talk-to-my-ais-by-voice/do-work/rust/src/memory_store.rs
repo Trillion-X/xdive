@@ -49,7 +49,7 @@ pub fn wall_now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-pub fn iso_from_epoch(ts_epoch: f64) -> String {
+pub fn iso_from_unix_seconds(ts_epoch: f64) -> String {
     let secs = ts_epoch.trunc() as i64;
     let nanos = ((ts_epoch.fract().abs()) * 1_000_000_000.0) as u32;
     let dt = Utc
@@ -60,7 +60,7 @@ pub fn iso_from_epoch(ts_epoch: f64) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Millis, false)
 }
 
-pub fn parse_timestamp_epoch(raw: Option<&Value>, fallback: Option<f64>) -> f64 {
+pub fn parse_unix_seconds(raw: Option<&Value>, fallback: Option<f64>) -> f64 {
     if let Some(v) = raw {
         if let Some(n) = v.as_f64() {
             if !v.is_boolean() && n.is_finite() {
@@ -378,14 +378,14 @@ impl HotMemoryRing {
             return None;
         }
 
-        let now_epoch = ts_epoch.unwrap_or_else(|| {
-            parse_timestamp_epoch(at.map(|s| Value::String(s.to_string())).as_ref(), None)
+        let now_unix_seconds = ts_epoch.unwrap_or_else(|| {
+            parse_unix_seconds(at.map(|s| Value::String(s.to_string())).as_ref(), None)
         });
         let iso_at = at
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .unwrap_or_else(|| iso_from_epoch(now_epoch));
+            .unwrap_or_else(|| iso_from_unix_seconds(now_unix_seconds));
         let now_mono = match monotonic_ms {
             Some(m) => m.max(self.last_ms.unwrap_or(0)),
             None => self.now_ms(),
@@ -395,7 +395,7 @@ impl HotMemoryRing {
 
         let ev = HotMemoryEvent {
             seq: self.seq,
-            ts_epoch: now_epoch,
+            ts_epoch: now_unix_seconds,
             at: iso_at,
             monotonic_ms: now_mono,
             source: clean_source.to_string(),
@@ -682,14 +682,14 @@ impl WarmFTSIndex {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("spoken")
                 .to_string();
-            let ts_epoch = parse_timestamp_epoch(obj.get("at"), Some(fallback_ts));
+            let ts_epoch = parse_unix_seconds(obj.get("at"), Some(fallback_ts));
             let at_str = obj
                 .get("at")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(String::from)
-                .unwrap_or_else(|| iso_from_epoch(ts_epoch));
+                .unwrap_or_else(|| iso_from_unix_seconds(ts_epoch));
             let doc_key = format!(
                 "turn:{at_str}:{speaker}:{actor}:{}",
                 stable_text_hash(&text)
@@ -741,14 +741,14 @@ impl WarmFTSIndex {
             return None;
         }
         let text = parts.join(" | ");
-        let ts_epoch = parse_timestamp_epoch(obj.get("at"), Some(fallback_ts));
+        let ts_epoch = parse_unix_seconds(obj.get("at"), Some(fallback_ts));
         let at_str = obj
             .get("at")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .unwrap_or_else(|| iso_from_epoch(ts_epoch));
+            .unwrap_or_else(|| iso_from_unix_seconds(ts_epoch));
         let doc_key = format!("step:{filename}:{line_offset}");
         let meta = json!({
             "file": filename,

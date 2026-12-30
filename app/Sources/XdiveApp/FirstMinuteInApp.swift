@@ -183,7 +183,7 @@ import XdiveCore
     }
     private static let stage = "first-minute"
 
-    /// An AI with a shell can come at once (`crates/xdive-daemon/src/by_hand.rs`). The others get their tools when they start.
+    /// An AI with a shell can come at once (`crates/xdive-service/src/by_hand.rs`). The others get their tools when they start.
     var chats: (apps: [AIApp], knowMe: Bool) {
         let withShell = allApps.filter(\.hasShell)
         let choices = withShell.isEmpty ? allApps : withShell

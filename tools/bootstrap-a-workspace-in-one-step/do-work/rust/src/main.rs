@@ -15,7 +15,7 @@ fn print_help() {
            --home <dir>             Override HOME directory\n\
            --workspace <dir>        Override workspace directory for pointer discovery\n\
            --catalog <path>         Explicit path to agent-harnesses.json\n\
-           --daemon <path>          Explicit path to xdive-daemon binary\n\
+           --service <path>          Explicit path to xdive-service binary\n\
            --harnesses <csv>        Comma-separated harness IDs for per-harness opt-in\n\
            --plan-hash <blake3>     CAS guard for --apply\n\
            --txn <id>               Explicit transaction id for --rollback\n\
@@ -63,9 +63,9 @@ fn main() {
                     opts.catalog_path = Some(PathBuf::from(v));
                 }
             }
-            "--daemon" => {
+            "--service" | "--daemon" => { // OP-W5 compatibility for existing scripts.
                 if let Some(v) = args.next() {
-                    opts.daemon_binary_override = Some(PathBuf::from(v));
+                    opts.service_binary_override = Some(PathBuf::from(v));
                 }
             }
             "--harnesses" => {

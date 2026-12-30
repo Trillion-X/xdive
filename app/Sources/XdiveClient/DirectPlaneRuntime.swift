@@ -72,7 +72,7 @@ public final class DirectPlaneRuntime: ObservableObject {
         var pendingFrame: (DynamicsFrame, UInt64)?
         var bindings: [CompiledBinding] = CompiledBindingStore.shared.current.bindings
         var leases: [String: CompiledLease] = [:]
-        var leaseEpoch: UInt64?
+        var leaseRound: UInt64?
         var leaseGeneration: UInt64 = 0
         var locallyRevoked: Set<String> = []
         var heldDowns: [String: HeldDown] = [:]
@@ -157,20 +157,20 @@ public final class DirectPlaneRuntime: ObservableObject {
         func applyLocked(_ snapshot: CompiledLeasesSnapshot) {
             let now = clock()
             guard snapshot.schema == CompiledLeasesSnapshot.schemaVersion,
-                  leaseEpoch.map({ snapshot.epoch > $0 || (snapshot.epoch == $0 && snapshot.generation > leaseGeneration) })
+                  leaseRound.map({ snapshot.round > $0 || (snapshot.round == $0 && snapshot.generation > leaseGeneration) })
                     ?? true else { return }
             watchdogLocked(now: now)
-            let sameEpoch = snapshot.epoch == leaseEpoch
-            if !sameEpoch {
+            let sameRound = snapshot.round == leaseRound
+            if !sameRound {
                 revokeLocked()
                 locallyRevoked.removeAll()
             }
-            leaseEpoch = snapshot.epoch
+            leaseRound = snapshot.round
             leaseGeneration = snapshot.generation
             locallyRevoked.formIntersection(snapshot.leases.map(\.leaseID))
             stopGeneration &+= 1
             let valid = snapshot.leases.filter { lease in
-                enabled && inputMonitoringAvailable && lease.epoch == snapshot.epoch
+                enabled && inputMonitoringAvailable && lease.round == snapshot.round
                     && lease.generation <= snapshot.generation && lease.expiresMs > now && lease.expiresMs - now <= 750
                     && !lease.basis.isEmpty && !lease.phases.isEmpty && !locallyRevoked.contains(lease.leaseID)
                     && !bindings.contains { $0.id == lease.leaseID }
@@ -443,18 +443,18 @@ public final class DirectPlaneRuntime: ObservableObject {
             merged.append(cap)
         }
         capabilities = merged
-        publishLocalCapabilitiesToDaemonIfChanged(local)
+        publishLocalCapabilitiesToServiceIfChanged(local)
     }
 
-    /// Clears the publish cache and forces an immediate republish of local capabilities to the daemon
-    /// (e.g., right after daemon reconnect/startup).
-    public func republishCapabilitiesToDaemon() {
+    /// Clears the publish cache and forces an immediate republish of local capabilities to the service
+    /// (e.g., right after service reconnect/startup).
+    public func republishCapabilitiesToService() {
         lastPublishedCapabilityFingerprint = ""
         lastPublishedFramesBucket = -1
         refreshCapabilities()
     }
 
-    private func publishLocalCapabilitiesToDaemonIfChanged(_ local: [CapabilityDescriptor]) {
+    private func publishLocalCapabilitiesToServiceIfChanged(_ local: [CapabilityDescriptor]) {
         guard !local.isEmpty, !capabilityPublishInFlight else { return }
         let frames = VisionMultimodalTracker.shared.framesProcessed
         let framesBucket = Int(frames == 0 ? 0 : (frames < 10 ? 1 : (frames / 30) + 2))
@@ -572,9 +572,9 @@ public final class DirectPlaneRuntime: ObservableObject {
                 }
             }
         }
-        refreshBindingsFromDaemon()
-        refreshKeepMouseFromDaemon()
-        refreshRemoteCapabilitiesFromDaemon()
+        refreshBindingsFromService()
+        refreshKeepMouseFromService()
+        refreshRemoteCapabilitiesFromService()
 
         startWatchdog()
         startDisplayTick()
@@ -733,12 +733,12 @@ public final class DirectPlaneRuntime: ObservableObject {
     }
 
     /// Synchronously clears all in-memory leases and releases held downs on Stop or session disconnect from ANY thread.
-    /// Pass `resetEpoch: true` on disconnect/reconnect so a restarted daemon's new epoch is never stranded.
-    public nonisolated func revokeAllLeases(resetEpoch: Bool = false) {
+    /// Pass `resetRound: true` on disconnect/reconnect so a restarted service's new round is never stranded.
+    public nonisolated func revokeAllLeases(resetRound: Bool = false) {
         hot.lock.withLock {
             hot.revokeLocked()
-            if resetEpoch {
-                hot.leaseEpoch = nil
+            if resetRound {
+                hot.leaseRound = nil
                 hot.leaseGeneration = 0
                 hot.locallyRevoked.removeAll()
             }
@@ -1063,8 +1063,8 @@ public final class DirectPlaneRuntime: ObservableObject {
         }
     }
 
-    /// Refresh on connection and whenever the daemon reports a change to the owner's operating mode.
-    public func refreshKeepMouseFromDaemon() {
+    /// Refresh on connection and whenever the service reports a change to the owner's operating mode.
+    public func refreshKeepMouseFromService() {
         let generation = hot.lock.withLock {
             hot.keepMouseReadGeneration &+= 1
             return hot.keepMouseReadGeneration
@@ -1088,9 +1088,9 @@ public final class DirectPlaneRuntime: ObservableObject {
         }
     }
 
-    /// Hydrates user-saved `compiled-binding.v1` bindings from the live daemon (`GET /v1/settings/compiled-bindings`)
+    /// Hydrates user-saved `compiled-binding.v1` bindings from the live service (`GET /v1/settings/compiled-bindings`)
     /// when local bundle/disk bindings are empty, so Direct Plane is never silently unbound at startup.
-    public func refreshBindingsFromDaemon() {
+    public func refreshBindingsFromService() {
         Task.detached(priority: .utility) { [weak self] in
             guard let url = URL(string: "http://127.0.0.1:8765/v1/settings/compiled-bindings") else { return }
             var req = URLRequest(url: url)
@@ -1109,9 +1109,9 @@ public final class DirectPlaneRuntime: ObservableObject {
         }
     }
 
-    /// Pulls any externally registered `capabilities.v1` descriptors from the live daemon (`GET /v1/capabilities`)
+    /// Pulls any externally registered `capabilities.v1` descriptors from the live service (`GET /v1/capabilities`)
     /// so future plugins, devices, or sensors render automatically in `LiveCapabilitiesStripView` with zero Swift edits.
-    public func refreshRemoteCapabilitiesFromDaemon() {
+    public func refreshRemoteCapabilitiesFromService() {
         Task.detached(priority: .utility) { [weak self] in
             guard let url = URL(string: "http://127.0.0.1:8765/v1/capabilities") else { return }
             var req = URLRequest(url: url)

@@ -2,7 +2,7 @@
 //
 // Pure, zero-dependency generic contract for transparent stickers, animated GIFs,
 // memes, and 3-part elastic Stretchy Pointing Arm spring physics.
-// Consumed by any host (Screen-Layer Host, daemons, native bridges) with zero app-specific glue.
+// Consumed by any host (Screen-Layer Host, services, native bridges) with zero app-specific glue.
 
 import mediaContract from '../read-data/media-contract.json' with { type: 'json' };
 import mediaProviders from '../read-data/media-providers.json' with { type: 'json' };

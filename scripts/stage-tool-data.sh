@@ -2,7 +2,7 @@
 # The one list of tool data the packaged app reads at runtime, copied from tools/ into
 # APP/Contents/Resources/brain/tools. The local install and the release DMG both run it,
 # and check_dmg.sh compares a DMG against it. A missing source stops the build, and so does a file
-# the app or daemon names at runtime, or a packed page loads, that is not in the list.
+# the app or service names at runtime, or a packed page loads, that is not in the list.
 #   scripts/stage-tool-data.sh APP
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -64,11 +64,11 @@ done
 # Dereference the room viewer's link to the app's source before packaging it.
 cp -L share-live-screens-and-surfaces/show/xdive-mark.png "$DEST/share-live-screens-and-surfaces/show/xdive-mark.png"
 # Stage starter Direct Plane compiled-bindings DATA so offline/first-run apps never start with zero bindings.
-cp "$ROOT/crates/xdive-daemon/read-data/compiled-bindings.json" "${1}/Contents/Resources/compiled-bindings.json"
+cp "$ROOT/crates/xdive-service/read-data/compiled-bindings.json" "${1}/Contents/Resources/compiled-bindings.json"
 
 # Compiled libraries ship in Contents/Frameworks, so build outputs are left out here.
 named() {
-  grep -rhoE '"(Contents/Resources/brain/)?tools/[A-Za-z0-9_./-]+"' "$ROOT/crates/xdive-daemon/src" "$ROOT/app/Sources" \
+  grep -rhoE '"(Contents/Resources/brain/)?tools/[A-Za-z0-9_./-]+"' "$ROOT/crates/xdive-service/src" "$ROOT/app/Sources" \
     --include='*.rs' --include='*.swift' | sed -E 's#"##g; s#^(Contents/Resources/brain/)?tools/##' | grep -vE '\.dylib$' | sort -u |
   while read -r path; do
     if [ -e "$path" ] && [ ! -e "$DEST/$path" ]; then echo "tools/$path"; fi

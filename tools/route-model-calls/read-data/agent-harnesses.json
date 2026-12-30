@@ -1,13 +1,13 @@
 {
-  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, native 34-tool pure-Rust xdive-daemon MCP config paths/formats/targets, macOS terminal apps, open_session deep-link recipes, title_sources, setup methods, context pointer slots, account checks, and unified wake/spawn/steer/busy-probe contracts shared by Rust, Swift, and Node. Add a harness here once \u2014 zero hardcoded harness registries in code.",
+  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, native 34-tool pure-Rust xdive-service MCP config paths/formats/targets, macOS terminal apps, open_session deep-link recipes, title_sources, setup methods, context pointer slots, account checks, and unified wake/spawn/steer/busy-probe contracts shared by Rust, Swift, and Node. Add a harness here once \u2014 zero hardcoded harness registries in code.",
   "schema_version": 3,
   "harness_kind": "turn",
   "mcp_default": {
     "server_name": "xdive",
     "transport": "stdio",
     "command_candidates": [
-      "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
-      "{home}/Applications/xdive.app/Contents/MacOS/xdive-daemon"
+      "/Applications/xdive.app/Contents/MacOS/xdive-service",
+      "{home}/Applications/xdive.app/Contents/MacOS/xdive-service"
     ],
     "fallback_command": "xdive",
     "args": [

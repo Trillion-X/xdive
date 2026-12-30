@@ -91,7 +91,7 @@ struct StickersAtRestTests {
 
     @Test func noStickerNoWindowTimerMonitorOrQuestion() async throws {
         let mac = Mac(), hand = newHand(mac)
-        hand.configure(daemonBaseURL: "http://127.0.0.1:8765")
+        hand.configure(serviceBaseURL: "http://127.0.0.1:8765")
         hand.shows = { _ in true }
         hand.updatePointerCapture()
         try await Task.sleep(for: .seconds(2))  // longer than the 1.5 s it used to ask after
@@ -202,7 +202,7 @@ struct StickersAtRestTests {
         try await until { !mac.fetched.isEmpty }
         #expect(mac.fetched == ["https://me.invalid/mine.gif"])
         // And an address on this Mac is nobody else's server.
-        #expect(StickerPlacement(daemonItem: row("http://127.0.0.1:8765/api/stickers/asset/a/b.png", own: false))?.showsWords == false)
+        #expect(StickerPlacement(serviceItem: row("http://127.0.0.1:8765/api/stickers/asset/a/b.png", own: false))?.showsWords == false)
     }
 
     /// The service's frames as they arrive on the session socket.

@@ -179,6 +179,8 @@ public final class LiveMark: ObservableObject, Identifiable {
 @MainActor
 public final class LiveMarks: ObservableObject {
     @Published public private(set) var shown: [LiveMark] = []
+    /// The visible mark currently hovered so the person can dismiss it in one click.
+    @Published public private(set) var hoveredMarkID: String?
     /// The screen you stepped back from: its marks are on its picture in the room meanwhile.
     @Published public var away: CGRect?
     /// The AI's cursor flies to `to`; the value is how many seconds until it is there. Nil: it has none on this screen.
@@ -229,28 +231,54 @@ public final class LiveMarks: ObservableObject {
         layOutWords()
     }
 
-    /// Takes away one AI's marks: those named by `ids`, or all of them when `ids` is empty. With a place, only those whose middle lies in it.
-    /// Returns how many went.
+    /// Takes away one AI's marks: those named by `ids`, or all of them when `ids` is empty. When `by` is empty, takes away every AI's marks.
+    /// With a place, only those whose middle lies in it. Returns how many went.
     @discardableResult
     public func clear(by: String, ids: [String], in place: CGRect? = nil) -> Int {
         let gone = shown.filter { mark in
-            mark.by == by && mark.leavingSince == nil && (ids.isEmpty || ids.contains(mark.id))
+            (by.isEmpty || mark.by == by) && mark.leavingSince == nil && (ids.isEmpty || ids.contains(mark.id))
                 && place.map { $0.contains(CGPoint(x: mark.ink.midX, y: mark.ink.midY)) } != false
         }
         for mark in gone { leave(mark, now: lastNow) }
+        if gone.contains(where: { $0.id == hoveredMarkID }) { hoveredMarkID = nil }
         layOutWords()
         return gone.count
     }
 
+    public func dismiss(_ id: String) {
+        guard let mark = shown.first(where: { $0.id == id && $0.leavingSince == nil }) else { return }
+        leave(mark, now: lastNow)
+        if hoveredMarkID == id { hoveredMarkID = nil }
+        layOutWords()
+    }
+
     public func clearAll() {
         for mark in shown where mark.leavingSince == nil { leave(mark, now: lastNow) }
+        hoveredMarkID = nil
         layOutWords()
+    }
+
+    /// The 24x24 dismiss pill frame at the top-right corner of a mark, in global screen points.
+    public func dismissButtonRect(for mark: LiveMark) -> CGRect {
+        let box = mark.reach
+        let size: CGFloat = 24
+        return CGRect(x: box.maxX - size * 0.35, y: box.minY - size * 0.35, width: size, height: size)
+    }
+
+    /// The active dismiss pill hit rects when the pointer hovers near a visible mark.
+    public var hoveredDismissRects: [CGRect] {
+        guard let id = hoveredMarkID,
+              let mark = shown.first(where: { $0.id == id && $0.leavingSince == nil && $0.opacity > 0.1 }) else {
+            return []
+        }
+        return [dismissButtonRect(for: mark)]
     }
 
     /// Once a frame. Costs nothing while there are no marks.
     public func step(now: Double) {
         guard !shown.isEmpty else {
             lastStep = nil
+            if hoveredMarkID != nil { hoveredMarkID = nil }
             return
         }
         let dt = min(max(now - (lastStep ?? now - 1 / 60), 0), 1 / 20)
@@ -259,6 +287,12 @@ public final class LiveMarks: ObservableObject {
         let reduce = Theme.Motion.reduce
         advance(now: now, reduce: reduce)
         settle(now: now, dt: dt)
+        let nextHover = shown.last(where: { mark in
+            guard mark.leavingSince == nil, mark.opacity > 0.1 else { return false }
+            let hoverZone = mark.reach.insetBy(dx: -24, dy: -24)
+            return hoverZone.contains(pointer) || dismissButtonRect(for: mark).insetBy(dx: -8, dy: -8).contains(pointer)
+        })?.id
+        if nextHover != hoveredMarkID { hoveredMarkID = nextHover }
         if !looking, now >= nextLook { lookAround(now: now) }
     }
 

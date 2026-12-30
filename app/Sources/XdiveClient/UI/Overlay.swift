@@ -1103,7 +1103,7 @@ public final class OverlayController {
         let ask: (Drawing?) -> Void = { [weak self] drawing in
             guard let self, let (actor, isSure) = whoIsAsked?(words) else { return }
             let thing = hand.rings.last?.thing.rect ?? drawing?.place
-            let beginning = words.isEmpty && drawing != nil ? "Make this." : nil
+            let beginning = words.isEmpty && drawing != nil ? "Look at what I drew on screen." : nil
             // Nobody has it yet. What you said is kept, and you say who gets it.
             let isKept = {
                 ActorHoverGlanceCard.keep(words, for: actor.id)
@@ -1239,14 +1239,15 @@ public final class OverlayController {
         return rect.insetBy(dx: -padding, dy: -padding)
     }
 
-    /// The parts of the overlay that take a click now: the companion's pill, the cursor your pointer rests on, and a question or notice.
-    public static func interactiveHitRects(visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, card: CGRect? = nil, padding: CGFloat = 4) -> [CGRect] {
+    /// The parts of the overlay that take a click now: the companion's pill, the cursor your pointer rests on, a question or notice, and any hovered mark's dismiss pill.
+    public static func interactiveHitRects(visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, card: CGRect? = nil, marks: [CGRect] = [], padding: CGFloat = 4) -> [CGRect] {
         [interactivePillHitRect(visible: visible, pillRect: pillRect, padding: padding), cursor?.insetBy(dx: -padding, dy: -padding), card].compactMap { $0 }
+            + marks.map { $0.insetBy(dx: -padding, dy: -padding) }
     }
 
     /// Everywhere else a click goes to the window underneath.
-    public static func shouldCaptureMouseEvents(pointer: CGPoint, visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, card: CGRect? = nil, isDraggingPill: Bool) -> Bool {
-        isDraggingPill || interactiveHitRects(visible: visible, pillRect: pillRect, cursor: cursor, card: card).contains { $0.contains(pointer) }
+    public static func shouldCaptureMouseEvents(pointer: CGPoint, visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, card: CGRect? = nil, marks: [CGRect] = [], isDraggingPill: Bool) -> Bool {
+        isDraggingPill || interactiveHitRects(visible: visible, pillRect: pillRect, cursor: cursor, card: card, marks: marks).contains { $0.contains(pointer) }
     }
 
     func rebuild() {
@@ -1345,7 +1346,7 @@ public final class OverlayController {
         let level = isPenOut ? ScreenLayerPanel.onTheSheet : .screenSaver
         for p in panels where p.level != level { p.level = level }
         model.advance(pointer: pointer)
-        let cursor = MainActor.assumeIsolated {
+        let (cursor, markDismissRects): (CGRect?, [CGRect]) = MainActor.assumeIsolated {
             _actorHoverGlance?.panelLevel = NSWindow.Level(rawValue: level.rawValue + 1)
             let pressed = NSEvent.pressedMouseButtons != 0
             screenLayer.step(pointer: pointer, pressed: pressed)
@@ -1362,8 +1363,8 @@ public final class OverlayController {
                 glance.followCursor()
                 glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }
-            // A line may begin on an AI's cursor.
-            return isPenOut ? nil : cursors.takesClicks
+            // A line may begin on an AI's cursor; hovering a mark shows its dismiss button.
+            return (isPenOut ? nil : cursors.takesClicks, isPenOut ? [] : marks.hoveredDismissRects)
         }
         // Safety guard: if the mouse button was released outside our panel, never stay stuck in drag mode.
         if model.isDraggingPill && NSEvent.pressedMouseButtons == 0 {
@@ -1371,9 +1372,9 @@ public final class OverlayController {
         }
         // These take clicks once the pointer reaches them, so drive mode treats them as
         // windows on top even while the panel lets clicks through everywhere else.
-        OwnWindows.setTakingClicks(Self.interactiveHitRects(visible: model.showsPill, pillRect: model.pillRect, cursor: cursor, card: model.cardRect))
+        OwnWindows.setTakingClicks(Self.interactiveHitRects(visible: model.showsPill, pillRect: model.pillRect, cursor: cursor, card: model.cardRect, marks: markDismissRects))
         let captureMouse = Self.shouldCaptureMouseEvents(
-            pointer: pointer, visible: model.showsPill, pillRect: model.pillRect, cursor: cursor, card: model.cardRect, isDraggingPill: model.isDraggingPill
+            pointer: pointer, visible: model.showsPill, pillRect: model.pillRect, cursor: cursor, card: model.cardRect, marks: markDismissRects, isDraggingPill: model.isDraggingPill
         )
         for p in panels where p.ignoresMouseEvents == captureMouse {
             p.ignoresMouseEvents = !captureMouse

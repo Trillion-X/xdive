@@ -554,7 +554,7 @@ final class SoundFeedbackEngine: ObservableObject {
         return send(request)
     }
 
-    /// Plays an event named by its id (open strings, as the daemon sends them).
+    /// Plays an event named by its id (open strings, as the service sends them).
     @discardableResult
     func trigger(eventID: String, contextOverride: SoundCueContext? = nil) -> Bool {
         trigger(SoundCueEventID(eventID), contextOverride: contextOverride)

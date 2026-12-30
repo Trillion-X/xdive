@@ -40,7 +40,7 @@ import Testing
     static func row(_ service: MadeUpService, _ models: SpeechModels? = nil, agreed: Set<String> = []) async throws -> WhoHearsOrSpeaks {
         let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.voice-stack.\(UUID().uuidString)")
         state.consent = Disclosure.Consent(accepted: agreed)
-        let store = VoiceStackStore(daemonBaseURL: service.url)
+        let store = VoiceStackStore(serviceBaseURL: service.url)
         await store.refresh()
         return WhoHearsOrSpeaks(part: .hearing, state: state, store: store, models: models ?? SpeechModels())
     }
@@ -76,7 +76,7 @@ import Testing
     @Test func voiceSettingsFollowTheServiceWhenItMoves() async throws {
         let old = try MadeUpService { _ in (200, Self.answer()) }
         let moved = try MadeUpService { _ in (200, Self.answer(hears: "scribe")) }
-        let store = VoiceStackStore(daemonBaseURL: old.url)
+        let store = VoiceStackStore(serviceBaseURL: old.url)
         await store.refresh()
         store.ownerConnection = { _ in (moved.url, "test-token") }
         await store.refresh()
@@ -436,7 +436,7 @@ import Testing
             postRelease.wait()
             return (200, Self.answer(generation: 3, hears: "mine"))
         }
-        let store = VoiceStackStore(daemonBaseURL: service.url)
+        let store = VoiceStackStore(serviceBaseURL: service.url)
 
         // 1. Stale GET (gen 2) when gen 3 is already held: gen 3 stays.
         store.apply(try Self.snapshot(Self.answer(generation: 3, hears: "scribe")))
@@ -469,7 +469,7 @@ import Testing
             if current == 1 {
                 return (200, Self.answer(generation: 2, hears: "parakeet-tdt-0.6b-v3"))
             }
-            // Generation starts at 1 after a daemon restart too.
+            // Generation starts at 1 after a service restart too.
             return (200, Self.answer(generation: 1, hears: "mine", changedByOther: changeJSON))
         }
         let line1 = try await ActivityLine()
@@ -672,7 +672,7 @@ import Testing
             }
             return (200, restoredJSON)
         }
-        let store = VoiceStackStore(daemonBaseURL: service.url)
+        let store = VoiceStackStore(serviceBaseURL: service.url)
         var liveChanges = 0
         var goesToChanges = 0
         store.onLiveChange = { _ in liveChanges += 1 }

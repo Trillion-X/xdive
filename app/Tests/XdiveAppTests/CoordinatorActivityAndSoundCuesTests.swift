@@ -37,7 +37,7 @@ struct CoordinatorActivityAndSoundCuesTests {
         )
         #expect(state.coordinatorMessages.count == 1)
 
-        // 2. Daemon WS / `refreshCoordinatorMessages` arrives 2.1s later with a DIFFERENT server ID and extra whitespace
+        // 2. Service WS / `refreshCoordinatorMessages` arrives 2.1s later with a DIFFERENT server ID and extra whitespace
         state.recordCoordinatorMessage(
             id: "desk:42",
             role: "assistant",
@@ -114,9 +114,9 @@ struct CoordinatorActivityAndSoundCuesTests {
     // MARK: - 2. Peer Activity Hydration (zero embedded Coordinator working state)
 
     @MainActor
-    @Test func daemonStateHydratesActorsEvenWhenSpeakingFieldIsOmittedAndTracksVerifiedSpeaker() throws {
+    @Test func serviceStateHydratesActorsEvenWhenSpeakingFieldIsOmittedAndTracksVerifiedSpeaker() throws {
         let state = makeIsolatedState()
-        // Regression guard: real daemon listener rows (e.g. `t3-neon-5bab9ceb#neon`) previously
+        // Regression guard: real service listener rows (e.g. `t3-neon-5bab9ceb#neon`) previously
         // omitted `speaking`, causing `ActorSeen` Codable decode to drop ALL 15 live actors!
         let wsStatePayload: [String: Any] = [
             "state": [
@@ -411,7 +411,7 @@ struct CoordinatorActivityAndSoundCuesTests {
     // MARK: - 4. Separate Mic Mute vs AI Voice+SFX Mixer & Non-Jargon Live Tooltip (Phase 2.4)
 
     @MainActor
-    @Test func aMuteThatDidNotReachTheDaemonSaysSoAndGoesBack() async throws {
+    @Test func aMuteThatDidNotReachTheServiceSaysSoAndGoesBack() async throws {
         let suite = "ai.xdive.test.failed-mute"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -419,7 +419,7 @@ struct CoordinatorActivityAndSoundCuesTests {
         let bot = ActorSeen(id: "agent:test-failed-mute", name: "Bo", voice: nil, working_on: nil, speaking: false)
         state.toggleMute(for: bot)
         #expect(state.mutedActorIDs.contains(bot.id))
-        // A test's state cannot reach the daemon. The answer can take a while on a busy Mac.
+        // A test's state cannot reach the service. The answer can take a while on a busy Mac.
         for _ in 0..<500 where state.openInToast == nil { try await Task.sleep(for: .milliseconds(20)) }
         #expect(!state.mutedActorIDs.contains(bot.id))
         #expect(state.openInToast == "Couldn't mute Bo. Try again.")

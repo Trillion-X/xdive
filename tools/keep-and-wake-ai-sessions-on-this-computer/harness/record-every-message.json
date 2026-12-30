@@ -398,7 +398,7 @@
           "is": "0"
         }
       ],
-      "awaits_transcript_why": "Claude Code's daemon runs a background job with CLAUDE_CODE_SESSION_ATTENDED=0 (the daemon sets it, no launcher does). The prompt hook can fire before the transcript row that says sessionKind bg exists, so until that row is read the prompt is not sent as the person's words.",
+      "awaits_transcript_why": "Claude Code's service runs a background job with CLAUDE_CODE_SESSION_ATTENDED=0 (the service sets it, no launcher does). The prompt hook can fire before the transcript row that says sessionKind bg exists, so until that row is read the prompt is not sent as the person's words.",
       "awaits_transcript_when_session": [
         {
           "path": [
@@ -407,7 +407,7 @@
           "is": "bg"
         }
       ],
-      "awaits_transcript_when_session_why": "Not every background job runs under the daemon's variable, and its scheduled wakeups reach the prompt hook marked as typed. A session whose transcript rows Claude Code marks sessionKind bg is another AI's job, so a prompt in it is only ever kept from its transcript row, which says who wrote it.",
+      "awaits_transcript_when_session_why": "Not every background job runs under the service's variable, and its scheduled wakeups reach the prompt hook marked as typed. A session whose transcript rows Claude Code marks sessionKind bg is another AI's job, so a prompt in it is only ever kept from its transcript row, which says who wrote it.",
       "messages": [
         {
           "speaker": "generated context",

@@ -38,7 +38,7 @@ open:
 	open app/build/xdive.app
 
 brain:
-	app/build/xdive.app/Contents/MacOS/xdive-daemon serve --port 8765
+	app/build/xdive.app/Contents/MacOS/xdive-service serve --port 8765
 
 # The app writes readiness.json: each permission, and a plain line for each problem.
 doctor:
@@ -114,7 +114,7 @@ ci-python: tools-python
 # The service's own tests, with the engines it loads. What needs macOS or a model says so beside its test.
 ci-service:
 	scripts/build_native_engines.sh --for-tests
-	cd crates/xdive-daemon && cargo test --locked --no-fail-fast
+	cd crates/xdive-service && cargo test --locked --no-fail-fast
 
 # A bare @State attribute fails to build with the macOS 27 SDK under Command
 # Line Tools (it is a macro there whose plugin ships only with Xcode, #386).
@@ -137,10 +137,10 @@ ci-secrets: tools-gitleaks
 
 # Known vulnerabilities: the CI tools' lock, then the Rust service's RustSec
 # advisories, licenses and sources with cargo-deny (scripts/ci/deny.toml; the
-# crate is crates/xdive-daemon).
+# crate is crates/xdive-service).
 ci-deps: tools-python tools-cargo-deny
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
-	$(TOOLS_BIN)/cargo-deny --manifest-path crates/xdive-daemon/Cargo.toml --config scripts/ci/deny.toml --locked check
+	$(TOOLS_BIN)/cargo-deny --manifest-path crates/xdive-service/Cargo.toml --config scripts/ci/deny.toml --locked check
 
 # Workflows: actionlint, zizmor, and our policy (no pull_request_target,
 # actions pinned by commit, read-only token by default, a timeout on every

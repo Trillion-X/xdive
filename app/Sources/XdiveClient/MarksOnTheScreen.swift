@@ -12,22 +12,28 @@ extension ClientSession {
         send(EventType.commandResults, CommandResults(results: [CommandResult(cmdID: cmdID, ok: ok, at: clock.now(), observed: try? JSONValue.from(observed))]))
     }
 
-    /// `mark.show`: each spot is checked off the main thread, then the answer goes out, then the marks are drawn.
+    /// `mark.show`: each spot is checked off the main thread, registered in `LiveMarks` first so the renderer owns the
+    /// visible result, and only then answered with truthful `painted` vs `accepted` vs `unavailable` outcomes.
     func showMarks(_ m: MarkShow) {
         guard seenCmds.take(m.cmd_id) else {
             events.log("cmd \(m.cmd_id): delivered again, not run")
             return
         }
-        // A program without a screen: every mark is ok, and nothing is drawn. So nothing is covered either.
+        // Without a screen overlay, nothing can be painted: fail truthfully instead of returning fake success.
         guard let o = overlay else {
-            answer(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: $0.kind != .cover, why: $0.kind == .cover ? "seen" : nil) }, cleared: nil))
+            answer(m.cmd_id, MarkResult(marks: m.marks.map {
+                MarkOutcome(id: $0.id, ok: false, why: $0.kind == .cover ? "seen" : "no_overlay", state: "unavailable")
+            }, cleared: nil))
             return
         }
         if o.screenLayer.isPaused {
-            answer(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: false, why: "paused") }, cleared: nil))
+            answer(m.cmd_id, MarkResult(marks: m.marks.map {
+                MarkOutcome(id: $0.id, ok: false, why: "paused", state: "unavailable")
+            }, cleared: nil))
             return
         }
         let mapping = latest ?? Displays.mapping(for: ownDisplay)
+        let displayID = ownDisplay.id
         let requests = m.marks.map { mark in
             MarkRequest(mark: mark, by: m.by, at: (mark.at ?? []).map { markSource($0, mapping) }, to: mark.to.map { markSource($0, mapping) })
         }
@@ -37,8 +43,30 @@ extension ClientSession {
             self.hideCovered(requests.map { self.checkMark($0, sight: sight) }) { checked in
                 MainActor.assumeIsolated { () -> Void in
                     let isSeen = o.things.shows(m.by)
-                    self.answer(m.cmd_id, MarkResult(marks: checked.map { isSeen ? $0.0 : MarkOutcome(id: $0.0.id, ok: false, why: "hidden") }, cleared: nil))
-                    if isSeen { o.marks.show(checked.compactMap { $0.1 }, around: around, now: BuddyModel.now) }
+                    let now = BuddyModel.now
+                    if isSeen {
+                        o.marks.show(checked.compactMap { $0.1 }, around: around, now: now)
+                        o.marks.step(now: now)
+                    }
+                    let shownByID = Dictionary(uniqueKeysWithValues: o.marks.shown.map { ($0.id, $0) })
+                    let outcomes: [MarkOutcome] = checked.map { outcome, newMark in
+                        guard isSeen else {
+                            return MarkOutcome(id: outcome.id, ok: false, why: "hidden", state: "unavailable")
+                        }
+                        guard outcome.ok, let newMark else {
+                            return MarkOutcome(id: outcome.id, ok: false, why: outcome.why, spot: outcome.spot, state: "refused")
+                        }
+                        let live = shownByID[outcome.id]
+                        let isPainted = live.map { $0.opacity > 0 || $0.drawn > 0 } ?? false
+                        return MarkOutcome(
+                            id: outcome.id,
+                            ok: true,
+                            state: isPainted ? "painted" : "accepted",
+                            display: displayID,
+                            seconds: newMark.seconds
+                        )
+                    }
+                    self.answer(m.cmd_id, MarkResult(marks: outcomes, cleared: nil))
                 }
             }
         }

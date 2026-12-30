@@ -12,7 +12,7 @@ import XdiveCore
 
     init(layer: ScreenLayerHostController) {
         self.layer = layer
-        port = ScreenLayerHostController.daemonURL().port ?? 80
+        port = ScreenLayerHostController.serviceURL().port ?? 80
     }
 
     static func sincePress() -> Double {

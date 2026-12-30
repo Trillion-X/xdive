@@ -10,7 +10,7 @@ import struct XdiveRoomKit.RoomPersonKey
 @testable import XdiveClient
 
 /// The real way, there and back: two services in two throwaway homes on two ports, two of the app's own rooms joined through
-/// the real server with real sealed connections, and the real stage on both sides. Runs when `XDIVE_TEST_DAEMON` names the
+/// the real server with real sealed connections, and the real stage on both sides. Runs when `XDIVE_TEST_SERVICE` names the
 /// service's program. No window is on a display, and sounds are only written down.
 @Suite(.serialized) @MainActor struct MomentsBetweenTwoMacsTests {
     /// Shares a screen that never changes, so that nothing of the display is recorded.
@@ -37,14 +37,14 @@ import struct XdiveRoomKit.RoomPersonKey
         private let service = Process()
         private var heard: URLSessionWebSocketTask?
 
-        init(_ name: String, daemon: String, port: Int, on place: CGRect? = nil) throws {
+        init(_ name: String, service executable: String, port: Int, on place: CGRect? = nil) throws {
             home = FileManager.default.temporaryDirectory.appendingPathComponent("two-macs-\(name)-\(UUID().uuidString.prefix(6))")
             try FileManager.default.createDirectory(at: home.appendingPathComponent(".xdive"), withIntermediateDirectories: true)
             // A path for a socket is at most 104 letters.
             let socket = "/tmp/two-macs-\(UUID().uuidString.prefix(8)).sock"
-            service.executableURL = URL(fileURLWithPath: daemon)
+            service.executableURL = URL(fileURLWithPath: executable)
             service.arguments = ["--socket", socket, "--http-host", "127.0.0.1", "--http-port", "\(port)", "--no-native-engines"]
-            service.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "XDIVE_SKIP_URL_FILE": "1", "TMPDIR": NSTemporaryDirectory()]
+            service.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "XDIVE_SKIP_URL_FILE": "1", "XDIVE_VOICE_MUTE_LOCAL_TTS": "1", "TMPDIR": NSTemporaryDirectory()]
             service.currentDirectoryURL = home
             service.standardOutput = FileHandle.nullDevice
             service.standardError = FileHandle.nullDevice
@@ -171,11 +171,11 @@ import struct XdiveRoomKit.RoomPersonKey
     }
 
     @Test func aMomentGoesThereAndOneComesBack() async throws {
-        guard let daemon = ProcessInfo.processInfo.environment["XDIVE_TEST_DAEMON"], FileManager.default.isExecutableFile(atPath: daemon) else { return }
+        guard let service = ProcessInfo.processInfo.environment["XDIVE_TEST_SERVICE"], FileManager.default.isExecutableFile(atPath: service) else { return }
         let port = Self.freePort()
         let server = try relay(port)
         defer { server.terminate() }
-        let juno = try Mac("juno", daemon: daemon, port: Self.freePort()), maya = try Mac("maya", daemon: daemon, port: Self.freePort())
+        let juno = try Mac("juno", service: service, port: Self.freePort()), maya = try Mac("maya", service: service, port: Self.freePort())
         defer { juno.close(); maya.close() }
 
         let link = try await open(juno, port)
@@ -271,11 +271,11 @@ import struct XdiveRoomKit.RoomPersonKey
     /// and presses what a person would press. Runs only when `XDIVE_TWO_MACS` names the folder.
     @Test func aFriendOnAnotherComputerGetsItAndSendsOneBack() async throws {
         let around = ProcessInfo.processInfo.environment
-        guard let folder = around["XDIVE_TWO_MACS"], let daemon = around["XDIVE_TEST_DAEMON"] else { return }
+        guard let folder = around["XDIVE_TWO_MACS"], let service = around["XDIVE_TEST_SERVICE"] else { return }
         let port = 47_831
         let server = try relay(port)
         defer { server.terminate() }
-        let juno = try Mac("juno", daemon: daemon, port: Self.freePort())
+        let juno = try Mac("juno", service: service, port: Self.freePort())
         defer { juno.close() }
         let link = try await open(juno, port), file = URL(fileURLWithPath: folder).appendingPathComponent("link")
         let words = "http://127.0.0.1:\(port)/r/\(link.roomID)#t=\(link.token)&k=\(link.keyBase64URL)&f=\(link.hostFingerprint ?? "")"
@@ -476,14 +476,14 @@ import struct XdiveRoomKit.RoomPersonKey
     /// `sea-pong` where nobody sees it.
     @Test func aGameFromTheClickOnAFaceToItsEnd() async throws {
         let around = ProcessInfo.processInfo.environment
-        guard let daemon = around["XDIVE_TEST_DAEMON"], FileManager.default.isExecutableFile(atPath: daemon) else { return }
+        guard let service = around["XDIVE_TEST_SERVICE"], FileManager.default.isExecutableFile(atPath: service) else { return }
         let desk = Desk(), port = Self.freePort()
         defer { desk?.close() }
         desk.map { $0.ground("Juno’s Mac", $0.left, [.indigo, .cyan]) }
         desk.map { $0.ground("Maya’s Mac", $0.right, [.purple, .orange]) }
         let server = try relay(port)
         defer { server.terminate() }
-        let juno = try Mac("juno", daemon: daemon, port: Self.freePort(), on: desk?.left), maya = try Mac("maya", daemon: daemon, port: Self.freePort(), on: desk?.right)
+        let juno = try Mac("juno", service: service, port: Self.freePort(), on: desk?.left), maya = try Mac("maya", service: service, port: Self.freePort(), on: desk?.right)
         defer { juno.close(); maya.close() }
         let link = try await open(juno, port)
         maya.room.join(link) { _ in }
@@ -600,12 +600,12 @@ import struct XdiveRoomKit.RoomPersonKey
     /// named by the clock. On a desk Maya's browser stands beside Juno's screen, and one film shows both.
     @Test func aGameWithAFriendInABrowserOnAnotherComputer() async throws {
         let around = ProcessInfo.processInfo.environment
-        guard let folder = around["XDIVE_GAME_TWO_MACS"].map({ URL(fileURLWithPath: $0) }), let daemon = around["XDIVE_TEST_DAEMON"] else { return }
+        guard let folder = around["XDIVE_GAME_TWO_MACS"].map({ URL(fileURLWithPath: $0) }), let service = around["XDIVE_TEST_SERVICE"] else { return }
         let port = 47_831, desk = Desk(), said = Heard()
         defer { desk?.close() }
         let server = try relay(port)
         defer { server.terminate() }
-        let juno = try Mac("juno", daemon: daemon, port: Self.freePort(), on: desk?.left)
+        let juno = try Mac("juno", service: service, port: Self.freePort(), on: desk?.left)
         defer { juno.close() }
         said.listen(to: juno)
         if let desk {

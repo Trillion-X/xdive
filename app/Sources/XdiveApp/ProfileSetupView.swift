@@ -2656,7 +2656,7 @@ struct CustomGesturesSetupSheet: View {
         _session = StateObject(wrappedValue: GestureWalkthroughSession(
             triggers: controller.triggers,
             soundLesson: controller.soundLesson,
-            askDaemon: controller.walkthroughTransport,
+            askService: controller.walkthroughTransport,
             listenMic: controller.walkthroughMicListen
         ))
     }

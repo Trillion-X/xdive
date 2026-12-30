@@ -623,7 +623,7 @@ pub fn store_compiled(policy: CompiledPolicy) -> Arc<CompiledPolicy> {
     let id = policy.policy_id.clone();
     let arc = Arc::new(policy);
     if let Ok(mut guard) = policy_store().lock() {
-        // Bound cache size cleanly so long-lived daemons never leak unbounded compiled policies.
+        // Bound cache size cleanly so long-lived services never leak unbounded compiled policies.
         if guard.len() > 256 {
             guard.clear();
         }

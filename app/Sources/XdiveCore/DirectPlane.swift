@@ -367,10 +367,10 @@ public struct CompiledBinding: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// Daemon-granted authority. Never part of CompiledBindingsDocument or CompiledBindingStore.
+/// Service-granted authority. Never part of CompiledBindingsDocument or CompiledBindingStore.
 public struct CompiledLease: Decodable, Equatable, Sendable {
     public let leaseID: String
-    public let epoch: UInt64
+    public let round: UInt64
     public let generation: UInt64
     public let actor: String
     public let track: String
@@ -388,7 +388,7 @@ public struct CompiledLease: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case leaseID = "lease_id"
-        case epoch, generation, actor, track, surface, resource, phases, basis, transfer
+        case round, generation, actor, track, surface, resource, phases, basis, transfer
         case activityRef = "activity_ref"
         case grantRevision = "grant_revision"
         case expiresMs = "expires_ms"
@@ -398,13 +398,13 @@ public struct CompiledLease: Decodable, Equatable, Sendable {
     }
 
     public init(
-        leaseID: String, epoch: UInt64, generation: UInt64, actor: String, track: String,
+        leaseID: String, round: UInt64, generation: UInt64, actor: String, track: String,
         activityRef: String, surface: String, grantRevision: UInt64, resource: String,
         expiresMs: Double, sourceFeature: String, targetAction: String, phases: [String],
         basis: [String], transfer: CompiledBindingTransfer = .init(), windowBundleFilter: String? = nil
     ) {
         self.leaseID = leaseID
-        self.epoch = epoch
+        self.round = round
         self.generation = generation
         self.actor = actor
         self.track = track
@@ -437,13 +437,13 @@ public struct CompiledLeasesSnapshot: Decodable, Equatable, Sendable {
     public static let schemaVersion = "compiled_leases.v1"
 
     public let schema: String
-    public let epoch: UInt64
+    public let round: UInt64
     public let generation: UInt64
     public let leases: [CompiledLease]
 
-    public init(schema: String = schemaVersion, epoch: UInt64, generation: UInt64, leases: [CompiledLease]) {
+    public init(schema: String = schemaVersion, round: UInt64, generation: UInt64, leases: [CompiledLease]) {
         self.schema = schema
-        self.epoch = epoch
+        self.round = round
         self.generation = generation
         self.leases = leases
     }

@@ -276,8 +276,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Pure-Rust UTC ISO-8601 formatter (`YYYY-MM-DDTHH:MM:SSZ`) from Unix epoch seconds.
-pub fn format_utc_iso8601(epoch_s: u64) -> String {
-    let secs = epoch_s as i64;
+pub fn format_utc_iso8601(unix_seconds: u64) -> String {
+    let secs = unix_seconds as i64;
     let days = secs.div_euclid(86_400);
     let sod = secs.rem_euclid(86_400);
     let hour = sod / 3600;
@@ -370,13 +370,13 @@ pub fn build_edit_recipe_sfx_cues(
             )
         })?;
         let out_sha = sha256_hex(recipe_txt.as_bytes());
-        let epoch_s = SystemTime::now()
+        let unix_seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let provenance: Value = json!({
             "tool": cfg.edit_recipe_cue.provenance_tool,
-            "made_at": format_utc_iso8601(epoch_s),
+            "made_at": format_utc_iso8601(unix_seconds),
             "output_path": rp.display().to_string(),
             "output_sha256": out_sha,
             "inputs": [{"path": src.display().to_string(), "sha256": src_sha}],

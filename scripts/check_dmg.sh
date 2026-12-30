@@ -1,6 +1,6 @@
 #!/bin/sh
-# Prove an xdive.dmg works on this Mac using the pure-Rust xdive-daemon layout:
-# mount it read-only, verify xdive + xdive-daemon binaries, strict codesign,
+# Prove an xdive.dmg works on this Mac using the pure-Rust xdive-service layout:
+# mount it read-only, verify xdive + xdive-service binaries, strict codesign,
 # bundle metadata & entitlements, zero build/home path leaks, and run the
 # app's own self-test from the mounted volume with a minimal PATH.
 #
@@ -48,9 +48,11 @@ APP="$MNT/xdive.app"
 HELPER_APP="$MNT/Copy AI Setup Prompt.app"
 PROMPT_TXT="$MNT/AI Setup Prompt.txt"
 APP_BIN="$APP/Contents/MacOS/xdive"
-DAEMON_BIN="$APP/Contents/MacOS/xdive-daemon"
+SERVICE_BIN="$APP/Contents/MacOS/xdive-service"
 [ -x "$APP_BIN" ] || fail "no xdive binary at $APP_BIN"
-[ -x "$DAEMON_BIN" ] || fail "no bundled pure-Rust xdive-daemon at $DAEMON_BIN"
+[ -x "$SERVICE_BIN" ] || fail "no bundled pure-Rust xdive-service at $SERVICE_BIN"
+# OP-W5 one-release compatibility for MCP registrations made before the rename.
+[ "$(readlink "${SERVICE_BIN%/*}/xdive-daemon")" = xdive-service ] || fail "missing MCP compatibility link"
 [ ! -e "$APP/Contents/Resources/brain/python" ] || fail "retired Python bundle present at $APP/Contents/Resources/brain/python"
 [ ! -e "$APP/Contents/Resources/brain/src" ] || fail "retired Python src present at $APP/Contents/Resources/brain/src"
 codesign --verify --strict --deep "$APP" || fail "the app's signature does not verify"
@@ -84,14 +86,14 @@ fi
 echo "== the frameworks xdive needs are inside, with their licences"
 # These are opened at runtime, so otool on the executable cannot find them.
 team_of() { codesign -dv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p'; }
-DAEMON_TEAM="$(team_of "$DAEMON_BIN")"
-[ -n "$DAEMON_TEAM" ] || fail "could not read the service signature"
+SERVICE_TEAM="$(team_of "$SERVICE_BIN")"
+[ -n "$SERVICE_TEAM" ] || fail "could not read the service signature"
 for index in 0 1; do
   member="$(plutil -extract "$index.member" raw -o - "$ROOT/scripts/voice-runtime.lock.json")"
   lib="$APP/Contents/Frameworks/${member##*/}"
   [ -f "$lib" ] && [ ! -L "$lib" ] || fail "missing bundled voice library: $lib"
   codesign --verify --strict "$lib" || fail "invalid voice library signature: $lib"
-  [ "$(team_of "$lib")" = "$DAEMON_TEAM" ] || fail "voice library and service have different signing teams: $lib"
+  [ "$(team_of "$lib")" = "$SERVICE_TEAM" ] || fail "voice library and service have different signing teams: $lib"
 done
 cmp -s "$ROOT/app/licences/LiteRT.txt" "$APP/Contents/Resources/licences/LiteRT.txt" || fail "missing or incorrect voice runtime licence"
 NEEDS="$(otool -L "$APP_BIN" | sed -n 's|^[[:space:]]*@rpath/\([^/ ]*\)\.framework/.*|\1|p')"
@@ -138,12 +140,12 @@ if env -i PATH="$CLEAN_PATH" /bin/sh -c 'command -v python3 || command -v python
 fi
 echo "   none"
 
-echo "== pure-Rust xdive-daemon --version (clean PATH, no audio/network/UI)"
-DAEMON_VER="$(env -i HOME="$HOME" PATH="$CLEAN_PATH" "$DAEMON_BIN" --version)"
-[ -n "$DAEMON_VER" ] || fail "xdive-daemon --version produced empty output"
+echo "== pure-Rust xdive-service --version (clean PATH, no audio/network/UI)"
+SERVICE_VER="$(env -i HOME="$HOME" PATH="$CLEAN_PATH" "$SERVICE_BIN" --version)"
+[ -n "$SERVICE_VER" ] || fail "xdive-service --version produced empty output"
 env -i PATH="$CLEAN_PATH" "$APP/Contents/MacOS/xdive-voice" voices | grep -q record:voice:kokoro-af_heart ||
   fail "the app has no working voice at Contents/MacOS/xdive-voice"
-echo "   $DAEMON_VER"
+echo "   $SERVICE_VER"
 
 if [ "$RUN_SELF_TEST" = 1 ]; then
   echo "== xdive --self-test (only its own service before the yes > a session after it)"
@@ -167,13 +169,13 @@ if [ "$RUN_SELF_TEST" = 1 ]; then
     d="$(dirname -- "$1")"
     if [ -d "$d" ]; then printf '%s/%s\n' "$(cd "$d" && pwd -P)" "$(basename -- "$1")"; else printf '%s\n' "$1"; fi
   }
-  DAEMON_R="$(resolve "$DAEMON_BIN")"
+  SERVICE_R="$(resolve "$SERVICE_BIN")"
 
   [ "$GATE" = "true" ] || fail "something connected before the disclosure was accepted"
-  [ "$BUNDLED" = "true" ] && [ "$(resolve "$EXE")" = "$DAEMON_R" ] || fail "the app did not start its bundled xdive-daemon (got: $EXE)"
+  [ "$BUNDLED" = "true" ] && [ "$(resolve "$EXE")" = "$SERVICE_R" ] || fail "the app did not start its bundled xdive-service (got: $EXE)"
   [ "$OK" = "true" ] || fail "no session opened: $SESSION"
   echo "PASS ($OUT)"
 else
-  # Note: live `xdive --self-test` is opt-in (--self-test) because xdive-daemon initializes the audio/voice pipeline.
+  # Note: live `xdive --self-test` is opt-in (--self-test) because xdive-service initializes the audio/voice pipeline.
   echo "PASS ($DMG)"
 fi

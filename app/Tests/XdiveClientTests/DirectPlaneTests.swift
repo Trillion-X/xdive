@@ -155,14 +155,14 @@ import XdiveCore
     }
 
     private func lease(id: String = "lease-a", generation: UInt64 = 1, expires: Double = 1_200) -> CompiledLease {
-        CompiledLease(leaseID: id, epoch: 1, generation: generation, actor: "person", track: "cam",
+        CompiledLease(leaseID: id, round: 1, generation: generation, actor: "person", track: "cam",
                       activityRef: "a", surface: "display", grantRevision: 1, resource: "primary-pointer",
                       expiresMs: expires, sourceFeature: "hand.pinch", targetAction: "os.pointer_click_drag",
                       phases: ["down", "drag", "up"], basis: ["cam/1"])
     }
 
     private func snapshot(_ grant: CompiledLease) -> CompiledLeasesSnapshot {
-        CompiledLeasesSnapshot(epoch: grant.epoch, generation: grant.generation, leases: [grant])
+        CompiledLeasesSnapshot(round: grant.round, generation: grant.generation, leases: [grant])
     }
 
     private func box(clock: Clock, recorder: Recorder) -> DirectPlaneRuntime.HotBox {
@@ -289,8 +289,8 @@ import XdiveCore
 
     @Test func leaseWireShapeAndOlderTransferDefaults() throws {
         let data = Data("""
-        {"schema":"compiled_leases.v1","epoch":1,"generation":2,"leases":[
-          {"lease_id":"test","epoch":1,"generation":2,"actor":"person","track":"cam","activity_ref":"a",
+        {"schema":"compiled_leases.v1","round":1,"generation":2,"leases":[
+          {"lease_id":"test","round":1,"generation":2,"actor":"person","track":"cam","activity_ref":"a",
            "surface":"display","grant_revision":7,"resource":"pointer","expires_ms":1750,
            "source_feature":"hand.index_tip","target_action":"os.pointer_move","phases":["move"],"basis":["cam/42"],
            "transfer":{"gain":1.4},"window_bundle_filter":"org.example"}

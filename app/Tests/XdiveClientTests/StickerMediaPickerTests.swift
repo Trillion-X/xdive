@@ -7,7 +7,7 @@ import Testing
     @MainActor
     @Test func switchingTabsAndSearchingClearsStaleTilesAndShowsLoadingThenEmpty() async throws {
         var respondEmpty = false
-        let model = StickerMediaPickerModel(daemonBaseURL: "http://127.0.0.1:8765") { url in
+        let model = StickerMediaPickerModel(serviceBaseURL: "http://127.0.0.1:8765") { url in
             let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
             let kind = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "kind" })?.value ?? "gif"

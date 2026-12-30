@@ -22,7 +22,7 @@ struct CoordinatorPopoverDecisionsTests {
     }
 
     @Test func decodesWrappedAndUnwrappedDecisionsPayloadsAndFiltersResolvedItems() throws {
-        // 1. Wrapped daemon shape (`{"ok": true, "decisions": [...]}`)
+        // 1. Wrapped service shape (`{"ok": true, "decisions": [...]}`)
         let wrappedJSON = """
         {
           "ok": true,

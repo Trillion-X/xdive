@@ -254,7 +254,7 @@ import Testing
         #expect(model.hears?.reach == .noAnswer && model.hears?.onCursor == "Not answering")
         #expect(model.spoken?.missed == "Ada didn't answer.")
 
-        // Daemon reports `can_hear == false` (not resting) -> never falsely claims "Hears you".
+        // Service reports `can_hear == false` (not resting) -> never falsely claims "Hears you".
         stage.deliver(ok: true)
         state.actors[0].canHear = false
         state.showWhoHears()

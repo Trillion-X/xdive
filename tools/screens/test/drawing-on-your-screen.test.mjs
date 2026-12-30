@@ -649,11 +649,11 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     assert.deepEqual([await corner(picture), (await corner(clear))[3]], [[255, 255, 255, 255], 0], 'once on white, once on nothing');
 
     await panel.page.evaluate((id) => window.xdiveLayerBridge.given(id, { id: 'juno', name: 'Juno', face: '' }), id);
-    assert.equal(await panel.page.textContent(byId('give-drawing')), 'Juno has it');
+    assert.equal(await panel.page.textContent(byId('give-drawing')), 'Sent to Juno');
     assert.equal(await panel.state(() => window.xdiveLayerBridge.getState().items[0].data.to_actor_id), 'juno');
     await panel.take('brush');
     await panel.stroke([500, 200], [700, 200]);
-    assert.equal(await panel.page.textContent(byId('give-drawing')), 'Make this', 'you drew on, so there is something new');
+    assert.equal(await panel.page.textContent(byId('give-drawing')), 'Send drawing', 'you drew on, so there is something new');
     const next = await panel.state(() => window.xdiveLayerBridge.drawing());
     assert.ok(next.id !== id && next.place.x > 450, 'and only that');
     await panel.close();

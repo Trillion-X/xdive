@@ -749,7 +749,7 @@ mod tests {
         assert_eq!(click_out["result"]["pressed"], false);
         assert_eq!(click_out["result"]["reason"], "ax_backend_unattached");
 
-        let ts = parse_timestamp_epoch(Some(&Value::String("2026-12-20T12:00:00".to_string())), Some(0.0));
+        let ts = parse_unix_seconds(Some(&Value::String("2026-12-20T12:00:00".to_string())), Some(0.0));
         assert!(ts > 1_700_000_000.0);
 
         let mut bcfg = BargeInConfig::load_default().unwrap();

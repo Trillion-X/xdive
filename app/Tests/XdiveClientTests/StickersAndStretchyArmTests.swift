@@ -507,7 +507,7 @@ struct StickersAndStretchyArmTests {
 
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let picker = StickerGifMemePickerView(
-                daemonBaseURL: "http://127.0.0.1:8765",
+                serviceBaseURL: "http://127.0.0.1:8765",
                 onSelectSticker: { _ in },
                 onSelectRemoteMedia: { _ in }
             )
@@ -546,7 +546,7 @@ struct StickersAndStretchyArmTests {
 
     @Test("A pushed sticker row is taken, and removing, moving and resizing it hit the service's REST endpoints")
     @MainActor
-    func directStickerDeleteMoveResizeAndDaemonSync() async throws {
+    func directStickerDeleteMoveResizeAndServiceSync() async throws {
         var recordedRequests: [(method: String, url: String, body: [String: Any]?)] = []
 
         let pushed: [[String: Any]] = [
@@ -576,7 +576,7 @@ struct StickersAndStretchyArmTests {
         ]
 
         let controller = StickerDirectOverlayController(
-            daemonBaseURL: "http://127.0.0.1:8765",
+            serviceBaseURL: "http://127.0.0.1:8765",
             transport: { req in
                 let parsedBody = req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 recordedRequests.append((
@@ -602,8 +602,8 @@ struct StickersAndStretchyArmTests {
         #expect(synced.size == CGSize(width: 200, height: 150))
 
         // 2. Direct drag-move updates locally and posts action=move to /api/items
-        controller.moveSticker(id: "meme:agent/42", to: CGPoint(x: 410, y: 260), commitToDaemon: false)
-        await controller.sendMoveToDaemon(id: "meme:agent/42", origin: CGPoint(x: 410, y: 260))
+        controller.moveSticker(id: "meme:agent/42", to: CGPoint(x: 410, y: 260), commitToService: false)
+        await controller.sendMoveToService(id: "meme:agent/42", origin: CGPoint(x: 410, y: 260))
         #expect(controller.stickers.first?.origin == CGPoint(x: 410, y: 260))
         let moveReq = try #require(recordedRequests.last)
         #expect(moveReq.method == "POST")
@@ -612,8 +612,8 @@ struct StickersAndStretchyArmTests {
         #expect(moveReq.body?["id"] as? String == "meme:agent/42")
 
         // 3. Direct resize updates locally and posts action=resize to /api/items
-        controller.resizeSticker(id: "meme:agent/42", to: CGSize(width: 240, height: 180), commitToDaemon: false)
-        await controller.sendResizeToDaemon(id: "meme:agent/42", size: CGSize(width: 240, height: 180))
+        controller.resizeSticker(id: "meme:agent/42", to: CGSize(width: 240, height: 180), commitToService: false)
+        await controller.sendResizeToService(id: "meme:agent/42", size: CGSize(width: 240, height: 180))
         #expect(controller.stickers.first?.size == CGSize(width: 240, height: 180))
         let resizeReq = try #require(recordedRequests.last)
         #expect(resizeReq.method == "POST")

@@ -137,7 +137,7 @@ pub trait WatchStore: Send + Sync {
     fn last_seq(&self) -> i64;
 }
 
-/// Thread-safe in-memory watch event store for standalone & embedded daemon use.
+/// Thread-safe in-memory watch event store for standalone & embedded service use.
 #[derive(Debug, Default)]
 pub struct InMemoryWatchStore {
     events: RwLock<Vec<WatchEvent>>,
