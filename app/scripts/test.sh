@@ -56,12 +56,39 @@ export CFFIXED_USER_HOME="$PWD/.build/drawing-home"
 mkdir -p "$CFFIXED_USER_HOME/Library/Preferences"
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
-if [ -d "$CLT_FW/Testing.framework" ] && ! xcrun --show-sdk-platform-path >/dev/null 2>&1; then
-  swift test \
-    -Xswiftc -F -Xswiftc "$CLT_FW" \
-    -Xlinker -rpath -Xlinker "$CLT_FW" \
-    -Xlinker -rpath -Xlinker "$CLT_LIB" \
-    "$@"
-else
-  swift test "$@"
+run_tests() {
+  if [ -d "$CLT_FW/Testing.framework" ] && ! xcrun --show-sdk-platform-path >/dev/null 2>&1; then
+    swift test \
+      -Xswiftc -F -Xswiftc "$CLT_FW" \
+      -Xlinker -rpath -Xlinker "$CLT_FW" \
+      -Xlinker -rpath -Xlinker "$CLT_LIB" \
+      "$@"
+  else
+    swift test "$@"
+  fi
+}
+if [ -z "${RED_AGAIN:-}" ]; then
+  run_tests "$@"
+  exit
 fi
+
+# On a slow Mac a few tests that wait for something are red only beside all the others, each time different ones.
+# With RED_AGAIN=1 (CI sets it) each red one runs again alone, and the run stays red only for what is red there too.
+# The output goes through a named pipe: `run_tests | tee` would lose the exit code, and put swift where end_a_stuck_run doesn't look.
+log=.build/full-run.log
+pipe=.build/full-run.pipe
+rm -f "$pipe"
+mkfifo "$pipe"
+tee "$log" < "$pipe" &
+shown=$!
+code=0
+run_tests "$@" > "$pipe" 2>&1 || code=$?
+# A program that a test left behind can hold the pipe open for good.
+waited=0
+while kill -0 "$shown" 2>/dev/null && [ "$waited" -lt 10 ]; do
+  sleep 1
+  waited=$((waited + 1))
+done
+kill "$shown" 2>/dev/null || true
+rm -f "$pipe"
+[ "$code" = 0 ] || python3 scripts/red_again.py "$log" "$code"

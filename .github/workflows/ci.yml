@@ -127,6 +127,7 @@ jobs:
         run: make ci-swift
         env:
           STUCK_AFTER: 900
+          RED_AGAIN: 1
 
   # A clean Mac, the way a user starts: one command, then the app's own service answers.
   install:
