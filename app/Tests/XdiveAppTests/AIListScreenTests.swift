@@ -646,6 +646,36 @@ extension ActorListScrollTests {
         }
     }
 
+    /// New chats sorted into folders, to look at: what xDive did with its way back, the chats that wait, and inside that folder.
+    @Test(.enabled(if: EveryScreenPictures.folder != nil, "Draws only when XDIVE_SHOTS names a folder")) func sortedChatsInPictures() async throws {
+        for dark in [false, true] {
+            let ground = dark ? "dark" : "light", stage = try await Stage(Made.ais(9), dark: dark)
+            defer { stage.close() }
+            var waiting = ""
+            for (name, who) in [("Website", [0, 2, 5]), ("Launch", [1, 6]), ("Not sorted yet", [3, 8])] {
+                let before = Set(stage.list.arrangement.rows.map(\.id))
+                stage.list.group(who.map(key))
+                await stage.list.settled()
+                waiting = try #require(stage.list.arrangement.rows.first { $0.isGroup && !before.contains($0.id) }?.id)
+                stage.list.rename(waiting, name)
+                await stage.list.settled()
+            }
+            stage.list.heardGap(["type": "lists:gap_detected", "list": "ais-main", "open_count": 2, "unsorted_group_id": waiting, "sorting_on": true])
+            stage.list.heard(["type": "lists:changed", "step": 90, "by": "xDive", "says": "xDive sorted 3 chats", "rows": [["list": "ais-main"]]])
+            func look(_ name: String) async throws {
+                try await stage.wait(700)
+                try EveryScreenPictures().save(try #require(stage.window.contentView), "sorted-chats--\(name)--\(ground)")
+            }
+            try await look("done")
+            stage.state.setPopoverOpen(false)
+            stage.state.setPopoverOpen(true)
+            await stage.list.settled()
+            try await look("waiting")
+            stage.list.press(group: waiting)
+            try await look("inside")
+        }
+    }
+
     /// Whoever they count on stands there while the program is closed, and hears them like anybody else.
     @Test func whoeverSleepsIsThereAndHearsThem() async throws {
         var ais = Made.ais(6)
