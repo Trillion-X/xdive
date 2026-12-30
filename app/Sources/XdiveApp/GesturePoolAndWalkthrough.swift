@@ -311,7 +311,7 @@ final class GestureHabitStore: ObservableObject {
               let doc = try? JSONDecoder().decode(GestureHabitsDocument.self, from: data) else {
             return
         }
-        records = Dictionary(uniqueKeysWithValues: doc.records.map { ($0.templateId.lowercased(), $0) })
+        records = Dictionary(doc.records.map { ($0.templateId.lowercased(), $0) }) { $0.practicedReps >= $1.practicedReps ? $0 : $1 }
     }
 
     private func save() {

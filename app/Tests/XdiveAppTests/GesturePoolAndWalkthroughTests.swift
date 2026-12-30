@@ -59,6 +59,19 @@ import Testing
     }
 
     @MainActor
+    @Test func aGestureThatStandsInTheFileTwiceIsReadOnce() throws {
+        let dir = try tempDir("gesture-habits-twice")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("gesture-habits.json")
+        GestureHabitStore(fileURL: file).recordPracticeCompletion(templateId: "wave", reps: 2, targetReps: 2, isReal: true)
+        var saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let record = try #require((saved["records"] as? [[String: Any]])?.first)
+        saved["records"] = [record.merging(["templateId": "Wave", "practicedReps": 1]) { $1 }, record]
+        try JSONSerialization.data(withJSONObject: saved).write(to: file)
+        #expect(GestureHabitStore(fileURL: file).records.mapValues(\.practicedReps) == ["wave": 2])
+    }
+
+    @MainActor
     @Test func doItTwiceWalkthroughRequiresTwoMatchingRepsAndPersistsBindingAndHabit() throws {
         let dir = try tempDir("gesture-walkthrough-l247")
         defer { try? FileManager.default.removeItem(at: dir) }
