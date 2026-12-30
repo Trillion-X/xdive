@@ -12,6 +12,7 @@
   "titleGap": 2,
   "helpGap": 5,
   "trailingGap": 12,
+  "wordsMinWidth": 150,
   "horizontalPadding": 16,
   "verticalPadding": 10,
   "minHeight": 44,

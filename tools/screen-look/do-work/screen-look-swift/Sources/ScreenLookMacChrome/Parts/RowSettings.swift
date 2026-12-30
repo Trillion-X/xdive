@@ -38,6 +38,9 @@ public struct RowLook: LookRows {
     public var helpGap: Double
     /// Space between the text and the control at the end, and the least space it keeps.
     public var trailingGap: Double
+    /// The words get at least this much beside the control, or all they need if that is less. Otherwise the control stands
+    /// under them. Null: always beside them.
+    public var wordsMinWidth: Double?
     public var horizontalPadding: Double
     public var verticalPadding: Double
     public var minHeight: Double
@@ -51,6 +54,7 @@ public struct RowLook: LookRows {
 
     public init(
         title: PartTextLook, subtitle: PartTextLook, titleGap: Double, helpGap: Double, trailingGap: Double,
+        wordsMinWidth: Double? = nil,
         horizontalPadding: Double, verticalPadding: Double, minHeight: Double,
         hoverWell: HoverWellLook?, switchPressFeedback: Bool, onWord: String, offWord: String
     ) {
@@ -61,6 +65,7 @@ public struct RowLook: LookRows {
         self.titleGap = titleGap
         self.helpGap = helpGap
         self.trailingGap = trailingGap
+        self.wordsMinWidth = wordsMinWidth
         self.horizontalPadding = horizontalPadding
         self.verticalPadding = verticalPadding
         self.minHeight = minHeight
@@ -103,6 +108,23 @@ public struct MacSettingsRow<Trailing: View>: View {
 
     public var body: some View {
         let rows = look.rows(RowLook.self)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: CGFloat(rows.trailingGap)) {
+                AskForAtMost(width: rows.wordsMinWidth.map { CGFloat($0) }) { words(rows) }
+                Spacer(minLength: CGFloat(rows.trailingGap))
+                trailing()
+            }
+            VStack(alignment: .trailing, spacing: CGFloat(rows.trailingGap)) {
+                words(rows).frame(maxWidth: .infinity, alignment: .leading)
+                trailing()
+            }
+        }
+        .padding(.horizontal, CGFloat(rows.horizontalPadding))
+        .padding(.vertical, CGFloat(rows.verticalPadding))
+        .frame(minHeight: rows.minHeight > 0 ? CGFloat(rows.minHeight) : nil)
+    }
+
+    private func words(_ rows: RowLook) -> some View {
         HStack(alignment: .center, spacing: CGFloat(rows.trailingGap)) {
             leading
             VStack(alignment: .leading, spacing: CGFloat(rows.titleGap)) {
@@ -122,11 +144,23 @@ public struct MacSettingsRow<Trailing: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: CGFloat(rows.trailingGap))
-            trailing()
         }
-        .padding(.horizontal, CGFloat(rows.horizontalPadding))
-        .padding(.vertical, CGFloat(rows.verticalPadding))
-        .frame(minHeight: rows.minHeight > 0 ? CGFloat(rows.minHeight) : nil)
+    }
+}
+
+/// Asks for no more than this width when nobody says how much there is, and otherwise takes what it gets.
+/// So a row counts as fitting while its words still have this much, however long they are.
+private struct AskForAtMost: Layout {
+    let width: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let words = subviews.first else { return .zero }
+        guard proposal.width == nil, let width else { return words.sizeThatFits(proposal) }
+        let whole = words.sizeThatFits(proposal)
+        return whole.width <= width ? whole : words.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
