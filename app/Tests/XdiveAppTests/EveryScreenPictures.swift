@@ -268,7 +268,7 @@ struct EveryScreenPictures {
         let state = try state()
         let panel = PopoverView(state: state)
         state.rooms = [RoomSummary(id: "main", name: "Main", peerCount: 3), RoomSummary(id: "launch", name: "Launch week", peerCount: 5), RoomSummary(id: "studio", name: "Studio", peerCount: 1)]
-        try await draw("room-switcher", .none) { panel.roomSwitcherCard.frame(width: 320).padding(28).background(Color(nsColor: .underPageBackgroundColor)) }
+        try await draw("room-switcher", .bubble) { panel.roomsHoverPopoverView }
         var listener = Self.mina
         listener.capabilities = ["continuous_listen", "concurrent_respond"]
         let mixed = try self.state([Self.ada, listener])

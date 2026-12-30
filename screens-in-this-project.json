@@ -1274,12 +1274,12 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/PopoverView.swift",
-        "symbol": "roomSwitcherCard"
+        "symbol": "roomsHoverPopoverView"
       },
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Hover or click the room's name in the menu's header"
+      "opened_by": "Click Rooms in Controls"
     },
     {
       "address": "screen:xdive/room-messages",

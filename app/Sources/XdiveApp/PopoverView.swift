@@ -448,7 +448,6 @@ struct PopoverView: View {
     @ViewState private var selectedKindFilter: String? = nil
     @ViewState private var liveBurstExpanded: Bool = false
     @ViewState private var showAddPeerLauncher: Bool
-    @ViewState private var showRoomSwitcherCard: Bool = false
     @ViewState private var inviteCopied = false
     @ViewState private var showShareQRPopover = false
     @ViewState private var dropTargetActor: ActorSeen? = nil
@@ -835,7 +834,7 @@ struct PopoverView: View {
             let above = (showArrow ? Self.arrowHeight : 0) + inset + headerAndGap
             let composerHeight = showsComposerTray ? belowHeight : 0
             let maxMiddle = max(0, (maxH - above - composerHeight - inset).rounded(.down))
-            if state.showsAIs, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
+            if state.showsAIs, !coordinatorChatExpanded, !showAddPeerLauncher {
                 GivesWay(most: maxMiddle) { measured }
             } else if middleContentHeight > maxMiddle {
                 ScrollView(.vertical, showsIndicators: true) {
@@ -859,7 +858,7 @@ struct PopoverView: View {
 
     private var showsExpandedChrome: Bool {
         // Whoever has no AI here yet sees at once how one comes.
-        !state.showsAIs && !isCutOff || showsComposerTray || choosing || aiList.search != nil || showsConversation || showAddPeerLauncher || showRoomSwitcherCard
+        !state.showsAIs && !isCutOff || showsComposerTray || choosing || aiList.search != nil || showsConversation || showAddPeerLauncher
     }
 
     var body: some View {
@@ -1507,103 +1506,6 @@ struct PopoverView: View {
         }
     }
 
-    @ViewBuilder
-    var roomSwitcherCard: some View {
-        let roomsList = state.rooms.isEmpty
-            ? [RoomSummary(id: "main", name: "Main", peerCount: ActiveActors.awake(state.liveAgents).count, shared: state.surfaceShare.isLive)]
-            : state.rooms
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("Rooms")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(P.ink)
-                Spacer(minLength: 4)
-                ScreenLookTactileButton(title: "New room", symbol: "plus", variant: .subtle) {
-                    withAnimation(Theme.Motion.snappy) {
-                        showRoomSwitcherCard = false
-                    }
-                    state.promptCreateRoom()
-                }
-            }
-
-            VStack(spacing: 2) {
-                allRoomsRow
-                ForEach(roomsList) { room in
-                    let isCurrent = !state.showsAllRooms && room.id == state.activeRoomID
-                    HStack(spacing: 6) {
-                        Button {
-                            clearTargets()
-                            withAnimation(Theme.Motion.snappy) {
-                                state.goToRoom(room.id)
-                                showRoomSwitcherCard = false
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(isCurrent ? P.landed : P.ink3.opacity(0.3))
-                                    .frame(width: 6, height: 6)
-                                Text(room.name)
-                                    .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
-                                    .foregroundStyle(P.ink)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text("\(room.peerCount)")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(P.ink3)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        ScreenLookTactileButton(symbol: "pencil", variant: .subtle) {
-                            showRoomSwitcherCard = false
-                            state.promptRenameRoom(room: room)
-                        }
-                        .iconTooltip("Rename \(room.name)")
-                    }
-                    .padding(.leading, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                            .fill(isCurrent ? P.glassHover : Color.clear)
-                    )
-                }
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
-    }
-
-    private var allRoomsRow: some View {
-        Button {
-            clearTargets()
-            withAnimation(Theme.Motion.snappy) {
-                state.showsAllRooms = true
-                showRoomSwitcherCard = false
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(state.showsAllRooms ? P.landed : P.ink3)
-                    .frame(width: 6)
-                Text("All rooms")
-                    .font(.system(size: 12, weight: state.showsAllRooms ? .semibold : .regular))
-                    .foregroundStyle(P.ink)
-                Spacer(minLength: 4)
-            }
-            .padding(.leading, 8)
-            .padding(.trailing, ScreenLookControlMetrics.height + 6)
-            .frame(height: ScreenLookControlMetrics.height)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(
-            RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                .fill(state.showsAllRooms ? P.glassHover : Color.clear)
-        )
-    }
-
     /// Hydrates an existing active room link first (zero redundant ScreenCaptureKit restart),
     /// and makes a link only if no room has one yet. Nothing is sent until the link is copied or shown. Deduped via `surfaceShare.isBusy`.
     private func ensureInviteLinkReady() {
@@ -2039,10 +1941,6 @@ struct PopoverView: View {
         let filtered = available
         let visible = RoomKindFilter.orderedForVoiceMode(filtered, mode: state.voiceCaptureMode)
         VStack(alignment: .leading, spacing: 6) {
-            if showRoomSwitcherCard {
-                ScreenOpener.open("screen:xdive/room-switcher") { roomSwitcherCard }
-            }
-
             if showAddPeerLauncher {
                 addPeerLauncherPanel
             }
