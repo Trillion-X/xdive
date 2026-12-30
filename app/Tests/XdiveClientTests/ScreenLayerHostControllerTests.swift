@@ -838,6 +838,7 @@ extension ScreenLayerHostControllerTests {
         report(buttons)
         #expect(!panel.ignoresMouseEvents)
         #expect(OwnWindows.snapshot().takingClicks.contains { $0.contains(point) })
+        #expect(layer.inkButtons.count == 5 && layer.inkButtons.contains { $0.contains(point) }, "the cursors hear where they are")
         report([buttons[0]])
         #expect(panel.ignoresMouseEvents)
         layer.step(pointer: point, pressed: true)

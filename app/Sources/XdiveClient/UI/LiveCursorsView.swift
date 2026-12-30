@@ -96,6 +96,8 @@ private struct LiveCursorView: View {
             }
         }
         .clipShape(BesideMenus(menus: menus.filter { !place.isOver($0) }, screen: screen))
+        .opacity(place.givesWay ? 0 : 1)
+        .animation(.easeOut(duration: Theme.Duration.fast), value: place.givesWay)
     }
 }
 

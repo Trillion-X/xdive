@@ -693,6 +693,9 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         OwnWindows.setTakingClicks(hidden ? [] : places, source: "screen-layer")
     }
 
+    /// The buttons that stand on a drawing on your screens now.
+    var inkButtons: [CGRect] { hidden || isInteractive ? [] : hosts.filter(\.onDesktop).flatMap(\.inkButtons) }
+
     /// Shares the overlay's pointer and clock tick. Never take over a press that began elsewhere.
     func step(pointer: CGPoint, pressed: Bool) {
         guard watchesPointer, !hidden, !isInteractive else { return }

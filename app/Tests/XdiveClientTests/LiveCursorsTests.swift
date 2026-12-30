@@ -1670,6 +1670,23 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.menus.isEmpty && !ada.place.isOver(menu))
     }
 
+    /// An AI is often still at what it draws when you take it off. The button for that is there to be pressed, so the cursor isn't.
+    @Test func aCursorGivesWayToTheButtonOnADrawing() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"), Day.row("Neon", "Running tests"))
+        day.pass(1)
+        let ada = try #require(day["Ada"]), neon = try #require(day["Neon"])
+        day.rest(on: ada)
+        #expect(day.cursors.takesClicks?.contains(day.pointer) == true)
+        day.cursors.inkButtons = [CGRect(x: day.pointer.x - 14, y: day.pointer.y - 14, width: 28, height: 28)]
+        day.pass(0.1)
+        #expect(ada.place.givesWay && !neon.place.givesWay)
+        #expect(day.cursors.takesClicks == nil, "your click is the button's")
+        day.cursors.inkButtons = []
+        day.pass(0.1)
+        #expect(!ada.place.givesWay, "it's back once the button is gone")
+    }
+
     /// Set XDIVE_CURSOR_PICTURES to a folder to look at them with the real faces.
     @Test func itDrawsInBothLooks() async throws {
         let folder = ProcessInfo.processInfo.environment["XDIVE_CURSOR_PICTURES"]

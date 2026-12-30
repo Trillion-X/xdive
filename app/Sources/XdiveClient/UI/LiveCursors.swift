@@ -61,6 +61,8 @@ public final class LiveCursor: ObservableObject, Identifiable {
         fileprivate var worksInMenus = false
         /// Then it stands over the one it points into. At the corner that came out of its click it does so, too.
         func isOver(_ menu: CGRect) -> Bool { worksInMenus && menu.insetBy(dx: -8, dy: -8).contains(tip) }
+        /// A button on a drawing lies under it, so it isn't seen for as long as that button is there.
+        @Published fileprivate(set) var givesWay = false
         fileprivate var glide: CursorGlideState
         fileprivate var spring = StretchyArmSpringState()
 
@@ -445,6 +447,8 @@ public final class LiveCursors: ObservableObject {
     private var desk = CursorDesk()
     /// The menus that are open, and since when. Everything here lies under them, as a window does.
     @Published private(set) var menus: [CGRect] = []
+    /// The buttons that stand on a drawing now, "Take it off" and what follows it. An AI is often still at what it draws.
+    public var inkButtons: [CGRect] = []
     private var menusSince = 0.0, menuOpensAt = -Double.infinity
     private var programs: [Int32: Int32?] = [:]
     private var spots: [String: CursorPlaces.Spot] = [:]
@@ -796,6 +800,10 @@ public final class LiveCursors: ObservableObject {
         }
         for cursor in shown { move(cursor, by: passed, now: now) }
         moveYours(by: passed, now: now)
+        for cursor in shown {
+            let gives = !inkButtons.isEmpty && grabbed?.id != cursor.id && inkButtons.contains { $0.intersects(cursor.touchFrame(look)) }
+            if cursor.place.givesWay != gives { cursor.place.givesWay = gives }
+        }
         while let head = heads.first, now >= head.at {
             heads.removeFirst()
             if let cursor = cursor(head.id) { play(Self.looksUp, on: cursor, isMirrored: head.isLeft) }
@@ -1433,7 +1441,7 @@ public final class LiveCursors: ObservableObject {
     /// You rest on a cursor once you went to it and stayed. One that comes to you waits until you move, and one you clicked
     /// through or dragged something over leaves you alone until your pointer has been away, or has stopped on its face.
     private func rest(isStill: Bool, pressed: Bool, now: Double) {
-        let under = isElsewhere ? nil : shown.last { $0.here && $0.covers(pointer, look) }
+        let under = isElsewhere ? nil : shown.last { $0.here && !$0.place.givesWay && $0.covers(pointer, look) }
         if under?.id != pointerOn?.id { pointerOn = under.map { ($0.id, now, isStill ? .untilYouMove : nil) } }
         if grabbed != nil { return }
         isOnOthers = (isOnOthers || isStill && !pressed) && more.map { CGRect(origin: $0.spot.tip, size: moreSize).contains(pointer) } ?? false

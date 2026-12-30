@@ -1347,6 +1347,7 @@ public final class OverlayController {
             _actorHoverGlance?.panelLevel = NSWindow.Level(rawValue: level.rawValue + 1)
             let pressed = NSEvent.pressedMouseButtons != 0
             screenLayer.step(pointer: pointer, pressed: pressed)
+            cursors.inkButtons = screenLayer.inkButtons
             cursors.step(pointer: pointer, pressed: pressed)
             syncHearsPlace()
             for check in waitingForCursor.values { check() }
