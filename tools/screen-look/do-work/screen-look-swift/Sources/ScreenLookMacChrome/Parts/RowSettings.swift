@@ -150,7 +150,7 @@ public struct MacSettingsRow<Trailing: View>: View {
 
 /// Asks for no more than this width when nobody says how much there is, and otherwise takes what it gets.
 /// So a row counts as fitting while its words still have this much, however long they are.
-private struct AskForAtMost: Layout {
+struct AskForAtMost: Layout {
     let width: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

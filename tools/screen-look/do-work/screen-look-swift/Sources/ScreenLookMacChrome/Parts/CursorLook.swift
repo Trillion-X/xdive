@@ -143,6 +143,8 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
     public var wordsTrailing: Double
     /// Between the name and the word, and between the lines.
     public var gap: Double
+    /// Beside something else on its line, the word gets at least this much, or all it needs if that is less. Otherwise it isn't there.
+    public var wordMinWidth: Double
     public var lineGap: Double
     /// Under the last line, when there is more than the first.
     public var lineBottom: Double
@@ -171,7 +173,7 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
 
     func sized(_ by: Double) -> Self {
         var big = self
-        for part: WritableKeyPath<Self, Double> in [\.x, \.y, \.height, \.face, \.padding, \.wordsLeading, \.wordsTrailing, \.gap, \.lineGap, \.lineBottom, \.cornerRadius, \.chosenBorderWidth] {
+        for part: WritableKeyPath<Self, Double> in [\.x, \.y, \.height, \.face, \.padding, \.wordsLeading, \.wordsTrailing, \.gap, \.wordMinWidth, \.lineGap, \.lineBottom, \.cornerRadius, \.chosenBorderWidth] {
             big[keyPath: part] *= by
         }
         big.maxWidth = min(maxWidth * by, max(maxWidth, widest))

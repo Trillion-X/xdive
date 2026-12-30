@@ -77,8 +77,18 @@ public struct CursorCard<Face: View>: View {
             HStack(spacing: card.gap) {
                 text(name, card.name).fixedSize(horizontal: true, vertical: false)
                 if open, let word {
-                    text(word, card.word)
-                        .truncationMode(.tail)
+                    let work = text(word, card.word).truncationMode(.tail)
+                    Group {
+                        if trailing == nil {
+                            work
+                        } else {
+                            // Three letters and a point say nothing: too little room, and the word goes.
+                            ViewThatFits(in: .horizontal) {
+                                AskForAtMost(width: CGFloat(card.wordMinWidth)) { work }
+                                Color.clear.frame(width: 0, height: 1)
+                            }
+                        }
+                    }
                         .layoutPriority(trailing == nil ? 1 : 0)
                         .id(word)
                         .transition(.asymmetric(insertion: .offset(y: travel), removal: .offset(y: -travel)).combined(with: .opacity))

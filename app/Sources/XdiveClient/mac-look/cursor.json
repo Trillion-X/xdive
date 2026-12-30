@@ -20,6 +20,7 @@
     "wordsLeading": 7,
     "wordsTrailing": 7,
     "gap": 6,
+    "wordMinWidth": 64,
     "lineGap": 1,
     "lineBottom": 7,
     "cornerRadius": 15,

@@ -398,9 +398,9 @@ import Testing
         let stage = Stage()
         let meter = stage.state.overlay.model.audioMeter
         // The card with as much room taken as `width` says, and nothing drawn there: what is left to compare are the name and the word.
-        func picture(_ work: String, beside width: CGFloat) throws -> Data {
+        func picture(_ work: String?, beside width: CGFloat, name: String = "Ada") throws -> Data {
             let host = NSHostingView(rootView:
-                CursorCard(name: "Ada", word: work, open: true, faceWidth: 26, onLeft: false, fixedWidth: HearingBar.cursorWidth,
+                CursorCard(name: name, word: work, open: true, faceWidth: 26, onLeft: false, fixedWidth: HearingBar.cursorWidth,
                            trailing: AnyView(Color.clear.frame(width: width, height: 1))) {
                     Color.clear.frame(width: 22, height: 22)
                 }.environment(\.macLook, MacLook.current)
@@ -420,6 +420,8 @@ import Testing
             #expect(try picture("Running tests", beside: bar) == picture("Running tests", beside: 1), "cut beside empty room: \(reach)")
             let long = "Running the whole integration test suite across modules"
             #expect(try picture(long, beside: bar) != picture(long, beside: 1), "the pictures show whether a word is cut")
+            // Too little room for even its beginning: the word isn't there, instead of "Runni…".
+            #expect(try picture("Running tests", beside: HearingBar.cursorWidth - 150, name: "Sadie") == picture(nil, beside: 1, name: "Sadie"))
         }
     }
 
