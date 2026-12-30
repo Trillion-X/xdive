@@ -159,12 +159,11 @@ extension EveryScreenPictures {
         host.setFrameOrigin(CGPoint(x: bounds.maxX - host.frame.width - 30, y: host.frame.minY))
         try await settle(host)
         var windows: [NSWindow] = [host]
-        for (level, id) in [(group, "controls"), (group.submenu, "people")] {
+        for (level, id) in [(group, "people"), (group.submenu, "studio")] {
             let old = Set(windows.map(ObjectIdentifier.init))
             let origin = try #require(windows.last)
-            let anchors = views(NSView.self, in: origin.contentView).filter { String(describing: type(of: $0)) == "ScreenLookHoverAnchorNSView" }
-            let trigger = try #require(anchors.first, "No hover anchor for \(id)")
-            try OpenInHoverTests.pointer(.mouseEntered, trigger)
+            // Enter the registered trigger without relying on AppKit view traversal order.
+            level.beginHover(id: id)
             try await settle(origin, 8)
             try #require(level.activeID == id, "Expected \(id), got \(String(describing: level.activeID))")
             let panel = try #require(NSApp.windows.compactMap { $0 as? ScreenLookHoverPopoverPanel }.first {

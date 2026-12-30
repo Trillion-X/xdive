@@ -1253,12 +1253,15 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func show(actors: [ActorSeen]) {
+    func show(actors: [ActorSeen], sharedScreenID: String? = nil) {
         stays()
         let window = readyWindow()
         window.level = .floating
         if !window.isVisible, !window.setFrameUsingName(Self.frameName) { window.center() }
         controller.open(actors: actors)
+        if let sharedScreenID, let screen = controller.shared.first(where: { $0.id == sharedScreenID }) {
+            controller.focusTile(.fromShared(screen))
+        }
         window.orderFront(nil)
         // Never leave automatic initial first-responder focus on the header segmented control on open.
         window.makeFirstResponder(nil)

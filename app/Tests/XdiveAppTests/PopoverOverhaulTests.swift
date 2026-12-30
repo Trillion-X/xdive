@@ -98,7 +98,7 @@ struct PopoverOverhaulTests {
         defer { store.removePersistentDomain(forName: suite) }
 
         for width in [PopoverView.minWidth, PopoverView.fixedWidth] {
-            let view = PopoverView(state: state, maximumHeight: 700, preferredWidth: width, onToggleDock: {})
+            let view = PopoverView(state: state, maximumHeight: 700, initialComposerOpen: true, preferredWidth: width, onToggleDock: {})
                 .environment(\.colorScheme, .dark)
                 .environment(\.popoverShotStatic, true)
                 .environment(\.livingAvatarStatic, true)
@@ -167,6 +167,193 @@ struct PopoverOverhaulTests {
                 #expect(controls.find("Invite anyone to this room", on: screen) == nil)
             }
         }
+    }
+
+    @Test func livingPresenceOnlyShowsPeopleWithYouOrWhoHearYou() {
+        var actors = syntheticFleet(4)
+        actors[1].on_call = false
+        actors[2].roomID = "studio"
+        actors[3].roomID = "launch"
+        #expect(PopoverView.withYou(actors, roomID: "main", hearing: [actors[2].id]).map(\.id)
+                == [actors[0].id, actors[2].id])
+    }
+
+    @Test func livingPresenceShowsBothZonesAndRevealsRowActionsOnHover() async throws {
+        let (state, store, suite) = try makeState(actors: syntheticFleet(2), suiteSuffix: "presence-actions")
+        defer { store.removePersistentDomain(forName: suite) }
+        let address = "test:xdive/living-presence"
+        let window = hidden(PopoverView(state: state).peoplePanel.modifier(ScreenMark(address)),
+                            size: CGSize(width: PopoverView.fixedWidth, height: 520))
+        let wasOpen = OwnControls.isOpen
+        OwnControls.isOpen = { $0 === window }
+        defer { OwnControls.isOpen = wasOpen; window.close() }
+
+        try await withAScreenReader {
+            try await settle(window)
+            let controls = OwnControls()
+            try #require(controls.find("With you right now", on: address) != nil)
+            try #require(controls.find("Bring into this moment", on: address) != nil)
+            #expect(controls.find("Talk", on: address) == nil)
+            let row = try #require(hoverAnchors(in: window).first)
+            try OpenInHoverTests.pointer(.mouseEntered, row)
+            try await settle(window)
+            #expect(controls.find("Talk", on: address) != nil)
+            #expect(controls.find("Bring in", on: address) != nil || controls.find("Step out", on: address) != nil)
+        }
+    }
+
+    @Test func eightIconsOpenTheirOwnPanelsOnHoverAndHaveNoTooltips() async throws {
+        let (state, store, suite) = try makeState(actors: syntheticFleet(3), suiteSuffix: "capability-hover")
+        defer { store.removePersistentDomain(forName: suite) }
+        let group = ScreenLookHoverPopoverGroup.xdive()
+        group.ordersPanelFront = false
+        group.coldDwellMs = 0
+        let window = hidden(PopoverView(state: state, hoverGroup: group, onToggleDock: {}), size: CGSize(width: 390, height: 64))
+        defer { group.dismissAll(); window.close() }
+        try await settle(window)
+        let anchors = hoverAnchors(in: window).sorted { $0.convert(.zero, to: nil).x < $1.convert(.zero, to: nil).x }
+        let ids = ["cap:camera_hands:main", "cap:camera_face_eyes:main", "cap:mic_voice:main",
+                   "cap:silent_speech:main", "type", "people", "speakers", "controls"]
+        try #require(anchors.count == ids.count)
+        let all = views(NSView.self, in: window.contentView)
+        #expect(all.allSatisfy { $0.toolTip == nil })
+        for (trigger, id) in zip(anchors, ids) {
+            try OpenInHoverTests.pointer(.mouseEntered, trigger)
+            #expect(group.activeID == id)
+            #expect(group.pinnedID == nil)
+            let panel = try currentPanel(anchoredTo: trigger)
+            #expect(!panel.styleMask.contains(.titled))
+            #expect(panel.styleMask.contains(.nonactivatingPanel))
+            #expect(panel.hasShadow && !panel.isOpaque)
+            #expect(views(NSVisualEffectView.self, in: panel.contentView).isEmpty)
+        }
+    }
+
+    private func hoverAnchors(in window: NSWindow) -> [NSView] {
+        views(NSView.self, in: window.contentView).filter { String(describing: type(of: $0)) == "ScreenLookHoverAnchorNSView" }
+    }
+
+    private func currentPanel(anchoredTo view: NSView) throws -> ScreenLookHoverPopoverPanel {
+        let window = try #require(view.window)
+        let bounds = window.convertToScreen(view.convert(view.bounds, to: nil))
+        return try #require(NSApp.windows.compactMap { $0 as? ScreenLookHoverPopoverPanel }.first {
+            !$0.ordersFront && $0.triggerScreenRect.intersects(bounds)
+        })
+    }
+
+    @Test func capturesCapabilityHoverProofsWhenRequested() async throws {
+        guard let path = ProcessInfo.processInfo.environment["XDIVE_POPOVER_PROOF_DIR"] else { return }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var actors = syntheticFleet(6)
+        actors[5].name = "Linda"
+        actors[5].sessionTitle = nil
+        for i in 2..<actors.count { actors[i].on_call = false }
+        let (state, store, suite) = try makeState(actors: actors, suiteSuffix: "capability-proof")
+        defer { store.removePersistentDomain(forName: suite) }
+        let keys = actors.map(AIList.key(of:))
+        let rows: [[String: Any]] = [
+            ["id": "engine-room", "name": "Engine room", "icon": "hammer"],
+            ["id": keys[2], "key": keys[2], "parent": "engine-room"],
+            ["id": keys[3], "key": keys[3], "parent": "engine-room"],
+        ] + [0, 1, 4, 5].map { ["id": keys[$0], "key": keys[$0]] }
+        state.controlSocketSend = { _, _, _ in ["ok": true, "rows": rows] }
+        state.aiList.know(actors)
+        state.aiList.open()
+        defer { state.aiList.close() }
+        await state.aiList.settled()
+
+        for dark in [true, false] {
+            let theme = dark ? "dark" : "light"
+            let scheme: ColorScheme = dark ? .dark : .light
+            let group = ScreenLookHoverPopoverGroup.xdive()
+            group.coldDwellMs = 0
+            group.ordersPanelFront = false
+            group.leaveGraceMs = 4_000
+            group.submenu.coldDwellMs = 0
+            group.submenu.ordersPanelFront = false
+            group.submenu.leaveGraceMs = 4_000
+            let pill = PopoverPanel(
+                contentRect: CGRect(x: 0, y: 0, width: 380, height: 68),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered, defer: false
+            )
+            pill.isReleasedWhenClosed = false
+            pill.isOpaque = false
+            pill.backgroundColor = .clear
+            pill.hasShadow = true
+            pill.contentViewController = NSHostingController(rootView:
+                PopoverView(state: state, hoverGroup: group, onToggleDock: {})
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.livingAvatarStatic, true)
+            )
+            defer { group.dismissAll(); pill.close() }
+            pill.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await settle(pill)
+            let view = try #require(pill.contentView)
+            let bounds = try #require(NSScreen.main?.visibleFrame)
+            pill.setContentSize(view.fittingSize)
+            pill.setFrameTopLeftPoint(CGPoint(x: bounds.midX + 80, y: bounds.maxY - 32))
+            try await settle(pill)
+            let anchors = hoverAnchors(in: pill).sorted { $0.convert(.zero, to: nil).x < $1.convert(.zero, to: nil).x }
+            try #require(anchors.count == 8)
+
+            try saveHoverFixture([pill], size: CGSize(width: 1000, height: 650), dark: dark,
+                                       to: folder.appendingPathComponent("00-pill-\(theme).png"))
+            if dark {
+                try saveHoverFixture([pill], size: CGSize(width: pill.frame.width + 48, height: pill.frame.height + 48),
+                                           dark: dark, to: folder.appendingPathComponent("01-pill-dark-200pct.png"))
+            }
+
+            for (index, id, name) in [(5, "people", "02-hover-people"), (7, "controls", "03-hover-controls"), (6, "speakers", "04-hover-speakers")] {
+                try OpenInHoverTests.pointer(.mouseEntered, anchors[index])
+                try #require(group.activeID == id)
+                let panel = try currentPanel(anchoredTo: anchors[index])
+                try await settle(panel, 6)
+                var windows = [pill, panel]
+                if id == "people" {
+                    let rowAnchors = hoverAnchors(in: panel)
+                    for rowAnchor in rowAnchors {
+                        try OpenInHoverTests.pointer(.mouseEntered, rowAnchor)
+                        try await settle(panel, 3)
+                        if let groupPanel = NSApp.windows.compactMap({ $0 as? ScreenLookHoverPopoverPanel }).first(where: {
+                            $0 !== panel && !$0.ordersFront && $0.frame.width > 0
+                        }) {
+                            try await settle(groupPanel, 5)
+                            windows.append(groupPanel)
+                            break
+                        }
+                    }
+                }
+                try saveHoverFixture(windows, size: CGSize(width: 1000, height: 650), dark: dark,
+                                           to: folder.appendingPathComponent("\(name)-\(theme).png"))
+            }
+        }
+    }
+
+    private func saveHoverFixture(_ windows: [NSWindow], size: CGSize, dark: Bool, to url: URL) throws {
+        let frame = windows.reduce(CGRect.null) { $0.union($1.frame) }
+        let width = max(size.width, frame.width + 48), height = max(size.height, frame.height + 48)
+        let images = try windows.map { window in
+            let view = try #require(window.contentView)
+            let picture = try #require(EveryScreenPictures.drawn(view, background: nil))
+            let image = NSImage(size: window.frame.size)
+            image.addRepresentation(picture)
+            return image
+        }
+        let backdrop = dark ? Color(.sRGB, red: 17 / 255, green: 17 / 255, blue: 17 / 255) : Color(white: 0.88)
+        let composition = ZStack(alignment: .topLeading) {
+            backdrop
+            ForEach(windows.indices, id: \.self) { i in
+                let rect = windows[i].frame
+                Image(nsImage: images[i]).resizable().frame(width: rect.width, height: rect.height)
+                    .shadow(color: .black.opacity(dark ? 0.50 : 0.24), radius: 8, y: 4)
+                    .offset(x: rect.minX - frame.minX + (width - frame.width) / 2, y: frame.maxY - rect.maxY + 24)
+            }
+        }
+        .frame(width: width, height: height)
+        let picture = try PopoverBubbleTests.render(composition, scheme: dark ? .dark : .light, scale: 2)
+        try try #require(picture.representation(using: .png, properties: [:])).write(to: url)
     }
 
     @Test func rendersLightAndDarkVisualProofsWhenRequested() async throws {

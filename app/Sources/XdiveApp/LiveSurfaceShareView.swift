@@ -1212,7 +1212,7 @@ final class LiveSurfaceShareController: ObservableObject {
             joinNote = "You're in the room."
             appState.onOpenSurfaceViewer?([])
         }
-        guestRoom.onTalking = { [weak self] in self?.isTalking = $0 }
+        guestRoom.onTalking = { [weak self] _ in self?.refreshTalking() }
         guestRoom.onWrongHost = { [weak self] in
             self?.leaveRoom()
             self?.joinError = "This isn't the person your link came from. Ask them for a new link."
@@ -1262,21 +1262,40 @@ final class LiveSurfaceShareController: ObservableObject {
 
     /// Talk, or stop talking. macOS asks for the microphone the first time.
     func toggleTalking() async {
-        let wanted = !isTalking
         guard isInFriendsRoom else { return }
-        if wanted, await !mayHearMe() {
+        if guestRoom.isTalking {
+            guestRoom.setTalking(false)
+            refreshTalking()
+        } else {
+            await talkInRoom(host: false)
+        }
+    }
+
+    func talkInRoom(host: Bool) async {
+        let room = host ? videoSender : guestRoom
+        guard room.ready, !room.isTalking else { return }
+        guard await mayHearMe() else {
             joinError = "xdive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
             return
         }
-        guard !wanted || appState?.isBehindTheLock != true else { return }  // macOS asked, and meanwhile they left
-        guestRoom.setTalking(wanted)
-        isTalking = guestRoom.isTalking
-        joinError = wanted && !isTalking ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil
+        guard room.ready, appState?.isBehindTheLock != true else { return }
+        let other = host ? guestRoom : videoSender
+        other.setTalking(false)
+        room.onTalking = { [weak self] _ in self?.refreshTalking() }
+        room.setTalking(true)
+        refreshTalking()
+        joinError = isTalking ? nil : "Your link only lets you watch and listen. Ask for one that lets you join in."
+    }
+
+    private func refreshTalking() {
+        let next = guestRoom.isTalking || videoSender.isTalking
+        if isTalking != next { isTalking = next }
     }
 
     func stopTalking() {
         guestRoom.setTalking(false)
-        isTalking = false
+        videoSender.setTalking(false)
+        refreshTalking()
     }
 
     /// Shares what is chosen above in the friend's room too, or stops it. The friend's screen stays.
@@ -1309,7 +1328,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     func leaveRoom() {
         guestRoom.stop()
-        isTalking = false
+        refreshTalking()
         (sharedInRoom, startingInRoom) = (nil, nil)
         appState?.actorSurfaceHub.shared = []
         isInFriendsRoom = false

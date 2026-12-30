@@ -71,6 +71,26 @@ struct PopoverBubbleTests {
         }
     }
 
+    @Test func borderlessSurfaceHasNoBrightEdgeAndItsBackgroundAcceptsFirstMouse() throws {
+        _ = NSApplication.shared
+        let background = DraggablePopoverBackgroundView()
+        #expect(background.acceptsFirstMouse(for: nil))
+        #expect(background.superclass == NSView.self)
+        let sample = Color.clear.frame(width: 180, height: 80)
+            .popoverBubble(PopoverBubbleShape(), blurs: false)
+        let bitmap = try Self.render(sample, scheme: .dark, scale: 2)
+        let y = bitmap.pixelsHigh / 2
+        let body = try #require(bitmap.colorAt(x: 24, y: y)?.usingColorSpace(.sRGB))
+        for x in 0..<24 {
+            let pixel = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            if pixel.alphaComponent > 0.98 {
+                #expect(abs(pixel.redComponent - body.redComponent) < 0.02)
+                #expect(abs(pixel.greenComponent - body.greenComponent) < 0.02)
+                #expect(abs(pixel.blueComponent - body.blueComponent) < 0.02)
+            }
+        }
+    }
+
     /// What stands beside a name in the list is the icon of that app, whoever's models it uses.
     @Test func eachRowOfTheListShowsItsAppsOwnIcon() async throws {
         _ = NSApplication.shared

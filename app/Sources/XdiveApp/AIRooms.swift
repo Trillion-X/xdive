@@ -241,21 +241,32 @@ struct AIRooms: View {
     let hands: AIHands
     var browsing: Binding<String?>? = nil
     @Namespace private var walk
+    @Environment(\.peoplePresence) private var presence
     @Environment(\.popoverShotStatic) private var shotStatic
 
     var body: some View {
         let measure = AIRoomsMeasure(width: width)
         let things = AIThing.read(list.arrangement, ais: ais, name: list.name(of:), hidesEmpty: hidesEmpty)
-        let open = (browsing == nil ? list.inside : browsing?.wrappedValue).flatMap { AIThing.group($0, in: things) }
+        let open = presence != nil ? nil : (browsing == nil ? list.inside : browsing?.wrappedValue).flatMap { AIThing.group($0, in: things) }
         let found = (browsing == nil ? list.search : nil).map { self.found($0, in: things) }
         let names = self.names(things, open: found == nil ? open : nil, measure: measure)
         let lines = open.map { self.lines(of: $0, measure: measure) } ?? []
         let beside = length(lines) + (open?.row.parent == nil ? 0 : AIRoomsMeasure.row)
-        let height = min(AIRoomsMeasure.most, max(AIRoomsMeasure.row, max(length(names), beside)))
+        let bottom = presence == nil ? 0 : Theme.Space.s16
+        let height = min(AIRoomsMeasure.most, max(AIRoomsMeasure.row, max(length(names), beside) + bottom))
         let _ = memory.reads(found ?? open?.things ?? things)
         ZStack(alignment: .topLeading) {
             if let found { results(found, measure: measure).transition(.opacity) } else {
-                overview(names, isOpen: open != nil, measure: measure).transition(.opacity)
+                if presence != nil {
+                    AIRowsScroll {
+                        VStack(spacing: 0) {
+                            ForEach(names, id: \.id) { row(for: $0) }
+                        }
+                        .padding(.bottom, 16)
+                    }
+                } else {
+                    overview(names, isOpen: open != nil, measure: measure).transition(.opacity)
+                }
                 if let open {
                     inside(open, lines, measure: measure)
                         .frame(width: measure.right)

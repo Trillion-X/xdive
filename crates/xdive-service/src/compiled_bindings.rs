@@ -2,6 +2,7 @@
 
 use crate::state::{ServiceError, ServiceState};
 use crate::voice::clause_fsm::TurnCancelToken;
+use crate::voice::session_ws::realtime::OmniEventReceiver;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -804,6 +805,13 @@ pub(crate) struct OmniSubmission<'a> {
 }
 
 impl CompiledLeaseTable {
+    pub(crate) fn pause_omni_input(&self, mark_paused: impl FnOnce()) {
+        let mut table = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        table.cancel_omni();
+        mark_paused();
+        self.omni_changed.notify_all();
+    }
+
     pub(crate) fn begin_omni<'a>(
         &'a self,
         state: &'a ServiceState,
@@ -944,40 +952,59 @@ impl OmniSubmission<'_> {
         self.check_session(&table)
     }
 
-    pub(crate) fn compile(
+    pub(crate) fn compile_omni_proposal(
         &self,
         proposal: &OmniProposal,
         scope: Option<&OmniLeaseScope>,
+        backend: Option<&OmniEventReceiver>,
     ) -> Result<Value, ServiceError> {
         let leases = &self.state.compiled_leases;
         let mut table = leases.inner.lock().unwrap_or_else(|err| err.into_inner());
         self.check_session(&table)?;
-        let Some(action) = proposal.intent.local_action() else {
-            let removed = table.leases.len();
-            table.leases.retain(|_, lease| !lease.inferred);
-            if table.leases.len() != removed {
-                table.invalidate();
-                table.publish(self.state, &table.snapshot());
-                leases.changed.notify_one();
-            }
-            return Ok(json!({"status": "rest", "revoked": removed - table.leases.len()}));
-        };
-
-        if action.moves_mouse {
+        let action = proposal.intent.local_action();
+        if action.as_ref().is_some_and(|action| action.moves_mouse) {
             let mode = self.state.computer_rpc().op_mode(&Map::new())?;
             if mode["mode"] != "drive" || mode["drive_consent"] != true {
                 return Err(ServiceError::Forbidden("Keep Mouse is on.".into()));
             }
         }
-        let scope = scope
-            .ok_or_else(|| lease_request("A reversible lease requires the app's binding_scope"))?;
+
+        let before = table.generation;
+        let commit = || self.apply_omni_proposal(&mut table, action, scope);
+        let result = match backend {
+            Some(backend) => backend.while_current(commit).ok_or_else(|| {
+                ServiceError::Forbidden("The aligned backend session ended.".into())
+            })?,
+            None => commit(),
+        };
+        if table.generation != before {
+            table.publish(self.state, &table.snapshot());
+            leases.changed.notify_one();
+        }
+        result
+    }
+
+    fn apply_omni_proposal(
+        &self,
+        table: &mut LeaseState,
+        action: Option<ReversibleAction>,
+        scope: Option<&OmniLeaseScope>,
+    ) -> Result<Value, ServiceError> {
         let now_ns = host_ns()?;
-        let age_ns = now_ns.saturating_sub(self.capture_end_ns);
-        if age_ns > 500_000_000 {
+        if now_ns.saturating_sub(self.capture_end_ns) > 500_000_000 {
             return Ok(json!({"status": "rejected", "reason": "stale_evidence"}));
         }
+        let Some(action) = action else {
+            let removed = table.leases.len();
+            table.leases.retain(|_, lease| !lease.inferred);
+            if table.leases.len() != removed {
+                table.invalidate();
+            }
+            return Ok(json!({"status": "rest", "revoked": removed - table.leases.len()}));
+        };
+        let scope = scope
+            .ok_or_else(|| lease_request("A reversible lease requires the app's binding_scope"))?;
         let now_ms = now_ns / 1_000_000;
-        let before = table.generation;
         table.expire(now_ms);
         let id = format!("omni-{}-{}", self.round, self.sequence);
         let lease = CompiledLease {
@@ -1010,15 +1037,14 @@ impl OmniSubmission<'_> {
                     && old.activity_ref == lease.activity_ref
             })
             .map(|old| old.lease_id.clone());
-        let rejection = table.grant(lease, replaces.as_deref(), false, now_ms);
-        if table.generation != before {
-            table.publish(self.state, &table.snapshot());
-            leases.changed.notify_one();
-        }
-        Ok(match rejection? {
-            Some(reason) => json!({"status": "rejected", "reason": reason}),
-            None => json!({"status": "installed", "lease_id": id, "generation": table.generation}),
-        })
+        Ok(
+            match table.grant(lease, replaces.as_deref(), false, now_ms)? {
+                Some(reason) => json!({"status": "rejected", "reason": reason}),
+                None => {
+                    json!({"status": "installed", "lease_id": id, "generation": table.generation})
+                }
+            },
+        )
     }
 }
 
@@ -1373,6 +1399,190 @@ mod tests {
     ) -> Result<Option<&'static str>, ServiceError> {
         table.expire(now_ms);
         table.apply(serde_json::from_value(request).unwrap(), owner, now_ms)
+    }
+
+    fn open_omni_test_session(state: &ServiceState) -> u64 {
+        state.register_live_session(crate::state::LiveSessionHandle {
+            session_id: "test-app".into(),
+            mic_paused: Default::default(),
+            barge_in_cancel: Default::default(),
+            tts_playing: Default::default(),
+            on_mic_pause: std::sync::Arc::new(|_, _| {}),
+            on_call_end: std::sync::Arc::new(|_, _| {}),
+            on_capture_mode: std::sync::Arc::new(|_| Ok(())),
+            on_interruption_mode: std::sync::Arc::new(|_| {}),
+        });
+        open_lease_session(state, "test-app");
+        state.compiled_leases.inner.lock().unwrap().round
+    }
+
+    fn omni_scope() -> OmniLeaseScope {
+        OmniLeaseScope {
+            actor: "person-1".into(),
+            track: "cam/1".into(),
+            activity_ref: "activity-1".into(),
+            surface: "display@1".into(),
+            grant_revision: 12,
+            source_feature: "input.position".into(),
+        }
+    }
+
+    #[test]
+    fn closed_fc_cancels_dequeued_proposal_before_lease_installation() {
+        use crate::voice::session_ws::realtime::tests::{
+            fc_fixture, fc_json, fc_ready, fc_send, fc_transport, start_mock_ws, StaticCreds,
+        };
+        use crate::voice::session_ws::realtime::{
+            LiveToolSpec, OmniAudio, OmniEvent, OmniSessionScope, RealtimeEvent,
+        };
+        use std::sync::Arc;
+
+        let dir = TestDir::new();
+        let state = dir.state();
+        let round = open_omni_test_session(&state);
+        let submission = state
+            .compiled_leases
+            .begin_omni(&state, round, "capture", host_ns().unwrap(), false)
+            .unwrap();
+        let (close_tx, close_rx) = mpsc::channel();
+        let (url, peer) = start_mock_ws(move |mut socket, _| {
+            assert_eq!(fc_json(&mut socket)["type"], "session.init");
+            fc_ready(&mut socket);
+            assert_eq!(fc_json(&mut socket)["input"]["input_id"], "capture");
+            fc_send(
+                &mut socket,
+                json!({
+                    "type": "response.unit.started", "input_id": "capture", "unit_index": 0,
+                }),
+            );
+            fc_send(
+                &mut socket,
+                json!({
+                    "type": "response.tool_call.done", "unit_index": 0, "tool_call_id": "fc_call_000000",
+                    "call": {"name": "propose", "arguments": {"intent": "draw"}},
+                }),
+            );
+            fc_send(
+                &mut socket,
+                json!({"type": "response.unit.committed", "unit_index": 0}),
+            );
+            close_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            fc_send(&mut socket, json!({"type": "session.closed"}));
+        });
+
+        let transport = fc_transport(&url.replace("/v1/realtime", "/backend"));
+        let timeout = Duration::from_secs(2);
+        let events = transport.connect_omni(
+            OmniSessionScope::LocalOnly,
+            "",
+            &[LiveToolSpec {
+                name: "propose".into(),
+                description: "Report intent".into(),
+                parameters: json!({
+                    "type": "object", "properties": {"intent": {"type": "string"}}, "required": ["intent"],
+                }),
+                behavior: None,
+                mutates_ui: false,
+                wire_declaration: None,
+            }],
+            Arc::new(StaticCreds("")),
+            submission.cancel.clone(),
+        ).unwrap();
+        assert!(matches!(
+            events.recv_aligned_timeout(timeout).unwrap(),
+            OmniEvent::Event(RealtimeEvent::SessionReady { .. })
+        ));
+        let input_cancel = events.input_lifetime();
+        let mut input = fc_fixture(Some(OmniAudio::MicAbsent));
+        input.input_revoked = input_cancel.clone();
+        transport
+            .try_send_named_omni_unit("capture", input)
+            .unwrap();
+        let OmniEvent::Event(RealtimeEvent::ToolCall { args, .. }) =
+            events.recv_aligned_timeout(timeout).unwrap()
+        else {
+            panic!("expected a proposal");
+        };
+        let proposal = serde_json::from_value(args).unwrap();
+        assert!(
+            matches!(events.recv_aligned_timeout(timeout).unwrap(), OmniEvent::Committed { input_id } if input_id == "capture")
+        );
+        assert!(!input_cancel.is_cancelled());
+
+        close_tx.send(()).unwrap();
+        assert!(matches!(
+            events.recv_aligned_timeout(timeout).unwrap(),
+            OmniEvent::Event(RealtimeEvent::Closed { .. })
+        ));
+        peer.join().unwrap();
+        assert!(input_cancel.is_cancelled());
+        submission.check_current().unwrap();
+        assert!(matches!(
+            submission.compile_omni_proposal(&proposal, Some(&omni_scope()), Some(&events)),
+            Err(ServiceError::Forbidden(_)),
+        ));
+        assert!(state
+            .compiled_leases
+            .inner
+            .lock()
+            .unwrap()
+            .leases
+            .is_empty());
+    }
+
+    #[test]
+    fn stale_omni_rest_and_draw_leave_newer_leases_intact() {
+        let dir = TestDir::new();
+        let state = dir.state();
+        let round = open_omni_test_session(&state);
+        let now = host_ns().unwrap();
+        let submission = state
+            .compiled_leases
+            .begin_omni(&state, round, "older-capture", now - 600_000_000, false)
+            .unwrap();
+        let before = {
+            let mut table = state.compiled_leases.inner.lock().unwrap();
+            let mut newer = lease(round, table.generation, "newer-lease", "cam/1", "local-ink");
+            newer["expires_ms"] = json!(now / 1_000_000 + MAX_LEASE_MS);
+            let mut newer: CompiledLease = serde_json::from_value(newer).unwrap();
+            newer.inferred = true;
+            assert_eq!(
+                table.grant(newer, None, false, now / 1_000_000).unwrap(),
+                None
+            );
+            table.snapshot()
+        };
+
+        for intent in [OmniIntent::Rest, OmniIntent::Draw] {
+            assert_eq!(
+                submission
+                    .compile_omni_proposal(&OmniProposal { intent }, Some(&omni_scope()), None)
+                    .unwrap(),
+                json!({"status": "rejected", "reason": "stale_evidence"}),
+            );
+            assert_eq!(
+                state.compiled_leases.inner.lock().unwrap().snapshot(),
+                before
+            );
+        }
+
+        drop(submission);
+        let fresh = state
+            .compiled_leases
+            .begin_omni(&state, round, "fresh-capture", host_ns().unwrap(), false)
+            .unwrap();
+        assert_eq!(
+            fresh
+                .compile_omni_proposal(
+                    &OmniProposal {
+                        intent: OmniIntent::Rest
+                    },
+                    None,
+                    None
+                )
+                .unwrap(),
+            json!({"status": "rest", "revoked": 1}),
+        );
     }
 
     #[test]

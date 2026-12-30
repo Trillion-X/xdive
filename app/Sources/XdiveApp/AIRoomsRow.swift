@@ -138,10 +138,13 @@ struct AIRoomsRowView: View {
     let walk: Namespace.ID
     var into: String?
     var isInTheAir = false
+    @Environment(\.peoplePresence) private var presence
 
     var body: some View {
         Group {
-            if row.isHeld { KeptPlace(cornerRadius: Theme.Radius.button).frame(width: row.side == .whole ? row.measure.left : nil, height: AIRoomsMeasure.plate) } else {
+            if row.isHeld { KeptPlace(cornerRadius: Theme.Radius.button).frame(width: row.side == .whole ? row.measure.left : nil, height: AIRoomsMeasure.plate) } else if let presence, !row.isNaming {
+                presenceRow(presence)
+            } else {
                 switch (row.thing, row.side) {
                 case (.ai(let ai), .whole), (.ai(let ai), .name):
                     sides { name(of: ai) } there: { there(ai) }
@@ -155,6 +158,45 @@ struct AIRoomsRowView: View {
         }
         .padding(.vertical, AIRoomsMeasure.air)
         .padding(.top, isInTheAir || row.isHeld ? 0 : row.gap)
+    }
+
+    @ViewBuilder
+    private func presenceRow(_ presence: PeoplePresenceActions) -> some View {
+        switch row.thing {
+        case .ai(let ai):
+            VStack(alignment: .leading, spacing: 0) {
+                PresenceActionRow(
+                    isSelected: ai.isPicked,
+                    actions: [("Talk", { hands.press(ai) }), ("Bring in", { presence.bring([ai.actor]) })]
+                        + presence.screenActions(for: [ai.actor])
+                ) {
+                    AIButton(ai: ai, list: list, hands: hands, choices: row.choices) { _ in
+                        PresenceRowLabel(name: ai.name, activity: ai.activityLine ?? ai.room?.name) { AIFace(ai: ai) }
+                    }
+                    .draggable(ai.actor.id)
+                }
+                if let question = ai.question {
+                    AIQuestion(ai: ai, question: question, width: row.wide, showsWho: false, isUnder: true, answer: hands.answer)
+                }
+            }
+        case .group(let group):
+            let members = group.everybody.map(\.actor)
+            PresenceActionRow(
+                isSelected: row.stands == .chosen,
+                actions: [("Talk", { hands.enter(group.id) }), ("Bring in", { presence.bring(members) })]
+                    + presence.screenActions(for: members)
+            ) {
+                AIGroupButton(group: group, list: list, hands: hands, choices: row.choices, isChosen: row.stands == .chosen) { _ in
+                    PresenceRowLabel(name: group.name, activity: nil) { AISign(group: group) }
+                }
+            }
+            .dropDestination(for: String.self) { ids, _ in
+                let keys = presence.keysForDrop(ids)
+                guard !keys.isEmpty else { return false }
+                list.put(keys, in: group.id, true)
+                return true
+            }
+        }
     }
 
     private func sides(@ViewBuilder _ name: () -> some View, @ViewBuilder there: () -> some View) -> some View {
@@ -487,11 +529,81 @@ private struct AIButton<Label: View>: View {
     }
 }
 
+struct PeoplePresenceActions {
+    let bring: ([ActorSeen]) -> Void
+    let hasScreen: (ActorSeen) -> Bool
+    let showScreens: ([ActorSeen]) -> Void
+    let keysForDrop: ([String]) -> [String]
+
+    func screenActions(for actors: [ActorSeen]) -> [(String, () -> Void)] {
+        let live = actors.filter(hasScreen)
+        return live.isEmpty ? [] : [("Screen", { showScreens(live) })]
+    }
+}
+
+private struct PeoplePresenceKey: EnvironmentKey {
+    static let defaultValue: PeoplePresenceActions? = nil
+}
+
+struct PresenceRowLabel<Mark: View>: View {
+    let name: String
+    let activity: String?
+    @ViewBuilder let mark: () -> Mark
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s8) {
+            mark().frame(width: AIRoomsMeasure.post)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(Theme.Typography.headline).foregroundStyle(P.ink).lineLimit(1)
+                if let activity {
+                    Text(activity).font(Theme.Typography.callout).foregroundStyle(P.ink2).lineLimit(1)
+                }
+            }
+        }
+        .padding(.leading, Theme.Space.s4)
+        .frame(maxWidth: .infinity, minHeight: AIRoomsMeasure.plate, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+struct PresenceActionRow<Label: View>: View {
+    var isSelected = false
+    let actions: [(String, () -> Void)]
+    @ViewBuilder let label: () -> Label
+    @ViewState private var hovered = false
+    @FocusState private var focusedAction: String?
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s4) {
+            label()
+            if hovered || focusedAction != nil {
+                ForEach(actions, id: \.0) { title, action in
+                    ScreenLookTactileButton(title: title, variant: .subtle, action: action)
+                        .fixedSize()
+                        .focused($focusedAction, equals: title)
+                }
+            }
+        }
+        .padding(.trailing, Theme.Space.s4)
+        .contentShape(Rectangle())
+        .background { AIGround(stands: isSelected ? .chosen : .free, hovered: hovered) }
+        .screenLookScreenHover { inside, _ in hovered = inside }
+        .accessibilityActions {
+            ForEach(actions, id: \.0) { title, action in Button(title, action: action) }
+        }
+    }
+}
+
 private struct PeopleCascadeKey: EnvironmentKey {
     static let defaultValue: ScreenLookHoverPopoverGroup? = nil
 }
 
 extension EnvironmentValues {
+    var peoplePresence: PeoplePresenceActions? {
+        get { self[PeoplePresenceKey.self] }
+        set { self[PeoplePresenceKey.self] = newValue }
+    }
+
     var peopleCascade: ScreenLookHoverPopoverGroup? {
         get { self[PeopleCascadeKey.self] }
         set { self[PeopleCascadeKey.self] = newValue }
@@ -505,7 +617,6 @@ private struct GroupPreview: View {
     let hands: AIHands
     let level: ScreenLookHoverPopoverGroup
     @Namespace private var walk
-
     var body: some View {
         MenuCard(group.name) {
             MenuCardLines(high: 360) {
@@ -513,6 +624,7 @@ private struct GroupPreview: View {
                     let row = AIRoomsRow(thing: thing, side: .line, measure: AIRoomsMeasure(width: 460))
                     AIRoomsRowView(row: row, list: list, hands: hands, walk: walk, into: group.id)
                 }
+                Color.clear.frame(height: Theme.Space.s16).accessibilityHidden(true)
             }
         }
         .environment(\.peopleCascade, level.submenu)
@@ -527,6 +639,8 @@ private struct AIGroupButton<Label: View>: View {
     let choices: [GroupChoice]
     let isChosen: Bool
     @Environment(\.peopleCascade) private var level
+    @Environment(\.peoplePresence) private var presence
+    @Environment(\.popoverShotStatic) private var shotStatic
     @ViewBuilder let label: (Bool) -> Label
     @ViewState private var hovered = false
     #if DEBUG
@@ -547,9 +661,10 @@ private struct AIGroupButton<Label: View>: View {
             .accessibilityActions { AIListActions(list: list, id: group.id, isPinned: group.row.isPinned, isInside: group.row.parent != nil) }
         return Group {
             if let level, !group.things.isEmpty {
-                button.screenLookHoverPopover(id: group.id, group: level, arrowEdge: .trailing,
-                                              handlesTap: false, contentStamp: group.everybody.map(\.id)) {
+                button.screenLookHoverPopover(id: group.id, group: level, arrowEdge: .leading,
+                                              enabled: !shotStatic, handlesTap: false, contentStamp: group.everybody.map(\.id)) {
                     GroupPreview(group: group, list: list, hands: hands, level: level)
+                        .environment(\.peoplePresence, presence)
                 }
             } else { button }
         }

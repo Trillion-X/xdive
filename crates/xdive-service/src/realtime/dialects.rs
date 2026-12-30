@@ -1207,7 +1207,7 @@ struct FcSession {
 
 impl FcSession {
     fn live(&self) -> bool {
-        !self.closed && !self.cancel.is_cancelled()
+        !self.closed && self.events.is_current()
     }
 
     fn close(&mut self) {
@@ -1468,34 +1468,37 @@ fn fc_enqueue(
         started: false,
         calls: Vec::new(),
     });
-    let scope = Arc::clone(scope);
-    let queued = writer.send_control(ControlCmd::ScopedText(
-        payload,
-        Box::new(move || {
-            let mut state = scope.lock().unwrap_or_else(|e| e.into_inner());
-            if !state.live() {
-                return false;
-            }
-            let Some(unit) = state
-                .correlation
-                .in_flight
-                .as_mut()
-                .filter(|unit| unit.id == id)
-            else {
-                return false;
-            };
-            if !unit.lifetime.is_current() {
-                state.close();
-                return false;
-            }
-            unit.sent = true;
-            true
-        }),
-    ));
+    let queued = writer.send_control(fc_unit_command(Arc::clone(scope), id, payload));
     if queued.is_err() {
         state.correlation.in_flight = None;
     }
     queued
+}
+
+fn fc_unit_command(scope: Arc<Mutex<FcSession>>, id: String, payload: String) -> ControlCmd {
+    ControlCmd::ScopedText(
+        payload,
+        Box::new(move |write| {
+            let mut state = scope.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.live() {
+                return None;
+            }
+            let cancel = state.cancel.clone();
+            let unit = state
+                .correlation
+                .in_flight
+                .as_mut()
+                .filter(|unit| unit.id == id)?;
+            // Hold both the session lock and the input cancellation guards
+            // through the actual socket write.
+            let result = unit.lifetime.while_current(&cancel, write);
+            match &result {
+                Some(Ok(())) => unit.sent = true,
+                _ => state.close(),
+            }
+            result
+        }),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1522,8 +1525,12 @@ impl WsTransportState {
     fn setup_command(&self, payload: String) -> ControlCmd {
         let Some(fc) = &self.fc else { return ControlCmd::Text(payload) };
         let fc = Arc::clone(fc);
-        ControlCmd::ScopedText(payload, Box::new(move || {
-            fc.lock().unwrap_or_else(|e| e.into_inner()).live()
+        ControlCmd::ScopedText(payload, Box::new(move |write| {
+            let state = fc.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.live() {
+                return None;
+            }
+            TurnCancelToken::while_current([&state.cancel], write)
         }))
     }
 
@@ -2225,9 +2232,12 @@ impl RealtimeTransport for WsRealtimeTransport {
             let lifetime = route.lifetime.clone();
             let scope = Arc::clone(fc);
             let sender = st.sender.lock().unwrap_or_else(|e| e.into_inner());
-            sender.as_ref().ok_or_else(fc_closed)?.send_control(ControlCmd::ScopedText(payload, Box::new(move || {
+            sender.as_ref().ok_or_else(fc_closed)?.send_control(ControlCmd::ScopedText(payload, Box::new(move |write| {
                 let state = scope.lock().unwrap_or_else(|e| e.into_inner());
-                state.live() && lifetime.is_current()
+                if !state.live() {
+                    return None;
+                }
+                lifetime.while_current(&state.cancel, write)
             })))?;
             state.correlation.results.remove(call_id);
             return Ok(());
@@ -2968,6 +2978,102 @@ fn _touch_instant(_: Instant) {}
 #[cfg(test)]
 mod live_sessions_tests {
     use super::*;
+
+    #[test]
+    fn fc_append_holds_the_session_and_input_guards_through_the_socket_write() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        for revoke in ["session", "root", "unit", "mic"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut writer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let cancel = TurnCancelToken::new();
+            let unit = TurnCancelToken::new();
+            let mic = TurnCancelToken::new();
+            let input = OmniUnit {
+                audio: Some(OmniAudio::Captured(
+                    AudioChunk::new(vec![], 16_000, 0).with_input_lifetime(mic.clone()),
+                )),
+                masked_jpegs: vec![],
+                input_revoked: unit.clone(),
+            };
+            let (events, _) = OmniEventQueue::new(cancel.clone());
+            let scope = Arc::new(Mutex::new(FcSession {
+                socket: writer.try_clone().unwrap(),
+                cancel: cancel.clone(),
+                tools: vec![],
+                correlation: FcCorrelation {
+                    in_flight: Some(FcUnit {
+                        id: "capture".into(),
+                        index: 0,
+                        lifetime: input.lifetime(),
+                        sent: false,
+                        started: false,
+                        calls: vec![],
+                    }),
+                    ..FcCorrelation::default()
+                },
+                events,
+                receipt_pong: None,
+                closed: false,
+            }));
+            let command = || fc_unit_command(scope.clone(), "capture".into(), "capture".into());
+            let ControlCmd::ScopedText(_, with_permission) = command() else {
+                unreachable!()
+            };
+            let ControlCmd::ScopedText(_, queued) = command() else {
+                unreachable!()
+            };
+
+            let (started_tx, started_rx) = mpsc::channel();
+            let (revoking_tx, revoking_rx) = mpsc::channel();
+            let (revoked_tx, revoked_rx) = mpsc::channel();
+            thread::scope(|threads| {
+                let scope_for_revoke = scope.clone();
+                let revoke = match revoke {
+                    "root" => Some(cancel),
+                    "unit" => Some(unit),
+                    "mic" => Some(mic),
+                    _ => None,
+                };
+                threads.spawn(move || {
+                    started_rx.recv().unwrap();
+                    revoking_tx.send(()).unwrap();
+                    if let Some(token) = revoke {
+                        token.cancel("revoked");
+                    } else {
+                        scope_for_revoke.lock().unwrap().close();
+                    }
+                    revoked_tx.send(()).unwrap();
+                });
+
+                with_permission(&mut || {
+                    assert!(matches!(
+                        scope.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    started_tx.send(()).unwrap();
+                    revoking_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                    assert_eq!(
+                        revoked_rx.recv_timeout(Duration::from_millis(25)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    );
+                    writer.write_all(b"first")
+                })
+                .expect("current write is allowed")
+                .unwrap();
+                revoked_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            });
+
+            assert!(queued(&mut || panic!("revoked {revoke} reached the socket")).is_none());
+            writer.shutdown(Shutdown::Write).ok();
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).unwrap();
+            assert_eq!(received, b"first");
+        }
+    }
 
     #[test]
     fn openai_live_sessions_v1_dialect_is_registered_and_handles_client_delegation() {

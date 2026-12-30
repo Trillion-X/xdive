@@ -28,7 +28,7 @@ pub struct AudioChunk {
     pub captured_at: Instant,
     pub seq: u64,
     pub generation: u64,
-    input_revoked: Option<Arc<AtomicBool>>,
+    input_revoked: Option<TurnCancelToken>,
 }
 
 impl AudioChunk {
@@ -48,13 +48,13 @@ impl AudioChunk {
         self
     }
 
-    pub(crate) fn with_input_lifetime(mut self, revoked: Arc<AtomicBool>) -> Self {
+    pub(crate) fn with_input_lifetime(mut self, revoked: TurnCancelToken) -> Self {
         self.input_revoked = Some(revoked);
         self
     }
 
     pub(super) fn input_is_current(&self) -> bool {
-        self.input_revoked.as_ref().is_none_or(|revoked| !revoked.load(Ordering::Acquire))
+        !self.input_revoked.as_ref().is_some_and(TurnCancelToken::is_cancelled)
     }
 
     pub fn duration_ms(&self) -> u64 {
@@ -101,7 +101,7 @@ impl VideoFrame {
 pub struct OmniUnit {
     pub audio: Option<OmniAudio>,
     pub masked_jpegs: Vec<VideoFrame>,
-    pub input_revoked: Arc<AtomicBool>,
+    pub input_revoked: TurnCancelToken,
 }
 
 #[derive(Debug, Clone)]
@@ -124,7 +124,7 @@ pub(crate) fn valid_omni_input_id(id: &str) -> bool {
 impl OmniUnit {
     pub(super) fn lifetime(&self) -> OmniInputLifetime {
         OmniInputLifetime {
-            unit: Arc::clone(&self.input_revoked),
+            unit: self.input_revoked.clone(),
             mic: match &self.audio {
                 Some(OmniAudio::Captured(chunk)) => chunk.input_revoked.clone(),
                 _ => None,
@@ -135,17 +135,24 @@ impl OmniUnit {
 
 #[derive(Debug, Clone)]
 pub(super) struct OmniInputLifetime {
-    unit: Arc<AtomicBool>,
-    mic: Option<Arc<AtomicBool>>,
+    unit: TurnCancelToken,
+    mic: Option<TurnCancelToken>,
 }
 
 impl OmniInputLifetime {
     pub(super) fn is_current(&self) -> bool {
-        !self.unit.load(Ordering::Acquire)
-            && self
-                .mic
-                .as_ref()
-                .is_none_or(|revoked| !revoked.load(Ordering::Acquire))
+        !self.unit.is_cancelled() && !self.mic.as_ref().is_some_and(TurnCancelToken::is_cancelled)
+    }
+
+    pub(super) fn while_current<T>(
+        &self,
+        session: &TurnCancelToken,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        TurnCancelToken::while_current(
+            [session, &self.unit, self.mic.as_ref().unwrap_or(session)],
+            action,
+        )
     }
 }
 
@@ -1499,7 +1506,7 @@ pub enum OmniEvent {
 struct QueuedOmniEvent {
     event: OmniEvent,
     lifetime: Option<OmniInputLifetime>,
-    generation: Option<u64>,
+    scoped: bool,
 }
 
 #[derive(Default)]
@@ -1511,7 +1518,7 @@ struct OmniQueue {
 pub(super) struct OmniEventQueue {
     queue: Mutex<OmniQueue>,
     ready: Condvar,
-    generation: AtomicU64,
+    lifetime: TurnCancelToken,
     cancel: TurnCancelToken,
 }
 
@@ -1522,7 +1529,7 @@ impl OmniEventQueue {
         let queue = Arc::new(Self {
             queue: Mutex::default(),
             ready: Condvar::new(),
-            generation: AtomicU64::new(0),
+            lifetime: TurnCancelToken::new(),
             cancel,
         });
         (queue.clone(), OmniEventReceiver(queue))
@@ -1546,7 +1553,6 @@ impl OmniEventQueue {
         lifetime: Option<OmniInputLifetime>,
     ) -> bool {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let generation = self.generation.load(Ordering::Acquire);
         fn audio(event: &OmniEvent) -> bool {
             matches!(event, OmniEvent::Event(RealtimeEvent::AudioOut { .. }))
         }
@@ -1560,7 +1566,7 @@ impl OmniEventQueue {
                     RealtimeEvent::Closed { .. } | RealtimeEvent::Error { fatal: true, .. }
                 )
             );
-            if queue.finished || (!terminal && (generation != 0 || self.cancel.is_cancelled())) {
+            if queue.finished || (!terminal && !self.is_current()) {
                 return false;
             }
             if state(&event) {
@@ -1576,15 +1582,15 @@ impl OmniEventQueue {
                 } else {
                     // Losing a transcript, proposal or commit would be ambiguous.
                     // Discard every scoped event before the receiver can dequeue.
-                    self.generation.fetch_add(1, Ordering::AcqRel);
-                    queue.events.retain(|queued| queued.generation.is_none());
+                    self.lifetime.cancel("aligned event queue overflowed");
+                    queue.events.retain(|queued| !queued.scoped);
                     return false;
                 }
             }
             queue.events.push_back(QueuedOmniEvent {
                 event,
                 lifetime: lifetime.clone(),
-                generation: (!terminal).then_some(generation),
+                scoped: !terminal,
             });
         }
         self.ready.notify_one();
@@ -1593,9 +1599,13 @@ impl OmniEventQueue {
 
     pub(super) fn revoke(&self) {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        queue.events.retain(|queued| queued.generation.is_none());
+        self.lifetime.cancel("aligned backend closed");
+        queue.events.retain(|queued| !queued.scoped);
         self.ready.notify_one();
+    }
+
+    pub(super) fn is_current(&self) -> bool {
+        !self.lifetime.is_cancelled() && !self.cancel.is_cancelled()
     }
 
     pub(super) fn finish(&self) {
@@ -1615,7 +1625,15 @@ impl std::fmt::Debug for OmniEventReceiver {
 
 impl OmniEventReceiver {
     pub(crate) fn is_current(&self) -> bool {
-        self.0.generation.load(Ordering::Acquire) == 0 && !self.0.cancel.is_cancelled()
+        self.0.is_current()
+    }
+
+    pub(crate) fn input_lifetime(&self) -> TurnCancelToken {
+        self.0.lifetime.clone()
+    }
+
+    pub(crate) fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+        TurnCancelToken::while_current([&self.0.cancel, &self.0.lifetime], action)
     }
 
     pub fn recv_aligned_timeout(
@@ -1626,9 +1644,7 @@ impl OmniEventReceiver {
         let started = Instant::now();
         loop {
             while let Some(queued) = queue.events.pop_front() {
-                if queued.generation.is_some_and(|generation| {
-                    self.0.generation.load(Ordering::Acquire) != generation || self.0.cancel.is_cancelled()
-                }) || queued
+                if (queued.scoped && !self.is_current()) || queued
                     .lifetime
                     .is_some_and(|lifetime| !lifetime.is_current())
                 {

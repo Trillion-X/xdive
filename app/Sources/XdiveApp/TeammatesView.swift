@@ -108,6 +108,7 @@ struct OrganizedActorsView: View {
     @StateObject private var hoverGlance = ActorHoverGlanceController(hoverDelayMs: 500)
     @ViewState private var memory = ListMemory()
     @Environment(\.popoverShotStatic) private var shotStatic
+    @Environment(\.peoplePresence) private var presence
 
     @MainActor init(
         actors: [ActorSeen],
@@ -211,7 +212,7 @@ struct OrganizedActorsView: View {
                             list: list, ais: here(ais), width: width, hidesEmpty: true,
                             memory: memory, hands: hands, mutedActorIDs: mutedActorIDs, onToggleMute: onToggleMute
                         ),
-                        forcingStandard: list.search != nil
+                        forcingStandard: presence != nil || list.search != nil
                     ).transition(.opacity)
                 }
                 AIListLine(list)
@@ -304,7 +305,7 @@ struct OrganizedActorsView: View {
     private func press(_ key: String, with modifiers: NSEvent.ModifierFlags = []) {
         let wasSearching = list.search != nil
         pressed {
-            list.press(ai: key, adding: modifiers.contains(.command), through: modifiers.contains(.shift), of: memory.order, opens: opensMicrophone())
+            list.press(ai: key, adding: modifiers.contains(.command), through: modifiers.contains(.shift), of: memory.order, opens: presence != nil || opensMicrophone())
             if modifiers.intersection([.command, .shift]).isEmpty { list.search = nil }
         }
         // Found, so the next thing is what to say.
@@ -315,7 +316,12 @@ struct OrganizedActorsView: View {
 
     private var hands: AIHands {
         AIHands(
-            press: { press($0.key, with: NSEvent.modifierFlags) }, enter: { id in pressed { list.press(group: id) } }, point: point, answer: onAnswer, goToRoom: onGoToRoom,
+            press: { press($0.key, with: NSEvent.modifierFlags) }, enter: { id in
+                pressed {
+                    if presence != nil && list.inside == id { list.letGo() }
+                    list.press(group: id)
+                }
+            }, point: point, answer: onAnswer, goToRoom: onGoToRoom,
             openIn: first(onRequestOpenIn), viewSurface: first(onViewSurface), viewAllSurfaces: onViewAllSurfaces.map { act in { hoverGlance.dismissImmediately(); act() } },
             dropNote: first(onDropNote), invite: first(onInvite), leave: first(onLeave), rename: first(onRename), setRole: first(onSetRole), clearRole: first(onClearRole)
         )
@@ -327,7 +333,7 @@ struct OrganizedActorsView: View {
     }
 
     private func point(_ ai: AIInList, _ isInside: Bool, _ anchor: ActorHoverAnchorBox) {
-        guard !shotStatic else { return }
+        guard !shotStatic, presence == nil else { return }
         memory.pointer(isInside, on: ai.actor, face: ai.face, at: anchor) { actor, face, isInside, place in
             guard isInside else { return hoverGlance.endHover(actorID: actor.id) }
             hoverGlance.onLoadHarnesses = onLoadHarnesses

@@ -366,6 +366,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }
+        state.onOpenSharedScreen = { [weak self] id in
+            self?.openSurfaceViewer(actors: [], sharedScreenID: id)
+        }
         state.onWallSign = { [weak self] group, place in
             MainActor.assumeIsolated { self?.surfaceViewer.joins(group, at: place) }
         }
@@ -1002,7 +1005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return viewer
     }
 
-    func openSurfaceViewer(actors: [ActorSeen]) {
+    func openSurfaceViewer(actors: [ActorSeen], sharedScreenID: String? = nil) {
         // Without desktops of their own, a jump to one AI goes to its chat.
         if !AIDesktops.areOn, actors.count == 1, let actor = actors.first {
             Task { @MainActor [state] in
@@ -1012,7 +1015,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Before the menu goes: a wall that hangs from it stays then.
         MainActor.assumeIsolated {
-            surfaceViewer.show(actors: actors)
+            surfaceViewer.show(actors: actors, sharedScreenID: sharedScreenID)
         }
         if !popoverAnchor.isFloating {
             closePopover()

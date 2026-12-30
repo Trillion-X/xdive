@@ -3429,12 +3429,16 @@ impl ServiceState {
     pub fn set_mic_paused(&self, paused: bool) {
         let mut streams = self.peer_streams.lock().unwrap_or_else(|e| e.into_inner());
         if paused {
+            self.compiled_leases.pause_omni_input(|| {
+                self.live_input_generation.fetch_add(1, Ordering::AcqRel);
+                self.active_mic_paused.store(true, Ordering::Release);
+            });
             for slot in streams.values_mut() {
                 slot.discard_mic();
             }
-            self.live_input_generation.fetch_add(1, Ordering::AcqRel);
+        } else {
+            self.active_mic_paused.store(false, Ordering::Release);
         }
-        self.active_mic_paused.store(paused, Ordering::Release);
     }
 
     fn apply_live_sessions_mic_pause(&self, reason: &str, resume_phrases: &[String]) {

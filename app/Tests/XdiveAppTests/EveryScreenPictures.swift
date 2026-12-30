@@ -102,7 +102,7 @@ struct EveryScreenPictures {
 
     /// The view as the graphics chip draws it on a screen, without a screen. `cacheDisplay` draws a symbol with several
     /// layers in plain white, and leaves out whatever only the chip can draw.
-    static func drawn(_ view: NSView, scale: CGFloat = 2) -> NSBitmapImageRep? {
+    static func drawn(_ view: NSView, scale: CGFloat = 2, background: NSColor? = .windowBackgroundColor) -> NSBitmapImageRep? {
         guard let (device, queue) = chip, let layer = view.layer else { return nil }
         let wide = Int(view.bounds.width * scale), high = Int(view.bounds.height * scale)
         let paper = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: wide, height: high, mipmapped: false)
@@ -113,7 +113,7 @@ struct EveryScreenPictures {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         root.frame = CGRect(x: 0, y: 0, width: wide, height: high)
-        view.effectiveAppearance.performAsCurrentDrawingAppearance { root.backgroundColor = NSColor.windowBackgroundColor.cgColor }
+        view.effectiveAppearance.performAsCurrentDrawingAppearance { root.backgroundColor = (background ?? .clear).cgColor }
         layer.removeFromSuperlayer()
         root.addSublayer(layer)
         (layer.anchorPoint, layer.position, layer.transform) = (.zero, .zero, CATransform3DMakeScale(scale, scale, 1))
@@ -141,7 +141,7 @@ struct EveryScreenPictures {
         for row in 0 ..< high {
             for column in 0 ..< wide {
                 let from = ((high - 1 - row) * wide + column) * 4, to = (row * wide + column) * 4
-                (out[to], out[to + 1], out[to + 2], out[to + 3]) = (pixels[from + 2], pixels[from + 1], pixels[from], 255)
+                (out[to], out[to + 1], out[to + 2], out[to + 3]) = (pixels[from + 2], pixels[from + 1], pixels[from], background == nil ? pixels[from + 3] : 255)
             }
         }
         return picture.retagging(with: .sRGB)

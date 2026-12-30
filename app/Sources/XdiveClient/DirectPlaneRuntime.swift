@@ -593,7 +593,9 @@ public final class DirectPlaneRuntime: ObservableObject {
             var facts = frame
             if !hands { facts.hand = nil }
             if !face { facts.face = nil }
-            capture.camera(packet, dynamics: facts)
+            // Full camera image is cleared for the local omni model only when face/eyes camera viewing is enabled;
+            // a hands-only geometry session never forwards full face/room video frames.
+            capture.camera(packet, dynamics: facts, cameraClearedForRecipient: face)
         }
         refreshBindingsFromService()
         refreshKeepMouseFromService()

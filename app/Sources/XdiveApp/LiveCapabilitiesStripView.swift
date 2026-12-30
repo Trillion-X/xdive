@@ -4,117 +4,55 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
-/// Ultra-minimal, pure open-DATA 1-row borderless capability bar (`capabilities.v1`) for the Mac menu-bar popover.
-///
-/// - Zero header/status text clutter ("Senses & outputs", "Ready · sensing on", "Turn all off" live in the inspector/More menu).
-/// - Zero dark square boxes behind icons (`icon-in-a-box` eliminated; calm 36×36 borderless tap targets with hover highlight + tooltip).
-/// - 100% honest live telemetry colors:
-///   - `.tracking` / `.recognizing` / `.acting` (actually perceiving/acting live) -> `.systemGreen`
-///   - `.enabled` (armed standby, not currently seeing hand/face/voice) -> calm `P.ink` (never lying green)
-///   - `.interrupted` (camera denied or capture unavailable while enabled) -> `.systemRed` (click opens Camera Settings)
-///   - `.available` / `.unavailable` (off) -> `inactiveSymbolTone` (e.g. `.systemRed` on `faceid`) or muted `P.ink3`
-/// - Progressive disclosure: Typing (`keyboard`), People (`person.2`), and More (`slider.horizontal.3`) unfold full intact panels on demand.
-struct LiveCapabilitiesStripView: View {
+struct LiveCapabilitiesStripView<Composer: View, People: View, Mixer: View, Controls: View>: View {
     @ObservedObject var state: AppState
+    @ObservedObject var hoverPopoverGroup: ScreenLookHoverPopoverGroup
     @Binding var composerOpen: Bool
     @Binding var peopleOpen: Bool
-    var showMoreMenu: Bool = true
-    var onOpenScreens: (() -> Void)? = nil
-    var onOpenSettings: (() -> Void)? = nil
+    let hearer: String
+    let openSettings: () -> Void
+    @ViewBuilder let composer: () -> Composer
+    @ViewBuilder let people: () -> People
+    @ViewBuilder let mixer: () -> Mixer
+    @ViewBuilder let controls: () -> Controls
 
     @ObservedObject private var gazeStore = MultimodalGazeGesturesStore.shared
     @ObservedObject private var directPlane = DirectPlaneRuntime.shared
     @ObservedObject private var vision = VisionMultimodalTracker.shared
     @ObservedObject private var silentBridge = HeadphoneSilentSpeechBridge.shared
     @ObservedObject private var cameraSilentBridge = CameraSilentSpeechBridge.shared
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @State private var inspectedCapabilityID: String?
-
-    private var expressionCapabilities: [CapabilityDescriptor] {
-        directPlane.capabilities.filter { $0.freedom == "expression" }
-    }
-
-    private var outputCapabilities: [CapabilityDescriptor] {
-        directPlane.capabilities.filter { $0.freedom != "expression" }
-    }
+    @Environment(\.popoverShotStatic) private var shotStatic
 
     var body: some View {
         HStack(spacing: ScreenLookControlMetrics.gap) {
-            ForEach(expressionCapabilities) { cap in
-                capabilityIconButton(cap)
-                    .popover(isPresented: Binding(
-                        get: { inspectedCapabilityID == cap.id },
-                        set: { if !$0 { inspectedCapabilityID = nil } }
-                    ), arrowEdge: .bottom) {
-                        capabilityBindingsPopover(for: cap)
-                    }
-            }
-
-            utilityIconButton(
-                id: "ui:type",
-                symbol: "keyboard",
-                active: composerOpen,
-                tooltip: composerOpen ? "Hide typing" : "Type a message"
-            ) {
-                withAnimation(Theme.Motion.snappy) { composerOpen.toggle() }
-            }
-
-            utilityIconButton(
-                id: "ui:people",
-                symbol: "person.2",
-                active: peopleOpen,
-                tooltip: peopleOpen ? "Hide people & rooms" : "People, AIs & rooms"
-            ) {
-                withAnimation(Theme.Motion.snappy) { peopleOpen.toggle() }
-            }
-
-            ForEach(outputCapabilities) { cap in
-                capabilityIconButton(cap)
-                    .popover(isPresented: Binding(
-                        get: { inspectedCapabilityID == cap.id },
-                        set: { if !$0 { inspectedCapabilityID = nil } }
-                    ), arrowEdge: .bottom) {
-                        capabilityBindingsPopover(for: cap)
-                    }
-            }
-
-            if showMoreMenu {
-                Menu {
-                    if directPlane.interruptReason != nil {
-                        Button("Allow Camera in System Settings…") {
-                            gazeStore.openCameraPrivacySettings()
-                        }
-                        Divider()
-                    }
-                    Button(directPlane.anyToggleableExpressionOn ? "Turn all sensing off" : "Turn all sensing on") {
-                        directPlane.setAllExpressionCapabilitiesEnabled(!directPlane.anyToggleableExpressionOn)
-                    }
-                    if let onOpenScreens {
-                        Button("Screens & computers") { onOpenScreens() }
-                    }
-                    Divider()
-                    if let onOpenSettings {
-                        Button("Settings…") { onOpenSettings() }
-                    }
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: ScreenLookControlMetrics.fontSize, weight: .medium))
-                        .foregroundStyle(P.ink3)
-                        .opacity(0.72)
-                        .frame(width: ScreenLookControlMetrics.height, height: ScreenLookControlMetrics.height)
-                        .contentShape(Rectangle())
+            ForEach(Sense.allCases) { sense in
+                let telemetry = directPlane.capabilities.first { $0.id == sense.id }?.telemetryState ?? .unavailable
+                icon(sense.id, sense.symbol, "\(sense.rawValue), \(telemetry.label)",
+                     active: telemetry.isOn, interrupted: telemetry == .interrupted) {
+                    sense.toggle(using: directPlane, camera: gazeStore)
+                } panel: {
+                    SenseCard(state: state, sense: sense, hearer: hearer, openSettings: openSettings)
                 }
-                .tint(P.ink3)
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .iconTooltip("More controls & settings")
             }
+            icon("type", "keyboard", "Write to anyone", active: composerOpen) {
+                hoverPopoverGroup.dismissAll()
+                withAnimation(Theme.Motion.snappy) { composerOpen.toggle() }
+            } panel: { composer() }
+            icon("people", "person.2", "People", active: peopleOpen || hoverPopoverGroup.pinnedID == "people") {
+                hoverPopoverGroup.toggleClickPin(id: "people")
+            } panel: { people() }
+            icon("speakers", state.voiceMuted ? "speaker.slash" : "speaker.wave.2.fill", "Speakers",
+                 active: !state.voiceMuted && state.voiceVolume > 0.001) {
+                let isSilent = state.voiceMuted || state.voiceVolume <= 0.001
+                if isSilent && state.voiceVolume <= 0.001 { state.voiceVolume = 1 }
+                state.voiceMuted = !isSilent
+            } panel: { mixer() }
+            icon("controls", "slider.horizontal.3", "Controls and settings", active: hoverPopoverGroup.pinnedID == "controls") {
+                hoverPopoverGroup.toggleClickPin(id: "controls")
+            } panel: { controls() }
         }
         .onAppear {
+            guard !shotStatic, hoverPopoverGroup.ordersPanelFront else { return }
             Task { await gazeStore.refreshCameras() }
             syncAll()
         }
@@ -123,142 +61,21 @@ struct LiveCapabilitiesStripView: View {
         .onChange(of: vision.status) { _, _ in syncAll() }
         .onChange(of: state.live) { _, _ in directPlane.refreshCapabilities() }
         .onChange(of: state.isMicMuted) { _, _ in directPlane.refreshCapabilities() }
-        .onChange(of: state.voiceMuted) { _, _ in directPlane.refreshCapabilities() }
         .onChange(of: silentBridge.isListening) { _, _ in directPlane.refreshCapabilities() }
         .onChange(of: cameraSilentBridge.telemetryState) { _, _ in directPlane.refreshCapabilities() }
     }
 
-    @ViewBuilder
-    private func capabilityIconButton(_ cap: CapabilityDescriptor) -> some View {
-        let allowsMotion = cap.telemetryState.allowsLiveMotion && !reduceMotion
-        let dx: CGFloat = allowsMotion ? CGFloat((cap.liveOffsetX ?? 0) * 2.2) : 0
-        let dy: CGFloat = allowsMotion ? CGFloat((cap.liveOffsetY ?? 0) * 2.2) : 0
-
-        ScreenLookTactileButton(
-            symbol: cap.symbol,
-            variant: .subtle,
-            isActive: cap.telemetryState.isOn,
-            tint: honestGlyphColor(cap),
-            tooltip: tileHelp(cap),
-            accessibilityLabelText: "\(cap.label), \(cap.telemetryState.label)"
-        ) {
-            if cap.telemetryState == .interrupted && cap.supportsBindingsInspector {
-                gazeStore.openCameraPrivacySettings()
-            } else {
-                directPlane.toggleCapability(id: cap.id)
-            }
-        }
-        .offset(x: dx, y: dy)
-        .animation(allowsMotion ? .easeOut(duration: 0.08) : nil, value: dx)
-        .animation(allowsMotion ? .easeOut(duration: 0.08) : nil, value: dy)
-        .contextMenu {
-            Button(cap.telemetryState.isOn ? "Turn off" : "Turn on") { directPlane.toggleCapability(id: cap.id) }
-            Button("Bindings & source…") { inspectedCapabilityID = cap.id }
-            if cap.supportsBindingsInspector {
-                Divider()
-                Button("Open Camera Settings…") { gazeStore.openCameraPrivacySettings() }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func utilityIconButton(
-        id: String,
-        symbol: String,
-        active: Bool,
-        tooltip: String,
-        action: @escaping () -> Void
+    private func icon<Panel: View>(
+        _ id: String, _ symbol: String, _ label: String, active: Bool, interrupted: Bool = false,
+        action: @escaping () -> Void, @ViewBuilder panel: @escaping () -> Panel
     ) -> some View {
         ScreenLookTactileButton(
-            symbol: symbol,
-            variant: .subtle,
-            isActive: active,
-            tint: active ? Color(nsColor: .systemGreen) : P.ink3,
-            tooltip: tooltip,
-            accessibilityLabelText: tooltip,
-            action: action
+            symbol: symbol, variant: .subtle, isActive: active,
+            tint: interrupted ? Color(nsColor: .systemRed) : active ? Color(nsColor: .systemGreen) : P.ink3,
+            accessibilityLabelText: label, action: action
         )
-    }
-
-    /// Uniform color rule across all 8 icons: grayed out when inactive, green when active/clicked/live.
-    private func honestGlyphColor(_ cap: CapabilityDescriptor) -> Color {
-        switch cap.telemetryState {
-        case .enabled, .tracking, .recognizing, .acting:
-            return Color(nsColor: .systemGreen)
-        case .interrupted:
-            return Color(nsColor: .systemRed)
-        case .available:
-            return P.ink3
-        case .unavailable:
-            return P.ink3.opacity(0.45)
-        }
-    }
-
-    @ViewBuilder
-    private func capabilityBindingsPopover(for cap: CapabilityDescriptor) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(cap.label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(P.ink)
-                Spacer()
-                Text(cap.telemetryState.label)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(cap.telemetryState == .interrupted ? Color(nsColor: .systemRed) : P.ink3)
-            }
-
-            if let reason = cap.telemetryReason, !reason.isEmpty {
-                Text(reason)
-                    .font(.system(size: 11))
-                    .foregroundStyle(cap.telemetryState == .interrupted ? Color(nsColor: .systemRed) : P.ink3)
-            }
-
-            if let source = cap.activeSourceLabel, !source.isEmpty {
-                Text("Source: \(source)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(P.ink3)
-            }
-
-            if cap.supportsBindingsInspector {
-                Divider()
-                Text("Live direct bindings")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(P.ink3)
-
-                ForEach(directPlane.bindings) { binding in
-                    Toggle(binding.label, isOn: Binding(
-                        get: { binding.enabled },
-                        set: { _ in directPlane.toggleBinding(id: binding.id) }
-                    ))
-                    .toggleStyle(.switch)
-                    .font(.system(size: 12))
-                }
-
-                if !gazeStore.discoveredCameras.isEmpty {
-                    Divider()
-                    Text("Camera")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(P.ink3)
-                    ForEach(gazeStore.discoveredCameras.filter { !$0.excluded }, id: \.device.uniqueID) { entry in
-                        Button {
-                            gazeStore.selectCamera(uid: entry.device.uniqueID)
-                        } label: {
-                            HStack {
-                                Image(systemName: gazeStore.cameraConfig.preferredDeviceUID == entry.device.uniqueID ? "checkmark" : "video")
-                                    .frame(width: 14)
-                                Text(entry.device.localizedName)
-                                    .lineLimit(1)
-                                Spacer()
-                            }
-                            .font(.system(size: 11))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .frame(width: 260)
+        .screenLookHoverPopover(id: id, group: hoverPopoverGroup, arrowEdge: .top,
+                               enabled: !shotStatic, handlesTap: false, content: panel)
     }
 
     private func syncAll() {
@@ -270,11 +87,163 @@ struct LiveCapabilitiesStripView: View {
         )
     }
 
-    private func tileHelp(_ cap: CapabilityDescriptor) -> String {
-        var parts = ["\(cap.label): \(cap.telemetryState.label)"]
-        if let src = cap.activeSourceLabel, !src.isEmpty { parts.append(src) }
-        if let reason = cap.telemetryReason, !reason.isEmpty { parts.append(reason) }
-        parts.append("Right-click for bindings")
-        return parts.joined(separator: " · ")
+    enum Sense: String, CaseIterable, Identifiable {
+        case hands = "Hands"
+        case eyes = "Eyes & face"
+        case voice = "Voice"
+        case silent = "Silent speech"
+
+        var id: String {
+            switch self {
+            case .hands: return "cap:camera_hands:main"
+            case .eyes: return "cap:camera_face_eyes:main"
+            case .voice: return "cap:mic_voice:main"
+            case .silent: return "cap:silent_speech:main"
+            }
+        }
+
+        @MainActor
+        func toggle(using directPlane: DirectPlaneRuntime, camera: MultimodalGazeGesturesStore) {
+            if self == .hands, camera.handGesturesEnabled {
+                camera.setHandGesturesEnabled(false)
+            } else if self == .eyes, camera.gazeState.gazeEnabled {
+                camera.setGazeEnabled(false)
+            } else {
+                directPlane.toggleCapability(id: id)
+            }
+        }
+
+        @MainActor
+        func isEnabled(_ capability: CapabilityDescriptor?, camera: MultimodalGazeGesturesStore) -> Bool {
+            switch self {
+            case .hands: return camera.handGesturesEnabled
+            case .eyes: return camera.gazeState.gazeEnabled
+            default: return capability?.telemetryState.isOn == true
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .hands: return "hand.raised"
+            case .eyes: return "faceid"
+            case .voice: return "waveform"
+            case .silent: return "mouth"
+            }
+        }
+    }
+
+    private struct SenseCard: View {
+        @ObservedObject var state: AppState
+        let sense: Sense
+        let hearer: String
+        let openSettings: () -> Void
+        @ObservedObject private var gazeStore = MultimodalGazeGesturesStore.shared
+        @ObservedObject private var directPlane = DirectPlaneRuntime.shared
+
+        private var capability: CapabilityDescriptor? {
+            directPlane.capabilities.first { $0.id == sense.id }
+        }
+
+        var body: some View {
+            let telemetry = capability?.telemetryState ?? .unavailable
+            MenuCard(sense.rawValue) {
+                MenuCardLines(high: 420) {
+                    ScreenLookMenuRow(label: sense.isEnabled(capability, camera: gazeStore) ? "Turn off" : "Turn on",
+                                      symbol: sense.symbol, trailingText: status(telemetry)) {
+                        sense.toggle(using: directPlane, camera: gazeStore)
+                    }
+                    if let reason = capability?.telemetryReason {
+                        note(reason)
+                    }
+                    switch sense {
+                    case .hands, .eyes:
+                        cameraControls
+                        if sense == .hands {
+                            SensingMenuRow()
+                            note(directPlane.keepMouseEnforced ? "Keep mouse is on" : "Keep mouse is off")
+                        } else {
+                            ScreenLookMenuRow(label: "Calibrate gaze", symbol: "scope") {
+                                openSettings()
+                                gazeStore.startQuickCalibration()
+                            }
+                        }
+                    case .voice:
+                        voiceControls
+                    case .silent:
+                        note(capability?.activeSourceLabel ?? "Headphones / Camera")
+                    }
+                }
+            }
+        }
+
+        private func status(_ telemetry: CapabilityTelemetryState) -> String {
+            guard sense == .voice else { return telemetry.label }
+            if state.isMicOff { return "Mic off" }
+            return state.isHeard ? "Listening" : telemetry.label
+        }
+
+        private func note(_ text: String) -> some View {
+            Text(text)
+                .font(Theme.Typography.callout)
+                .foregroundStyle(P.ink2)
+                .padding(.horizontal, Theme.Space.s12)
+                .padding(.vertical, Theme.Space.s4)
+        }
+
+        @ViewBuilder private var cameraControls: some View {
+            if directPlane.interruptReason != nil {
+                ScreenLookMenuRow(label: "Allow Camera", symbol: "video.badge.exclamationmark") {
+                    gazeStore.openCameraPrivacySettings()
+                }
+            }
+            ForEach(gazeStore.discoveredCameras.filter { !$0.excluded }, id: \.device.uniqueID) { entry in
+                ScreenLookMenuRow(label: entry.device.localizedName, symbol: "video",
+                                  trailingSymbol: gazeStore.cameraConfig.preferredDeviceUID == entry.device.uniqueID ? "checkmark" : nil) {
+                    gazeStore.selectCamera(uid: entry.device.uniqueID)
+                }
+            }
+            ForEach(directPlane.bindings) { binding in
+                ScreenLookMenuRow(label: binding.label, symbol: "link", trailingSymbol: binding.enabled ? "checkmark" : nil) {
+                    directPlane.toggleBinding(id: binding.id)
+                }
+                .accessibilityValue(binding.enabled ? "On" : "Off")
+            }
+        }
+
+        @ViewBuilder private var voiceControls: some View {
+            ScreenLookMenuRow(label: "Live Duplex", symbol: "waveform",
+                              trailingSymbol: state.voiceCaptureMode == .liveDuplex ? "checkmark" : nil) { state.setLive(true) }
+            ScreenLookMenuRow(label: "Always Listening", symbol: "ear",
+                              trailingSymbol: !state.live && state.handsFree ? "checkmark" : nil) {
+                if state.live { state.setLive(false) }
+                if !state.isMicMuted && state.listeningOff { state.setMicMuted(false) }
+                state.setHandsFree(true)
+            }
+            ScreenLookMenuRow(label: "Hold-to-Talk", symbol: "keyboard",
+                              trailingSymbol: !state.live && !state.handsFree ? "checkmark" : nil) {
+                if state.live { state.setLive(false) }
+                state.setHandsFree(false)
+                if !state.isMicMuted && state.listeningOff { state.setMicMuted(false) }
+            }
+            ScreenLookMenuRow(label: state.isMicOff ? "Unmute mic" : "Mute mic",
+                              symbol: state.isMicOff ? "mic" : "mic.slash") { state.toggleMicMute() }
+            if state.isHeard || state.isHeardInRoom { note(hearer) }
+        }
+    }
+}
+
+struct SensingMenuRow: View {
+    @ObservedObject private var directPlane = DirectPlaneRuntime.shared
+    @ObservedObject private var camera = MultimodalGazeGesturesStore.shared
+
+    var body: some View {
+        let isOn = camera.handGesturesEnabled || camera.gazeState.gazeEnabled || directPlane.anyToggleableExpressionOn
+        ScreenLookMenuRow(label: isOn ? "Turn all sensing off" : "Turn all sensing on", symbol: "sensor") {
+            if isOn {
+                if camera.handGesturesEnabled { camera.setHandGesturesEnabled(false) }
+                if camera.gazeState.gazeEnabled { camera.setGazeEnabled(false) }
+            }
+            directPlane.setAllExpressionCapabilitiesEnabled(!isOn)
+        }
     }
 }

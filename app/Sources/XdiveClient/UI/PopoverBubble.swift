@@ -5,7 +5,7 @@ import SwiftUI
 public extension View {
     /// A panel and its triangle as one thing: one fill and one edge run around both, and the window's own shadow follows
     /// the same outline. Every xdive popover that draws a triangle is drawn here, so they cannot drift apart.
-    /// `light` lies on the fill and `beneath` under it. `blurs` is off where there is no window to blur through.
+    /// `light` lies on the fill and `beneath` under it. Static renders omit the AppKit drag view.
     func popoverBubble<Light: View, Beneath: View>(
         _ shape: PopoverBubbleShape,
         edge: Color? = nil,
@@ -13,7 +13,7 @@ public extension View {
         @ViewBuilder light: () -> Light = { EmptyView() },
         @ViewBuilder beneath: () -> Beneath = { EmptyView() }
     ) -> some View {
-        modifier(PopoverBubble(shape: shape, edge: edge, blurs: blurs, light: light(), beneath: beneath()))
+        modifier(PopoverBubble(shape: shape, edge: edge, isDraggable: blurs, light: light(), beneath: beneath()))
     }
 }
 
@@ -32,17 +32,16 @@ private struct PopoverBubble<Light: View, Beneath: View>: ViewModifier {
     let shape: PopoverBubbleShape
     /// A heavier edge in this colour, to say something about the whole panel.
     let edge: Color?
-    let blurs: Bool
+    let isDraggable: Bool
     let light: Light
     let beneath: Beneath
-
-    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content
             .background {
                 ZStack(alignment: .top) {
-                    backing
+                    Theme.Palette.surface.allowsHitTesting(false)
+                    if isDraggable { PopoverBackdrop() }
                     light
                 }
             }
@@ -57,46 +56,10 @@ private struct PopoverBubble<Light: View, Beneath: View>: ViewModifier {
             }
     }
 
-    /// One fill from the tip of the triangle to the bottom edge, with a soft top-to-bottom depth and no inner seam.
-    @ViewBuilder
-    private var backing: some View {
-        if Theme.Accessibility.reduceTransparency || Theme.Accessibility.increaseContrast {
-            Theme.Palette.surface
-        } else {
-            ZStack {
-                if blurs {
-                    PopoverBackdrop()
-                }
-                Theme.Palette.popoverGlassBacking
-                LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [Color.white.opacity(0.05), Color.white.opacity(0.015), Color.clear]
-                        : [Color.white.opacity(0.45), Color.white.opacity(0.12), Color.clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-        }
-    }
-
-    /// A catchlight along the top edge that follows the outline into the tip of the triangle and fades out.
-    private var rim: LinearGradient {
-        LinearGradient(
-            stops: [
-                .init(color: Theme.Palette.glassRim.opacity(colorScheme == .dark ? 0.55 : 0.85), location: 0.0),
-                .init(color: Theme.Palette.glassRim.opacity(colorScheme == .dark ? 0.18 : 0.35), location: 0.18),
-                .init(color: Color.clear, location: 0.42),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
 }
 
-/// `NSVisualEffectView` subclass that guarantees first-mouse delivery inside borderless
-/// non-activating panels and cooperates with `isMovableByWindowBackground` so
-/// grabbing any non-interactive margin or card background moves the floating panel.
-public final class DraggablePopoverVisualEffectView: NSVisualEffectView {
+/// Delivers first mouse and lets the empty background move a detached panel.
+public final class DraggablePopoverBackgroundView: NSView {
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     public override var mouseDownCanMoveWindow: Bool {
@@ -112,18 +75,12 @@ public final class DraggablePopoverVisualEffectView: NSVisualEffectView {
     }
 }
 
+public typealias DraggablePopoverVisualEffectView = DraggablePopoverBackgroundView
+
 private struct PopoverBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> DraggablePopoverVisualEffectView {
-        let v = DraggablePopoverVisualEffectView()
-        v.material = .popover
-        v.blendingMode = .behindWindow
-        v.state = .active
-        return v
+    func makeNSView(context: Context) -> DraggablePopoverBackgroundView {
+        DraggablePopoverBackgroundView()
     }
 
-    func updateNSView(_ nsView: DraggablePopoverVisualEffectView, context: Context) {
-        nsView.material = .popover
-        nsView.blendingMode = .behindWindow
-        nsView.state = .active
-    }
+    func updateNSView(_ nsView: DraggablePopoverBackgroundView, context: Context) {}
 }

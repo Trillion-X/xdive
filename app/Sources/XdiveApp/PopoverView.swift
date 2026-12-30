@@ -462,6 +462,13 @@ struct PopoverView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.popoverShotStatic) private var shotStatic
 
+    private static func makeCapabilityHoverGroup() -> ScreenLookHoverPopoverGroup {
+        let group = ScreenLookHoverPopoverGroup.xdive()
+        _ = group.submenu
+        group.coldDwellMs = 0
+        return group
+    }
+
     init(
         state: AppState,
         hoverGroup: ScreenLookHoverPopoverGroup? = nil,
@@ -494,7 +501,7 @@ struct PopoverView: View {
         onOpenSurfaceViewer: (([ActorSeen]) -> Void)? = nil
     ) {
         self.state = state
-        _hoverPopoverGroup = StateObject(wrappedValue: hoverGroup ?? .xdive())
+        _hoverPopoverGroup = StateObject(wrappedValue: hoverGroup ?? Self.makeCapabilityHoverGroup())
         _aiList = ObservedObject(wrappedValue: state.aiList)
         self.openSettings = openSettings
         self.openHarnessesSettings = openHarnessesSettings
@@ -578,9 +585,6 @@ struct PopoverView: View {
 
     private var isLiveOn: Bool { state.voiceCaptureMode == .liveDuplex || state.live }
 
-    private var isActivelyEngaged: Bool {
-        state.listening || isLiveOn || state.voiceCaptureMode != .idle || state.menuBarActivity.isActive
-    }
 
     private var targetedActors: [ActorSeen] {
         guard !targetedActorIDs.isEmpty else { return [] }
@@ -767,11 +771,26 @@ struct PopoverView: View {
             } else {
                 LiveCapabilitiesStripView(
                     state: state,
+                    hoverPopoverGroup: hoverPopoverGroup,
                     composerOpen: $composerOpen,
                     peopleOpen: $choosing,
-                    showMoreMenu: !showsExpandedChrome,
-                    onOpenScreens: AIDesktops.areOn ? { openSurfaceViewer(state.liveAgents) } : nil,
-                    onOpenSettings: openSettings
+                    hearer: state.overlay.model.hears?.words ?? conversation.name,
+                    openSettings: {
+                        hoverPopoverGroup.dismissAll()
+                        state.openSettings(.profiles)
+                    },
+                    composer: {
+                        MenuCard("Write to anyone") { peerComposerSection }
+                    },
+                    people: {
+                        peopleHoverPopoverView
+                    },
+                    mixer: {
+                        soundMixer(in: hoverPopoverGroup)
+                    },
+                    controls: {
+                        ScreenOpener.open("screen:xdive/controls-popover") { controlsHoverPopoverView }
+                    }
                 )
                 if showsExpandedChrome {
                     equalPeerRoomMiddleContent
@@ -810,9 +829,12 @@ struct PopoverView: View {
                 }
             }
         if let maxH = effectiveMaxHeight, !shotStatic {
-            // Single calm header row above, so the list scrolls cleanly with zero layout jump.
-            let above = (showArrow ? Self.arrowHeight : 0) + 16 + (ScreenLookControlMetrics.height + 10)
-            let maxMiddle = max(100, (maxH - above - belowHeight - 16).rounded(.down))
+            let inset: CGFloat = showsExpandedChrome ? 16 : 10
+            let headerAndGap: CGFloat = !connectionAlone && showsExpandedChrome ? 40 + 10 : 0
+            // The capability strip is measured as part of the middle, along with the people rows.
+            let above = (showArrow ? Self.arrowHeight : 0) + inset + headerAndGap
+            let composerHeight = showsComposerTray ? belowHeight : 0
+            let maxMiddle = max(0, (maxH - above - composerHeight - inset).rounded(.down))
             if state.showsAIs, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
                 GivesWay(most: maxMiddle) { measured }
             } else if middleContentHeight > maxMiddle {
@@ -836,7 +858,7 @@ struct PopoverView: View {
     }
 
     private var showsExpandedChrome: Bool {
-        showsComposerTray || choosing || showsConversation || showAddPeerLauncher || showRoomSwitcherCard
+        showsComposerTray || choosing || aiList.search != nil || showsConversation || showAddPeerLauncher || showRoomSwitcherCard
     }
 
     var body: some View {
@@ -865,7 +887,7 @@ struct PopoverView: View {
             if !state.moments.makerOpen && showsComposerTray {
                 VStack(spacing: 0) {
                     Group {
-                        if state.showsAIs {
+                        if composerOpen || state.showsAIs {
                             peerComposerSection
                         } else if showsBox, !isCutOff || state.voiceCaptureMode == .turnDictate {
                             askField
@@ -897,17 +919,7 @@ struct PopoverView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .popoverBubble(bubbleShape, edge: isNearRedockZone ? P.canopy.opacity(0.85) : nil, blurs: !shotStatic) {
-            // Continuous optical prism refraction flowing smoothly from the triangle
-            // tip (y = 0) down through the header and softly fading to 0 around y = 140pt.
-            // Never clipped internally — the outer PopoverBubbleShape is the single clip.
-            if let width {
-                prismaticEdgeRefraction(width: width)
-                    .frame(width: width)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        } beneath: {
+        .popoverBubble(bubbleShape, edge: isNearRedockZone ? P.canopy.opacity(0.85) : nil, blurs: !shotStatic, beneath: {
             if !shotStatic && onHeaderDragChanged != nil {
                 ScreenLookPopoverDragHandle(
                     isFloating: isFloating,
@@ -916,7 +928,7 @@ struct PopoverView: View {
                 )
                 .frame(width: width, height: activeArrowHeight + 8)
             }
-        }
+        })
         .overlay(alignment: .top) {
             if isNearRedockZone {
                 Text("Release to dock")
@@ -1000,6 +1012,10 @@ struct PopoverView: View {
             }
             .background {
                 if !shotStatic {
+                    if canSearchList && aiList.search == nil {
+                        Button("") { aiList.search = "" }.keyboardShortcut("f")
+                            .frame(width: 0, height: 0).clipped().opacity(0).accessibilityHidden(true)
+                    }
                     Button("") { openSettings() }
                         .keyboardShortcut(",", modifiers: .command)
                         .frame(width: 0, height: 0)
@@ -1009,6 +1025,18 @@ struct PopoverView: View {
             }
 
         return withLifecycle
+            .onChange(of: roomPlace, initial: true) { _, now in aiList.go(to: now) }
+            .onChange(of: state.liveAgents, initial: true) { _, people in
+                aiList.know(people)
+                if inlineChatDraft.isEmpty, suggestedID == nil || !people.contains(where: { $0.id == suggestedID }) {
+                    suggestedID = nil
+                    suggestedID = suggestion?.id
+                }
+            }
+            .onChange(of: aiList.whoHears, initial: true) { _, _ in
+                targetedActorIDs = aiList.ids(among: available) ?? []
+            }
+            .onChange(of: roomPlace) { _, _ in choseRoom = false; suggestedID = nil }
             .onChange(of: canSearchList, initial: true) { _, allowed in
                 if !allowed, aiList.search != nil {
                     aiList.search = nil
@@ -1156,50 +1184,6 @@ struct PopoverView: View {
         }
     }
 
-    /// Continuous optical Liquid Glass prism refraction starting at `y = 0` (so warm
-    /// light flows unbroken all the way into the rounded triangle tip) and feathering
-    /// smoothly to 0.0 around `y = 140pt` with zero horizontal cut line.
-    private func prismaticEdgeRefraction(width: CGFloat) -> some View {
-        let boost: Double = isActivelyEngaged ? 1.0 : 0.65
-        let scale = max(1.0, width / Self.fixedWidth)
-        return ZStack(alignment: .top) {
-            HStack(spacing: -26 * scale) {
-                Ellipse()
-                    .fill(P.prismWarm.opacity(boost))
-                    .frame(width: 124 * scale, height: 76)
-                    .blur(radius: 34)
-                Ellipse()
-                    .fill(P.prismCoral.opacity(boost))
-                    .frame(width: 108 * scale, height: 72)
-                    .blur(radius: 36)
-                Ellipse()
-                    .fill(P.prismViolet.opacity(boost))
-                    .frame(width: 104 * scale, height: 74)
-                    .blur(radius: 36)
-                Ellipse()
-                    .fill(P.prismCobalt.opacity(boost))
-                    .frame(width: 120 * scale, height: 76)
-                    .blur(radius: 34)
-            }
-            .offset(x: 8, y: -24)
-        }
-        .frame(width: width, height: 148, alignment: .top)
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .black, location: 0.0),
-                    .init(color: .black.opacity(0.92), location: 0.16),
-                    .init(color: .black.opacity(0.46), location: 0.46),
-                    .init(color: .black.opacity(0.10), location: 0.78),
-                    .init(color: .clear, location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
-        .drawingGroup()
-    }
-
     private var activity: some View {
         VStack(spacing: 10) {
             if state.answerIsProblem, let a = state.answer {
@@ -1292,18 +1276,6 @@ struct PopoverView: View {
                         ScreenLookPopoverDragHandle(isFloating: isFloating, onDragChanged: onHeaderDragChanged, onDragEnded: onHeaderDragEnded)
                     }
                 }
-            ScreenLookTactileButton(symbol: "slider.horizontal.3", variant: .subtle, isOpen: hoverPopoverGroup.activeID == "controls") {
-                hoverPopoverGroup.toggleClickPin(id: "controls")
-            }
-            .screenLookHoverPopover(id: "controls", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                ScreenOpener.open("screen:xdive/controls-popover") { controlsHoverPopoverView }
-            }
-            .accessibilityLabel("Controls and settings")
-        }
-        .background {
-            if canSearchList && aiList.search == nil {
-                Button("") { aiList.search = "" }.keyboardShortcut("f").buttonStyle(.plain).frame(width: 0, height: 0).clipped().opacity(0).accessibilityHidden(true)
-            }
         }
     }
 
@@ -1332,7 +1304,7 @@ struct PopoverView: View {
         MenuCard("Controls") {
             MenuCardLines {
                 if !isCutOff {
-                    branch("People", "person.2", "people") { peoplePanel.environment(\.peopleCascade, tools.submenu) }
+                    branch("People", "person.2", "people") { peopleHoverPanel(in: tools.submenu) }
                     branch("Rooms", "rectangle.3.group", "rooms") {
                         roomsHoverPopoverView.onAppear { if !shotStatic { Task { await state.refreshRooms() } } }
                     }
@@ -1369,28 +1341,10 @@ struct PopoverView: View {
                 }
             }.padding(.top, Theme.Space.s8)
             MenuCardLines(isApart: true) {
-                branch("Voices and sounds", allOutputMuted ? "speaker.slash" : "speaker.wave.2", "audio") {
-                    ScreenOpener.open("screen:xdive/sound-mixer-popover") {
-                        ScreenLookAudioMixerPanel(
-                            voiceMuted: $state.voiceMuted,
-                            voiceVolume: $state.voiceVolume,
-                            sfxMuted: sfxMutedBinding,
-                            sfxVolume: $soundEngine.volume,
-                            speaker: speakingActor.map { ActiveActors.shortName(for: $0.name) },
-                            onSkipCurrentReply: { state.stopSpeakingNow() },
-                            peers: state.liveAgents,
-                            mutedActorIDs: state.mutedActorIDs,
-                            onTogglePeerMute: { peerID in
-                                if let peer = state.actors.first(where: { $0.id == peerID }) {
-                                    state.toggleMute(for: peer)
-                                }
-                            },
-                            onInteractingChanged: { interacting in
-                                tools.isInteracting = interacting
-                            }
-                        )
-                    }
+                branch("Voices & sounds", allOutputMuted ? "speaker.slash" : "speaker.wave.2", "audio") {
+                    soundMixer(in: tools)
                 }
+                SensingMenuRow()
                 ScreenLookMenuRow(label: "AI cursors", symbol: "eye", trailingText: cursorVisibility.showsEverybody ? "Shown" : "Hidden") { cursorVisibility.toggleEverybody() }
                 ScreenLookMenuRow(label: "Pick a game or a song", symbol: "party.popper") {
                     hoverPopoverGroup.dismissAll()
@@ -1407,6 +1361,29 @@ struct PopoverView: View {
                     openSettings()
                 }
             }.padding(.top, Theme.Space.s8)
+        }
+    }
+
+    func soundMixer(in group: ScreenLookHoverPopoverGroup) -> some View {
+        ScreenOpener.open("screen:xdive/sound-mixer-popover") {
+            PopoverAudioContent(state: state, soundEngine: soundEngine) {
+                ScreenLookAudioMixerPanel(
+                    voiceMuted: $state.voiceMuted,
+                    voiceVolume: $state.voiceVolume,
+                    sfxMuted: sfxMutedBinding,
+                    sfxVolume: $soundEngine.volume,
+                    speaker: speakingActor.map { ActiveActors.shortName(for: $0.name) },
+                    onSkipCurrentReply: { state.stopSpeakingNow() },
+                    peers: state.liveAgents,
+                    mutedActorIDs: state.mutedActorIDs,
+                    onTogglePeerMute: { peerID in
+                        if let peer = state.actors.first(where: { $0.id == peerID }) {
+                            state.toggleMute(for: peer)
+                        }
+                    },
+                    onInteractingChanged: { group.isInteracting = $0 }
+                )
+            }
         }
     }
 
@@ -1514,13 +1491,13 @@ struct PopoverView: View {
     }
 
     /// Whoever writes already meant to write, and the click only says to whom.
-    private func talk(with ids: [String], pressedAFace: Bool = true) {
+    private func talk(with ids: [String], pressedAFace: Bool = true, opensForGroup: Bool = false) {
         guard !state.isReplayedInput() else { return }  // an AI may choose somebody, and the microphone stays as it is
         // The card of an AI chooses it, too, on the way to "Message" and "Open in". Those take this back in the same moment.
         pressed?.cancel()
         pressed = Task { @MainActor in
-            guard !Task.isCancelled, ids.count != 1 || inlineChatDraft.isEmpty else { return }
-            state.talk(with: ids, pressedAFace: pressedAFace)
+            guard !Task.isCancelled, (ids.count != 1 && !opensForGroup) || inlineChatDraft.isEmpty else { return }
+            state.talk(with: ids, pressedAFace: pressedAFace, opensForGroup: opensForGroup)
         }
     }
 
@@ -1797,31 +1774,88 @@ struct PopoverView: View {
         }
     }
 
-    var peoplePanel: some View {
-        let visible = RoomKindFilter.orderedForVoiceMode(available, mode: state.voiceCaptureMode)
-        let waiting = Set(visible.filter { $0.question != nil || $0.activity?.needsYou == true }.map(\.id))
+    private var roomPlace: AIList.Place { state.showsAllRooms ? .allRooms : .room(state.activeRoomID) }
 
-        // One tile layout for any number of peers, so what tests render is what people see.
+    var peopleHoverPopoverView: some View {
+        peopleHoverPanel(in: hoverPopoverGroup.submenu)
+    }
+
+    private func peopleHoverPanel(in group: ScreenLookHoverPopoverGroup) -> some View {
+        PeoplePanelContent(state: state, hub: state.actorSurfaceHub) { hub in
+            peopleDirectory(friends: hub.friends, shared: hub.shared)
+                .environment(\.peopleCascade, group)
+        }
+        .padding(Theme.Space.s16)
+    }
+
+    var peoplePanel: some View {
+        PeoplePanelContent(state: state, hub: state.actorSurfaceHub) { hub in
+            peopleDirectory(friends: hub.friends, shared: hub.shared)
+        }
+    }
+
+    static func withYou(_ actors: [ActorSeen], roomID: String, hearing: Set<String>) -> [ActorSeen] {
+        actors.filter { actor in
+            hearing.contains(actor.id) || (actor.roomID ?? "main") == roomID && actor.isOnCall
+        }
+    }
+
+    private func peopleDirectory(friends: [RoomFriend], shared: [SharedScreen]) -> some View {
+        let visible = RoomKindFilter.orderedForVoiceMode(available, mode: state.voiceCaptureMode)
+        let hearing = state.overlay.model.hears.flatMap { $0.isOpen ? Set($0.who) : nil } ?? []
+        let present = Self.withYou(OrganizedActorsView.available(state.displayedActors),
+                                   roomID: state.activeRoomID, hearing: hearing)
+        let faces = Self.distinctAvatarKeys(for: present)
+        let knownRooms = Dictionary(state.rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let waiting = Set(visible.filter { $0.question != nil || $0.activity?.needsYou == true }.map(\.id))
         let attentionActorID = (state.hasPendingApproval ? activeTaskActor?.id : nil)
             ?? visible.first { waiting.contains($0.id) }?.id
+        let presence = PeoplePresenceActions(bring: bringIntoConversation,
+                                             hasScreen: hasLiveScreen,
+                                             showScreens: openSurfaceViewer,
+                                             keysForDrop: { ids in
+                                                 visible.filter { ids.contains($0.id) }.map(AIList.key(of:))
+                                             })
 
-        return VStack(alignment: .leading, spacing: Theme.Space.s8) {
-            ScreenLookMenuRow(label: "Everyone in \(state.showsAllRooms ? "all rooms" : state.activeRoomDisplayName)", symbol: "person.3") {
-                clearTargets()
-                choseRoom = true
-                choosing = false
-                aiList.search = nil
-                hoverPopoverGroup.dismissAll()
+        return VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                presenceHeading("With you right now")
+                if present.isEmpty, friends.isEmpty {
+                    Text("Just you").font(Theme.Typography.callout).foregroundStyle(P.ink2)
+                }
+                if !present.isEmpty || !friends.isEmpty {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(friends) { friend in friendInRoom(friend, shared: shared) }
+                            ForEach(present) { actor in
+                                actorInRoom(actor, face: faces[actor.id] ?? actor.id, hears: hearing.contains(actor.id))
+                            }
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: 176)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                presenceInvites
             }
-            ScreenLookMenuRow(label: "Add an AI or friend…", symbol: "plus") {
-                toggleAddPeer()
+            .dropDestination(for: String.self) { ids, _ in
+                let actors = visible.filter { ids.contains($0.id) }
+                guard !actors.isEmpty else { return false }
+                bringIntoConversation(actors)
+                return true
+            }
+
+            presenceHeading("Bring into this moment")
+            if visible.isEmpty {
+                Text("Invite a friend or add an AI to get started.")
+                    .font(Theme.Typography.callout).foregroundStyle(P.ink2)
             }
             OrganizedActorsView(
                 actors: visible,
                 list: aiList,
                 needing: waiting,
                 questions: questions,
-                rooms: roomsByID,
+                rooms: knownRooms,
                 isFiltered: true,
                 width: activeWidth - 32,
                 onAnswer: { decision, choice in
@@ -1867,12 +1901,11 @@ struct PopoverView: View {
                 },
                 onSelectTargets: { nextTargets in
                     choseRoom = false
-                    if !aiList.picked.isEmpty {
-                        choosing = false
-                        hoverPopoverGroup.dismissAll()
-                    }
+                    guard !nextTargets.isEmpty else { return }
+                    choosing = false
+                    hoverPopoverGroup.dismissAll()
                     syncTargetedActorsToBrain(nextTargets)
-                    talk(with: aiList.letGoOfTheLast ? [] : nextTargets, pressedAFace: aiList.picked.count == 1)
+                    talk(with: nextTargets, opensForGroup: true)
                 },
                 opensMicrophone: { inlineChatDraft.isEmpty && state.aPressOpensTheMicrophone },
                 onFollow: { syncTargetedActorsToBrain($0) },
@@ -1888,14 +1921,109 @@ struct PopoverView: View {
                     dropTargetActor = actor
                 }
             )
-        }.frame(width: activeWidth - 32)
+            .environment(\.peoplePresence, presence)
+        }
+        .padding(.bottom, 16)
+        .frame(width: activeWidth - 32)
+    }
+
+    private func friendInRoom(_ friend: RoomFriend, shared: [SharedScreen]) -> some View {
+        let screen = shared.first { $0.id.hasPrefix(friend.id + "/") }
+        let talk: () -> Void = { Task { await state.surfaceShare.talkInRoom(host: friend.watches) } }
+        let screens: [(String, () -> Void)] = screen.map { screen in
+            [("Screen", {
+                hoverPopoverGroup.dismissAll()
+                state.onOpenSharedScreen?(screen.id)
+            })]
+        } ?? []
+        let activity = friend.watches ? "Sees your screen" : screen == nil ? "In the room with you" : "Sharing a screen"
+        return PresenceActionRow(actions: [("Talk", talk)] + screens) {
+            Button(action: talk) {
+                PresenceRowLabel(name: friend.name, activity: activity) {
+                    LivingActorAvatar(actorId: "friend:\(friend.id)", size: 32)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Everyone in this room can hear you when you talk.")
+        }
+    }
+
+    private func actorInRoom(_ actor: ActorSeen, face: String, hears: Bool) -> some View {
+        let focus = { talkToPerson(actor) }
+        let screen = { openSurfaceViewer([actor]) }
+        let actions = [("Talk", focus), ("Step out", { state.leaveCall(for: actor) })]
+            + (hasLiveScreen(actor) ? [("Screen", screen)] : [])
+        let activity = actor.speaking ? "Speaking" : hears ? "Hears you" : "In \(state.activeRoomDisplayName)"
+        return PresenceActionRow(actions: actions) {
+            Button(action: focus) {
+                PresenceRowLabel(name: AIInList.name(for: actor), activity: activity) {
+                    LivingActorAvatar(actorId: face, size: 32, speaking: actor.speaking)
+                }
+            }
+            .buttonStyle(.plain)
+            .draggable(actor.id)
+        }
+    }
+
+    private func presenceHeading(_ words: String) -> some View {
+        Text(words)
+            .font(Theme.Typography.headline)
+            .foregroundStyle(P.ink)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var presenceInvites: some View {
+        HStack(spacing: Theme.Space.s8) {
+            ScreenLookTactileButton(title: state.surfaceShare.copiedTargetID == "people" ? "Link copied" : "Invite a friend",
+                                    symbol: "link", variant: .subtle) {
+                Task { @MainActor in
+                    let share = state.surfaceShare
+                    if await share.ensureShareLink(), share.copyLink(share.shareLink, targetID: "people") {
+                        return
+                    }
+                    hoverPopoverGroup.setClickPinned(true, id: "controls")
+                    tools.setClickPinned(true, id: "invite")
+                }
+            }
+            ScreenLookTactileButton(title: "Add AI", symbol: "plus", variant: .subtle) {
+                hoverPopoverGroup.dismissAll()
+                choosing = false
+                toggleAddPeer()
+            }
+        }
+    }
+
+    private func hasLiveScreen(_ actor: ActorSeen) -> Bool {
+        AIDesktops.areOn && state.actorSurfaceHub.screenTruth(for: actor).hasOwnScreen
+    }
+
+    private func talkToPerson(_ actor: ActorSeen) {
+        aiList.hears([AIList.key(of: actor)])
+        targetedActorIDs = [actor.id]
+        focusedActorID = actor.id
+        choseRoom = false
+        choosing = false
+        hoverPopoverGroup.dismissAll()
+        syncTargetedActorsToBrain([actor.id])
+        talk(with: [actor.id])
+    }
+
+    private func bringIntoConversation(_ actors: [ActorSeen]) {
+        guard !actors.isEmpty else { return }
+        let next = Array(Set(targetedActorIDs).union(actors.map(\.id))).sorted()
+        let included = Set(next)
+        aiList.hears(state.displayedActors.filter { included.contains($0.id) }.map(AIList.key(of:)))
+        targetedActorIDs = next
+        focusedActorID = next.count == 1 ? next.first : nil
+        choseRoom = false
+        syncTargetedActorsToBrain(next)
+        talk(with: next)
     }
 
     @ViewBuilder
     private var equalPeerRoomMiddleContent: some View {
         let filtered = available
         let visible = RoomKindFilter.orderedForVoiceMode(filtered, mode: state.voiceCaptureMode)
-        let place: AIList.Place = state.showsAllRooms ? .allRooms : .room(state.activeRoomID)
         VStack(alignment: .leading, spacing: 6) {
             if showRoomSwitcherCard {
                 ScreenOpener.open("screen:xdive/room-switcher") { roomSwitcherCard }
@@ -1907,6 +2035,8 @@ struct PopoverView: View {
 
             if showsConversation {
                 ScreenOpener.open("screen:xdive/room-messages") { roomMessagesFeedSection }
+            } else if choosing || aiList.search != nil {
+                peoplePanel.environment(\.peopleCascade, hoverPopoverGroup.submenu)
             } else if !state.showsAIs {
                 if !showAddPeerLauncher {
                     let bringIn = BringInRow(state: state, title: "Bring in your AI")
@@ -1924,9 +2054,6 @@ struct PopoverView: View {
                 }
             } else if visible.isEmpty {
                 EmptyPlace("Nobody here works like that", symbol: "line.3.horizontal.decrease", press: "Show everybody", isSmall: true) { selectedKindFilter = nil }
-            } else {
-                if choosing || aiList.search != nil { peoplePanel }
-
             }
 
             if state.voiceCaptureMode == .liveDuplex, let problem = hearingProblem {
@@ -1936,31 +2063,11 @@ struct PopoverView: View {
         .onChange(of: RoomKindFilter.Choices(state.liveAgents), initial: true) { _, available in
             if let selectedKindFilter, !available.contains(selectedKindFilter) { self.selectedKindFilter = nil }
         }
-        .onChange(of: place, initial: true) { _, now in aiList.go(to: now) }
-        // Without anybody there is no list that would say so, and all of this is built anew.
-        .onChange(of: state.liveAgents, initial: true) { _, people in
-            aiList.know(state.liveAgents)
-            if inlineChatDraft.isEmpty, suggestedID == nil || !people.contains(where: { $0.id == suggestedID }) {
-                suggestedID = nil
-                suggestedID = suggestion?.id
-            }
-        }
-        .onChange(of: aiList.whoHears, initial: true) { _, _ in
-            targetedActorIDs = aiList.ids(among: visible) ?? []
-        }
-        .onChange(of: place) { _, _ in choseRoom = false; suggestedID = nil }
         .onChange(of: focusedActorID) { _, id in
             if let actor = visible.first(where: { $0.id == id }) { loadInstalledHarnesses(for: actor) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Peers in room")
-    }
-
-    /// Named only while all of them are shown.
-    private var roomsByID: [String: RoomSummary] {
-        guard state.showsAllRooms else { return [:] }
-        let known = Dictionary(state.rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return known.isEmpty ? ["main": RoomSummary(id: "main", name: "Main")] : known
     }
 
     /// The AI in the list who asks this. Without one, the question has a card of its own.
@@ -2426,8 +2533,31 @@ struct PopoverLiveWaveView: View {
     }
 }
 
-/// Reactive Invite hover/click popover content observing `LiveSurfaceShareController` directly
-/// so the live share URL populates immediately without waiting for an unrelated `AppState` redraw.
+private struct PopoverAudioContent<Content: View>: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var soundEngine: SoundFeedbackEngine
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
+private struct PeoplePanelContent<Content: View>: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var hub: ActorSurfaceStreamHub
+    @ObservedObject var share: LiveSurfaceShareController
+    let content: (ActorSurfaceStreamHub) -> Content
+
+    init(state: AppState, hub: ActorSurfaceStreamHub, @ViewBuilder content: @escaping (ActorSurfaceStreamHub) -> Content) {
+        self.state = state
+        self.hub = hub
+        self.share = state.surfaceShare
+        self.content = content
+    }
+
+    var body: some View { content(hub) }
+}
+
+/// Opens the invitation controls while the share link is being prepared.
 struct InviteHoverPopoverView: View {
     @ObservedObject var surfaceShare: LiveSurfaceShareController
     let roomDisplayName: String

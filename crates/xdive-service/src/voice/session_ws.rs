@@ -281,7 +281,11 @@ pub(crate) fn submit_omni_unit(state: &ServiceState, body: &[u8]) -> Result<Valu
     let model_latency_ms = started.elapsed().as_millis() as u64;
     let result = match (&proposal, input.mode) {
         (Some(proposal), OmniMode::ProposeLeases) => {
-            submission.compile(proposal, input.scope.as_ref())
+            submission.compile_omni_proposal(
+                proposal,
+                input.scope.as_ref(),
+                fc_receipt.as_ref().map(|receipt| &receipt.events),
+            )
         }
         (_, OmniMode::ObserveOnly) => Ok(json!({"status": "observed"})),
         (None, OmniMode::ProposeLeases) => Ok(json!({"status": "no_proposal"})),
@@ -402,7 +406,7 @@ fn fc_omni_proposal(
             OmniUnit {
                 audio: Some(input.audio.clone()),
                 masked_jpegs: vec![input.image.clone()],
-                input_revoked: Arc::new(AtomicBool::new(false)),
+                input_revoked: events.input_lifetime(),
             },
         )
         .map_err(|_| omni_unavailable())?;
@@ -1481,7 +1485,7 @@ pub(super) struct VerifiedInput {
     queued_samples: usize,
     evicted_sentence: Option<u64>,
     draining: bool,
-    retired: Arc<AtomicBool>,
+    retired: TurnCancelToken,
 }
 
 struct VerifiedPiece {
@@ -1505,7 +1509,7 @@ impl VerifiedInput {
         const EDGE: usize = 160;
         let Some(input) = target.upgrade() else { return };
         let mut input = input.lock().unwrap_or_else(|e| e.into_inner());
-        if input.retired.load(Ordering::Acquire) || state.is_mic_paused() || input.evicted_sentence == Some(seq) {
+        if input.retired.is_cancelled() || state.is_mic_paused() || input.evicted_sentence == Some(seq) {
             return;
         }
         let state = Arc::downgrade(state);
@@ -1563,7 +1567,7 @@ impl VerifiedInput {
                     return;
                 };
                 input.queued_samples -= piece.speech.len();
-                (input.transport.as_ref().unwrap().clone(), Arc::clone(&input.retired), piece)
+                (input.transport.as_ref().unwrap().clone(), input.retired.clone(), piece)
             };
             let Some(state) = state.upgrade() else { continue };
             let rate = transport.descriptor().audio_rate.max(1);
@@ -1587,7 +1591,7 @@ impl VerifiedInput {
         let Some(input) = target.upgrade() else { return false };
         let input = input.lock().unwrap_or_else(|e| e.into_inner());
         // Enqueue and retirement are serialized. Capacity waits stay outside this lock.
-        !input.retired.load(Ordering::Acquire) && action()
+        !input.retired.is_cancelled() && action()
     }
 }
 
@@ -1607,7 +1611,7 @@ pub struct LiveTransportSlot {
     // The dial and its installed event pump share one cancellation lifetime.
     connect_cancel: TurnCancelToken,
     pending_audio: VecDeque<AudioChunk>,
-    raw_input_revoked: Arc<AtomicBool>,
+    raw_input_revoked: TurnCancelToken,
     verified: Arc<Mutex<VerifiedInput>>,
     waits: Arc<Mutex<Waits>>,
 }
@@ -1764,13 +1768,13 @@ impl LiveTransportSlot {
 
     fn retire_raw_input(&mut self) {
         self.pending_audio.clear();
-        std::mem::take(&mut self.raw_input_revoked).store(true, Ordering::Release);
+        std::mem::take(&mut self.raw_input_revoked).cancel("raw input retired");
     }
 
     fn retire_verified_input(&mut self) {
         let old = std::mem::take(&mut self.verified);
         let mut old = old.lock().unwrap_or_else(|e| e.into_inner());
-        old.retired.store(true, Ordering::Release);
+        old.retired.cancel("verified input retired");
         old.pieces.clear();
         old.queued_samples = 0;
         if let Some((transport, _)) = &old.transport {
@@ -1800,7 +1804,7 @@ impl LiveTransportSlot {
             return;
         }
         let chunk = || AudioChunk::new(pcm.to_vec(), rate, seq)
-            .with_input_lifetime(Arc::clone(&self.raw_input_revoked));
+            .with_input_lifetime(self.raw_input_revoked.clone());
         if self.pending_connect {
             if self.pending_audio.len() == PRECONNECT_CHUNKS {
                 self.pending_audio.pop_front();
@@ -7177,7 +7181,7 @@ mod tests {
             assert!(Instant::now() < deadline, "the disconnected provider kept its live slot");
             thread::sleep(Duration::from_millis(2));
         }
-        assert!(target.lock().unwrap().retired.load(Ordering::Acquire));
+        assert!(target.lock().unwrap().retired.is_cancelled());
     }
 
     #[test]

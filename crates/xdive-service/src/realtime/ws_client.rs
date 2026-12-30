@@ -233,6 +233,10 @@ pub fn write_client_ws_frame<W: Write>(
     opcode: u8,
     payload: &[u8],
 ) -> io::Result<()> {
+    write_client_frame_bytes(stream, &encode_client_ws_frame(opcode, payload))
+}
+
+fn encode_client_ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     let mut mask = [0u8; 4];
     csprng_bytes(&mut mask);
     let len = payload.len();
@@ -251,7 +255,11 @@ pub fn write_client_ws_frame<W: Write>(
     for (i, &b) in payload.iter().enumerate() {
         buf.push(b ^ mask[i & 3]);
     }
-    stream.write_all(&buf)?;
+    buf
+}
+
+fn write_client_frame_bytes(stream: &mut impl Write, frame: &[u8]) -> io::Result<()> {
+    stream.write_all(frame)?;
     stream.flush()
 }
 
@@ -683,9 +691,20 @@ fn dial_ws(
 // Pattern 60 Dedicated Writer Actor (4 Priority Lanes, Zero Framing Corruption)
 // ---------------------------------------------------------------------------
 
+type ScopedWrite = Box<dyn FnOnce(&mut dyn FnMut() -> io::Result<()>) -> Option<io::Result<()>> + Send>;
+
+fn write_scoped_text(
+    stream: &mut impl Write,
+    payload: &str,
+    with_permission: ScopedWrite,
+) -> Option<io::Result<()>> {
+    let frame = encode_client_ws_frame(0x1, payload.as_bytes());
+    with_permission(&mut || write_client_frame_bytes(stream, &frame))
+}
+
 pub enum ControlCmd {
     Text(String),
-    ScopedText(String, Box<dyn FnOnce() -> bool + Send>),
+    ScopedText(String, ScopedWrite),
     ReplayAudio(AudioChunk),
     Binary(Vec<u8>),
     Pong(Vec<u8>),
@@ -760,9 +779,11 @@ impl Pattern60Sender {
                         did_work = true;
                         let res = match cmd {
                             ControlCmd::Text(s) => write_client_ws_frame(&mut sock, 0x1, s.as_bytes()),
-                            ControlCmd::ScopedText(s, permitted) => {
-                                if !permitted() { continue; }
-                                write_client_ws_frame(&mut sock, 0x1, s.as_bytes())
+                            ControlCmd::ScopedText(s, with_permission) => {
+                                let Some(result) = write_scoped_text(&mut sock, &s, with_permission) else {
+                                    continue;
+                                };
+                                result
                             }
                             ControlCmd::ReplayAudio(chunk) => {
                                 let Some(text) = audio_enc(&chunk).filter(|_| chunk.input_is_current()) else { continue; };
@@ -974,9 +995,11 @@ pub fn spawn_tls_io_actor(
                 while let Ok(cmd) = control_rx.try_recv() {
                     let res = match cmd {
                         ControlCmd::Text(s) => write_client_ws_frame(&mut *tls, 0x1, s.as_bytes()),
-                        ControlCmd::ScopedText(s, permitted) => {
-                            if !permitted() { continue; }
-                            write_client_ws_frame(&mut *tls, 0x1, s.as_bytes())
+                        ControlCmd::ScopedText(s, with_permission) => {
+                            let Some(result) = write_scoped_text(&mut *tls, &s, with_permission) else {
+                                continue;
+                            };
+                            result
                         }
                         ControlCmd::ReplayAudio(chunk) => {
                             let Some(text) = audio_enc(&chunk).filter(|_| chunk.input_is_current()) else { continue; };

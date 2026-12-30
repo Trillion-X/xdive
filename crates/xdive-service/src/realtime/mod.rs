@@ -152,14 +152,14 @@ pub(crate) mod tests {
         (url, jh)
     }
 
-    struct StaticCreds(&'static str);
+    pub(crate) struct StaticCreds(pub(crate) &'static str);
     impl CredentialProvider for StaticCreds {
         fn resolve(&self, _key: &str) -> Result<String, TransportError> {
             Ok(self.0.to_string())
         }
     }
 
-    fn fc_transport(url: &str) -> Arc<dyn RealtimeTransport> {
+    pub(crate) fn fc_transport(url: &str) -> Arc<dyn RealtimeTransport> {
         let catalog = TransportCatalog::from_json_str(&json!({
             "adapters": {
                 "llama_cpp_omni_fc": {
@@ -177,7 +177,7 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    fn fc_fixture(audio: Option<OmniAudio>) -> OmniUnit {
+    pub(crate) fn fc_fixture(audio: Option<OmniAudio>) -> OmniUnit {
         let mut jpeg = Vec::new();
         jpeg_encoder::Encoder::new(&mut jpeg, 80)
             .encode(&[30, 50, 80], 1, 1, jpeg_encoder::ColorType::Rgb)
@@ -185,7 +185,7 @@ pub(crate) mod tests {
         OmniUnit {
             audio,
             masked_jpegs: vec![VideoFrame::from_jpeg(jpeg, 1, 1, 0)],
-            input_revoked: Arc::new(AtomicBool::new(false)),
+            input_revoked: TurnCancelToken::new(),
         }
     }
 
@@ -478,11 +478,11 @@ pub(crate) mod tests {
             16_000,
             3,
         ))));
-        let revoke = Arc::clone(&latest.input_revoked);
+        let revoke = latest.input_revoked.clone();
         transport.try_send_omni_unit(latest).unwrap();
         commit_tx.send(()).unwrap();
         pending_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        revoke.store(true, Ordering::Release);
+        revoke.cancel("revoked");
         finish_tx.send(()).unwrap();
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(2)).unwrap(),
@@ -548,7 +548,7 @@ pub(crate) mod tests {
             match revoke {
                 "session_close" => transport.close(1000, "revoked"),
                 "root_cancel" => cancel.cancel("revoked"),
-                "input_revoked" => input_revoked.store(true, Ordering::Release),
+                "input_revoked" => input_revoked.cancel("revoked"),
                 _ => unreachable!(),
             }
             let remaining: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();

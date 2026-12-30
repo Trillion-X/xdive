@@ -927,6 +927,7 @@ final class AppState: ObservableObject {
     var onOpenMenu: (() -> Void)?
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
+    var onOpenSharedScreen: ((String) -> Void)?
     /// The sign of the screens stands in the menu now, among these panels, at this place on the screen.
     var onWallSign: ((ScreenLookHoverPopoverGroup, @escaping () -> CGRect) -> Void)?
     var onPeerMessageToast: ((String, String, String?, String?, String?, String?, String) -> Void)?
@@ -4343,8 +4344,8 @@ final class AppState: ObservableObject {
     private var stayedClosed = false
 
     /// The person pressed on somebody in the list, and these are chosen now. One AI: the microphone opens, and they can talk.
-    /// Nobody: it closes. Several, or a group, however many are in it: nothing changes.
-    func talk(with ids: [String], pressedAFace: Bool = true) {
+    /// An explicit People row can open voice for a group, too.
+    func talk(with ids: [String], pressedAFace: Bool = true, opensForGroup: Bool = false) {
         whoGotIt = nil
         guard voiceCaptureMode != .turnDictate else { return }  // a message being dictated goes on
         if ids.isEmpty { stayedClosed = false }
@@ -4352,7 +4353,7 @@ final class AppState: ObservableObject {
             closedByHand()
             return stopTalking(keepsLastWords: true)
         }
-        guard ids.count == 1, pressedAFace else { return }
+        guard pressedAFace, ids.count == 1 || (opensForGroup && !ids.isEmpty) else { return }
         // Whoever turned it off turns it on again. A click on an AI doesn't.
         guard !isMicMuted, !listeningOff else { return peerDispatchError = Self.turnedOff }
         peerDispatchError = nil

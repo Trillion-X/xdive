@@ -23,6 +23,16 @@ struct CancelInner {
     children: Mutex<Vec<Arc<CancelInner>>>,
 }
 
+impl CancelInner {
+    fn mark_cancelled(&self, reason: &str) {
+        let mut slot = self.reason.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(reason.to_owned());
+        }
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TurnCancelToken {
     inner: Arc<CancelInner>,
@@ -35,36 +45,56 @@ impl TurnCancelToken {
 
     pub fn child_token(&self) -> Self {
         let child = Arc::new(CancelInner::default());
-        if self.is_cancelled() {
-            child.cancelled.store(true, Ordering::Release);
-            if let (Ok(pr), Ok(mut cr)) = (self.inner.reason.lock(), child.reason.lock()) {
-                *cr = pr.clone();
-            }
+        let mut children = self
+            .inner
+            .children
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(reason) = self
+            .inner
+            .reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+        {
+            child.mark_cancelled(reason);
         }
-        if let Ok(mut children) = self.inner.children.lock() {
-            children.push(Arc::clone(&child));
-        }
+        children.push(Arc::clone(&child));
         Self { inner: child }
     }
 
     pub fn cancel(&self, reason: impl Into<String>) {
         let r = reason.into();
-        if let Ok(mut slot) = self.inner.reason.lock() {
-            if slot.is_none() {
-                *slot = Some(r.clone());
-            }
-        }
-        self.inner.cancelled.store(true, Ordering::Release);
+        self.inner.mark_cancelled(&r);
         if let Ok(children) = self.inner.children.lock() {
             for ch in children.iter() {
-                if let Ok(mut slot) = ch.reason.lock() {
-                    if slot.is_none() {
-                        *slot = Some(r.clone());
-                    }
-                }
-                ch.cancelled.store(true, Ordering::Release);
+                ch.mark_cancelled(&r);
             }
         }
+    }
+
+    /// Run a side effect transactionally with cancellation of any of its inputs.
+    pub(crate) fn while_current<T, const N: usize>(
+        mut tokens: [&Self; N],
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let address = |token: &Self| Arc::as_ptr(&token.inner);
+        // A capture may share a token with its session or microphone.
+        tokens.sort_unstable_by_key(|token| address(token));
+        let mut previous = std::ptr::null();
+        let _guards = tokens.map(|token| {
+            let ptr = address(token);
+            if ptr == previous {
+                None
+            } else {
+                previous = ptr;
+                Some(token.inner.reason.lock().unwrap_or_else(|e| e.into_inner()))
+            }
+        });
+        tokens
+            .iter()
+            .all(|token| !token.is_cancelled())
+            .then(action)
     }
 
     pub fn is_cancelled(&self) -> bool {
