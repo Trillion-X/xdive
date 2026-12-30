@@ -43,6 +43,7 @@ class Element extends EventTarget {
   set innerHTML(value) { if (value === '') this.children = []; }
   setAttribute() {}
   removeAttribute() {}
+  replaceChildren(...children) { this.innerHTML = ''; this.append(...children); }
   append(...children) { children.forEach((child) => this.appendChild(child)); }
   appendChild(child) { child.parent = this; this.children.push(child); }
   querySelector(tag) { return this.children.find((child) => child.tagName === tag); }
@@ -93,6 +94,9 @@ export function viewer({
     if (!elements.has(id)) elements.set(id, new Element(id));
     return elements.get(id);
   };
+  for (const id of ['btnControlDesktop', 'btnControlMobile']) {
+    document.getElementById(id).appendChild(document.createElement('span'));
+  }
   const window = Object.assign(new EventTarget(), {
     location: { origin: 'https://room.test', pathname: '/r/room', search: '' },
     history: { replaceState() {} }, matchMedia: () => new EventTarget(), AudioContext,
@@ -793,6 +797,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   test('a join without a self row still receives its own permission changes', async () => {
     const page = viewer({ omitSelf: true });
     await settle();
+    assert.equal(page.streams.length, 1, page.element('emptyTitle').textContent);
+    assert.equal(page.element('btnDrawDesktop').disabled, false);
     page.streams[0].send(event('room.snapshot', snapshot(peer('remote'))),
       event('acl.updated', { actor_id: page.self.actor_id, acl_mode: 'view' }));
     await settle();
