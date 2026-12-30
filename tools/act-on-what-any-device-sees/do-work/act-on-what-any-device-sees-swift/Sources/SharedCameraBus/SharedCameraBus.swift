@@ -6,6 +6,7 @@
 // - Active/idle FPS stepping and single-threaded Metal-safe perception dispatch queue
 // - Zero closed enums (all modality IDs, provider IDs, and device exclusions are open String DATA)
 
+import AppKit
 import AVFoundation
 import CoreMedia
 import CoreVideo
@@ -273,7 +274,9 @@ public enum CameraDeviceSelector {
 /// copies ZERO pixel bytes.
 public final class CameraFramePacket: @unchecked Sendable {
     public let sequence: UInt64
-    public let timestampMs: Double
+    public let acquisitionMs: Double
+    public let arrivalMs: Double
+    public var timestampMs: Double { acquisitionMs }
     public let width: Int
     public let height: Int
     public let deviceUID: String
@@ -283,14 +286,54 @@ public final class CameraFramePacket: @unchecked Sendable {
         sequence: UInt64,
         timestampMs: Double,
         deviceUID: String,
-        pixelBuffer: CVPixelBuffer
+        pixelBuffer: CVPixelBuffer,
+        arrivalMs: Double = ProcessInfo.processInfo.systemUptime * 1000
     ) {
         self.sequence = sequence
-        self.timestampMs = timestampMs
+        self.acquisitionMs = timestampMs
+        self.arrivalMs = arrivalMs
         self.width = CVPixelBufferGetWidth(pixelBuffer)
         self.height = CVPixelBufferGetHeight(pixelBuffer)
         self.deviceUID = deviceUID
         self.pixelBuffer = pixelBuffer
+    }
+}
+
+/// Validates the shared host timeline for every sample, including throttled samples.
+public struct CameraHostTimeline: Sendable {
+    private var lastAcquisitionMs: Double?
+    private var lastArrivalMs: Double?
+    private var lastDeliveredMs = -Double.infinity
+    private var acquisitionFloorMs = 0.0
+
+    public init() {}
+
+    public mutating func rebase(afterMs: Double = 0) {
+        // Keep the last delivered time as a floor across device, format and wake boundaries.
+        acquisitionFloorMs = max(acquisitionFloorMs, lastAcquisitionMs?.nextUp ?? 0, lastDeliveredMs, afterMs)
+        lastAcquisitionMs = nil
+        lastArrivalMs = nil
+        lastDeliveredMs = -Double.infinity
+    }
+
+    public mutating func accept(acquisitionMs: Double, arrivalMs: Double, fps: Double) -> Bool {
+        guard acquisitionMs.isFinite, arrivalMs.isFinite, acquisitionMs >= 0,
+              acquisitionMs >= acquisitionFloorMs, arrivalMs >= acquisitionMs,
+              arrivalMs - acquisitionMs <= 5_000,
+              lastAcquisitionMs.map({ acquisitionMs > $0 }) ?? true,
+              lastArrivalMs.map({ arrivalMs >= $0 }) ?? true else { return false }
+
+        let interrupted = lastAcquisitionMs.map { acquisitionMs - $0 > 5_000 } ?? false
+            || lastArrivalMs.map { arrivalMs - $0 > 5_000 } ?? false
+        lastAcquisitionMs = acquisitionMs
+        lastArrivalMs = arrivalMs
+        if interrupted {
+            lastDeliveredMs = -Double.infinity
+            return false
+        }
+        guard acquisitionMs - lastDeliveredMs + 0.5 >= 1000 / max(1, fps) else { return false }
+        lastDeliveredMs = acquisitionMs
+        return true
     }
 }
 
@@ -314,26 +357,58 @@ public protocol CameraCaptureBackend: AnyObject {
         config: CameraBusConfig,
         onFrame: @escaping @Sendable (CVPixelBuffer, Double) -> Void
     ) throws
+    func startTimed(
+        device: CameraDeviceDescriptor,
+        config: CameraBusConfig,
+        onFrame: @escaping @Sendable (CVPixelBuffer, Double, Double) -> Void
+    ) throws
     func setTargetFPS(_ fps: Double)
     func stopAndRelease()
+}
+
+public extension CameraCaptureBackend {
+    func startTimed(
+        device: CameraDeviceDescriptor,
+        config: CameraBusConfig,
+        onFrame: @escaping @Sendable (CVPixelBuffer, Double, Double) -> Void
+    ) throws {
+        try start(device: device, config: config) { buffer, acquisitionMs in
+            onFrame(buffer, acquisitionMs, ProcessInfo.processInfo.systemUptime * 1000)
+        }
+    }
 }
 
 /// Real macOS zero-copy `AVCaptureSession` backend (NV12 `420v`, drops late frames, releases device on stop).
 public final class AVCaptureSessionBackend: NSObject, CameraCaptureBackend, AVCaptureVideoDataOutputSampleBufferDelegate {
     private let sampleQueue = DispatchQueue(label: "trillion.camera-bus.sample-buffer", qos: .userInteractive)
     private var session: AVCaptureSession?
-    private var currentDevice: AVCaptureDevice?
-    private var onFrame: (@Sendable (CVPixelBuffer, Double) -> Void)?
-    private var lastDispatchedTimestampMs: Double = -Double.infinity
+    private let sampleLock = NSLock()
+    private var sampleOutput: AVCaptureOutput?
+    private var onFrame: (@Sendable (CVPixelBuffer, Double, Double) -> Void)?
+    private var timeline = CameraHostTimeline()
+    private var lastFormat: CMFormatDescription?
     private var targetFPS: Double = 30.0
+    private var wakeObserver: NSObjectProtocol?
 
     public private(set) var activeDeviceUID: String?
-    public var currentFPS: Double { targetFPS }
+    public var currentFPS: Double { sampleLock.withLock { targetFPS } }
     public var isRunning: Bool { session?.isRunning ?? false }
     public var activeSessionCount: Int { session != nil ? 1 : 0 }
 
     public override init() {
         super.init()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.sampleLock.withLock {
+                self.timeline.rebase(afterMs: ProcessInfo.processInfo.systemUptime * 1000)
+            }
+        }
+    }
+
+    deinit {
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
 
     public func availableDevices() -> [CameraDeviceDescriptor] {
@@ -344,6 +419,16 @@ public final class AVCaptureSessionBackend: NSObject, CameraCaptureBackend, AVCa
         device: CameraDeviceDescriptor,
         config: CameraBusConfig,
         onFrame: @escaping @Sendable (CVPixelBuffer, Double) -> Void
+    ) throws {
+        try startTimed(device: device, config: config) { buffer, acquisitionMs, _ in
+            onFrame(buffer, acquisitionMs)
+        }
+    }
+
+    public func startTimed(
+        device: CameraDeviceDescriptor,
+        config: CameraBusConfig,
+        onFrame: @escaping @Sendable (CVPixelBuffer, Double, Double) -> Void
     ) throws {
         stopAndRelease()
         guard let avDevice = AVCaptureDevice(uniqueID: device.uniqueID) else {
@@ -384,26 +469,31 @@ public final class AVCaptureSessionBackend: NSObject, CameraCaptureBackend, AVCa
         captureSession.addOutput(output)
         captureSession.commitConfiguration()
 
-        self.targetFPS = config.fpsActive
-        self.onFrame = onFrame
-        self.currentDevice = avDevice
-        self.activeDeviceUID = device.uniqueID
-        self.lastDispatchedTimestampMs = -Double.infinity
-        self.session = captureSession
+        sampleLock.withLock {
+            self.targetFPS = config.fpsActive
+            self.onFrame = onFrame
+            sampleOutput = output
+            lastFormat = nil
+            timeline.rebase(afterMs: ProcessInfo.processInfo.systemUptime * 1000)
+            self.session = captureSession
+        }
+        activeDeviceUID = device.uniqueID
         captureSession.startRunning()
     }
 
     public func setTargetFPS(_ fps: Double) {
-        targetFPS = max(1.0, fps)
+        sampleLock.withLock { targetFPS = max(1.0, fps) }
     }
 
     public func stopAndRelease() {
-        guard let captureSession = session else {
-            activeDeviceUID = nil
-            currentDevice = nil
+        let captureSession = sampleLock.withLock {
+            sampleOutput = nil
             onFrame = nil
-            return
+            defer { session = nil }
+            return session
         }
+        activeDeviceUID = nil
+        guard let captureSession else { return }
         if captureSession.isRunning {
             captureSession.stopRunning()
         }
@@ -418,10 +508,6 @@ public final class AVCaptureSessionBackend: NSObject, CameraCaptureBackend, AVCa
             captureSession.removeOutput(output)
         }
         captureSession.commitConfiguration()
-        session = nil
-        currentDevice = nil
-        activeDeviceUID = nil
-        onFrame = nil
     }
 
     public func captureOutput(
@@ -429,17 +515,29 @@ public final class AVCaptureSessionBackend: NSObject, CameraCaptureBackend, AVCa
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard let handler = onFrame, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-            return
-        }
+        let arrivalMs = ProcessInfo.processInfo.systemUptime * 1000
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let format = CMSampleBufferGetFormatDescription(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let tsMs = pts.isValid ? (CMTimeGetSeconds(pts) * 1000.0) : (CFAbsoluteTimeGetCurrent() * 1000.0)
-        let minIntervalMs = 1000.0 / max(1.0, targetFPS)
-        if tsMs - lastDispatchedTimestampMs + 0.5 < minIntervalMs {
+        guard pts.isNumeric, pts.value >= 0 else { return }
+        sampleLock.lock()
+        guard output === sampleOutput, let handler = onFrame, let captureClock = session?.synchronizationClock else {
+            sampleLock.unlock()
             return
         }
-        lastDispatchedTimestampMs = tsMs
-        handler(pixelBuffer, tsMs)
+        let hostPTS = CMSyncConvertTime(pts, from: captureClock, to: CMClockGetHostTimeClock())
+        guard hostPTS.isNumeric, hostPTS.value >= 0 else {
+            sampleLock.unlock()
+            return
+        }
+        let acquisitionMs = CMTimeGetSeconds(hostPTS) * 1000
+        if let lastFormat, !CMFormatDescriptionEqual(lastFormat, otherFormatDescription: format) {
+            timeline.rebase()
+        }
+        lastFormat = format
+        let accepted = timeline.accept(acquisitionMs: acquisitionMs, arrivalMs: arrivalMs, fps: targetFPS)
+        sampleLock.unlock()
+        if accepted { handler(pixelBuffer, acquisitionMs, arrivalMs) }
     }
 }
 
@@ -484,6 +582,7 @@ public final class SharedCameraBus: @unchecked Sendable {
     private var config: CameraBusConfig
     private var subscribers: [UUID: Subscriber] = [:]
     private var sequenceCounter: UInt64 = 0
+    private var captureGeneration: UInt64 = 0
     private var lastActivityMs: Double = 0
     private var isIdleMode: Bool = false
 
@@ -519,8 +618,10 @@ public final class SharedCameraBus: @unchecked Sendable {
         try stateQueue.sync {
             let prevPreferred = config.preferredDeviceUID
             let prevExcludes = config.excludeDevicePatterns
+            let formatChanged = config.resolution != newConfig.resolution || config.pixelFormat != newConfig.pixelFormat
             config = newConfig
-            if backend.isRunning && (prevPreferred != newConfig.preferredDeviceUID || prevExcludes != newConfig.excludeDevicePatterns) {
+            if backend.isRunning && (formatChanged || prevPreferred != newConfig.preferredDeviceUID || prevExcludes != newConfig.excludeDevicePatterns) {
+                captureGeneration &+= 1
                 backend.stopAndRelease()
                 if !subscribers.isEmpty {
                     try startLocked()
@@ -555,7 +656,7 @@ public final class SharedCameraBus: @unchecked Sendable {
             let token = CameraSubscriptionToken(consumerId: consumerId)
             subscribers[token.id] = Subscriber(token: token, modalities: modalities, handler: handler)
             isIdleMode = false
-            lastActivityMs = CFAbsoluteTimeGetCurrent() * 1000.0
+            lastActivityMs = ProcessInfo.processInfo.systemUptime * 1000
             if !backend.isRunning {
                 do {
                     try startLocked()
@@ -576,6 +677,7 @@ public final class SharedCameraBus: @unchecked Sendable {
         stateQueue.sync {
             subscribers.removeValue(forKey: token.id)
             if subscribers.isEmpty && config.stopCameraWhenZeroSubscribers {
+                captureGeneration &+= 1
                 backend.stopAndRelease()
                 isIdleMode = false
             }
@@ -583,7 +685,7 @@ public final class SharedCameraBus: @unchecked Sendable {
     }
 
     /// Notify bus of visual/user activity (switches FPS back from `fpsIdle` to `fpsActive`).
-    public func noteActivity(atMs nowMs: Double = CFAbsoluteTimeGetCurrent() * 1000.0) {
+    public func noteActivity(atMs nowMs: Double = ProcessInfo.processInfo.systemUptime * 1000) {
         stateQueue.sync {
             lastActivityMs = nowMs
             if isIdleMode && backend.isRunning {
@@ -594,7 +696,7 @@ public final class SharedCameraBus: @unchecked Sendable {
     }
 
     /// Step idle FPS governor based on elapsed ms since last activity.
-    public func evaluateIdleState(nowMs: Double = CFAbsoluteTimeGetCurrent() * 1000.0) {
+    public func evaluateIdleState(nowMs: Double = ProcessInfo.processInfo.systemUptime * 1000) {
         stateQueue.sync {
             guard backend.isRunning, !subscribers.isEmpty else { return }
             if !isIdleMode && (nowMs - lastActivityMs) >= config.idleAfterMs {
@@ -608,6 +710,7 @@ public final class SharedCameraBus: @unchecked Sendable {
     public func stopAll() {
         stateQueue.sync {
             subscribers.removeAll()
+            captureGeneration &+= 1
             backend.stopAndRelease()
             isIdleMode = false
         }
@@ -619,26 +722,24 @@ public final class SharedCameraBus: @unchecked Sendable {
             let excludedCount = devices.filter { CameraDeviceSelector.isExcluded($0, patterns: config.excludeDevicePatterns) }.count
             throw CameraBusError.noEligibleCamera(excludedCount: excludedCount)
         }
-        try backend.start(device: chosen, config: config) { [weak self] pixelBuffer, tsMs in
-            self?.fanOut(pixelBuffer: pixelBuffer, timestampMs: tsMs, deviceUID: chosen.uniqueID)
-        }
-    }
-
-    private func fanOut(pixelBuffer: CVPixelBuffer, timestampMs: Double, deviceUID: String) {
-        let (packet, activeHandlers): (CameraFramePacket, [@Sendable (CameraFramePacket) -> Void]) = stateQueue.sync {
-            sequenceCounter += 1
-            let pkt = CameraFramePacket(
-                sequence: sequenceCounter,
-                timestampMs: timestampMs,
-                deviceUID: deviceUID,
-                pixelBuffer: pixelBuffer
-            )
-            return (pkt, subscribers.values.map(\.handler))
-        }
-        guard !activeHandlers.isEmpty else { return }
-        perceptionQueue.async {
-            for handler in activeHandlers {
-                handler(packet)
+        captureGeneration &+= 1
+        let generation = captureGeneration
+        try backend.startTimed(device: chosen, config: config) { [weak self] pixelBuffer, acquisitionMs, arrivalMs in
+            guard let self else { return }
+            let captured = CameraFramePacket(sequence: 0, timestampMs: acquisitionMs,
+                                             deviceUID: chosen.uniqueID, pixelBuffer: pixelBuffer,
+                                             arrivalMs: arrivalMs)
+            // Camera stop waits for AVFoundation. Never synchronously wait on the queue that stops it.
+            self.stateQueue.async {
+                guard self.captureGeneration == generation, !self.subscribers.isEmpty else { return }
+                self.sequenceCounter &+= 1
+                let packet = CameraFramePacket(sequence: self.sequenceCounter, timestampMs: captured.acquisitionMs,
+                                               deviceUID: captured.deviceUID, pixelBuffer: captured.pixelBuffer,
+                                               arrivalMs: captured.arrivalMs)
+                let handlers = self.subscribers.values.map(\.handler)
+                self.perceptionQueue.async {
+                    for handler in handlers { handler(packet) }
+                }
             }
         }
     }

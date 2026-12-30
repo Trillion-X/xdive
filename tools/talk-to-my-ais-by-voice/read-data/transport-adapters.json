@@ -10,6 +10,66 @@
     "fallback_adapter": "cascaded_duplex"
   },
   "adapters": {
+    "llama_cpp_omni_fc": {
+      "id": "llama_cpp_omni_fc",
+      "rank": 110,
+      "kind": "realtime_native",
+      "wire_dialect": "llama_cpp_omni_fc",
+      "description": "Opt-in MiniCPM-o 5.5 FC duplex trial over the private /backend session.",
+      "upstream_revision": "de250a94fbeb31711891e702b12963002bf676a7",
+      "default_provider": "llama_cpp_omni_fc:openbmb/MiniCPM-o-5_5-gguf",
+      "endpoint_env": "XDIVE_LLAMA_CPP_OMNI_FC_URL",
+      "endpoint": {
+        "url_template": "ws://{host}/backend",
+        "default_host": "127.0.0.1:8080",
+        "max_frame_bytes": 6291456
+      },
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "vision": true,
+      "audio_rate": 16000,
+      "output_audio_rate": 24000,
+      "fps": 1.0,
+      "session_boundary": "realtime_omni",
+      "scope_default": "private_loopback",
+      "tool_mode": "observation_and_reversible_proposals",
+      "session_policy": {
+        "setup_event_type": "session.init",
+        "store": false,
+        "supports_text_turns": false,
+        "emits_server_interrupted": false,
+        "emits_tool_cancel": false,
+        "max_reconnects": 0
+      },
+      "video_policy": {
+        "mode": "masked_composite",
+        "max_fps": 1.0
+      },
+      "backpressure": {
+        "reconnect_mic_replay_ms": 0
+      }
+    },
+    "splash_qwen4_omni": {
+      "id": "splash_qwen4_omni",
+      "rank": 120,
+      "kind": "resident_multimodal_control",
+      "description": "Resident Splash sampled-image control for the same realtime omni session.",
+      "default_provider": "splash:mlx-community/Qwen4-35B-A3B-4bit",
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "endpoint": {
+        "url_template": "http://127.0.0.1:8181",
+        "default_host": "127.0.0.1:8181"
+      },
+      "allows_live_start": false,
+      "refusal_error": "Splash is a sampled-image control and has no qualified realtime duplex transport",
+      "duplex": false,
+      "vision": true,
+      "session_boundary": "realtime_omni",
+      "scope_default": "private_loopback",
+      "tool_mode": "observation_and_reversible_proposals",
+      "session_policy": { "store": false }
+    },
     "cascaded_duplex": {
       "id": "cascaded_duplex",
       "rank": 10,

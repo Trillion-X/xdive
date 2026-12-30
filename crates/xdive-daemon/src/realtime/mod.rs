@@ -11,17 +11,19 @@ pub mod ws_client;
 
 pub use dialects::{
     default_transport_registry, DialectCodec, DialectDecodeState, GeminiBidiDialect,
-    GeminiInteractionsDialect, LocalCascadeTransport, OpenAiRealtimeDialect, ToolCallOutcome,
+    GeminiInteractionsDialect, LlamaCppOmniFcDialect, LocalCascadeTransport, OpenAiRealtimeDialect, ToolCallOutcome,
     ToolWorkerPool, WsRealtimeTransport, HUSHED,
 };
 pub use transport::{
     AudioChunk, AudioRing, AutoResolutionConfig, BackpressurePolicy,
     CircuitBreaker, CircuitBreakerConfig, CircuitState, CredentialProvider, DialectFactory,
     EndpointConfig, EnvCredentialProvider, LatestFrameMailbox, LiveToolSpec, LiveToolState,
-    LiveUsageDelta, PricingConfig, RealtimeEvent, RealtimeEventReceiver, RealtimeSessionMetrics,
+    LiveUsageDelta, OmniAudio, OmniSessionScope, OmniUnit, PricingConfig, RealtimeEvent, RealtimeEventReceiver, RealtimeSessionMetrics,
     RealtimeTransport, SessionPolicy, ToolCallDedup, ToolPolicy, TransportAdapterDescriptor,
     TransportCatalog, TransportError, TransportRegistry, TxWakeup, VideoFrame, VideoPolicy,
 };
+#[cfg(unix)]
+pub use transport::PrivateScratchDir;
 pub use ws_client::{
     base64_decode, base64_encode, connect_ws, read_server_ws_frame, write_client_ws_close,
     write_client_ws_frame, ClientWsStream, ControlCmd, Pattern60Sender, Pattern60WriterConfig,
@@ -154,6 +156,399 @@ pub(super) mod tests {
         fn resolve(&self, _key: &str) -> Result<String, TransportError> {
             Ok(self.0.to_string())
         }
+    }
+
+    fn fc_transport(url: &str) -> Arc<dyn RealtimeTransport> {
+        let catalog = TransportCatalog::from_json_str(&json!({
+            "adapters": {
+                "llama_cpp_omni_fc": {
+                    "id": "llama_cpp_omni_fc",
+                    "wire_dialect": "llama_cpp_omni_fc",
+                    "endpoint": {
+                        "url_template": url, "default_host": "127.0.0.1",
+                        "auth_header": "Authorization", "credential_name": "SYNTHETIC_FC_CREDENTIAL"
+                    }
+                }
+            }
+        }).to_string()).unwrap();
+        default_transport_registry(catalog)
+            .resolve(Some("llama_cpp_omni_fc"))
+            .unwrap()
+    }
+
+    fn fc_fixture(audio: Option<OmniAudio>) -> OmniUnit {
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 80)
+            .encode(&[30, 50, 80], 1, 1, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        OmniUnit {
+            audio,
+            masked_jpegs: vec![VideoFrame::from_jpeg(jpeg, 1, 1, 0)],
+            input_revoked: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn fc_json(sock: &mut TcpStream) -> Value {
+        let (opcode, bytes) = server_read_client_frame(sock).unwrap();
+        assert_eq!(opcode, 1);
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn fc_send(sock: &mut TcpStream, event: Value) {
+        server_write_text(sock, &event.to_string()).unwrap();
+    }
+
+    fn fc_ready(sock: &mut TcpStream) {
+        fc_send(
+            sock,
+            json!({
+                "type": "session.created", "session_id": "test-session", "mode": "full_duplex",
+                "session_config": {
+                    "input_mode": "omni", "decoding_policy": "constrained_decoding",
+                    "unit_policy": { "unit_sec": 1.0 }
+                }
+            }),
+        );
+    }
+
+    fn fc_connect(transport: &dyn RealtimeTransport) -> RealtimeEventReceiver {
+        let tools = [LiveToolSpec {
+            name: "propose".into(),
+            description: "Return a reversible proposal".into(),
+            parameters: json!({"type":"object", "properties": {"label": {"type":"string"}}, "required": ["label"]}),
+            behavior: None,
+            mutates_ui: false,
+            wire_declaration: None,
+        }];
+        let events = transport
+            .connect_omni(
+                OmniSessionScope::LocalOnly,
+                "observe",
+                &tools,
+                Arc::new(StaticCreds("")),
+                TurnCancelToken::new(),
+            )
+            .unwrap();
+        assert!(
+            matches!(events.recv_timeout(Duration::from_secs(2)).unwrap(),
+            RealtimeEvent::SessionReady { session_ref: Some(ref id), resumed: false } if id == "test-session")
+        );
+        events
+    }
+
+    fn fc_begin_and_call(sock: &mut TcpStream, id: &Value) {
+        fc_send(
+            sock,
+            json!({ "type": "response.unit.started", "unit_index": 0, "input_id": id }),
+        );
+        fc_send(
+            sock,
+            json!({
+                "type": "response.tool_call.done", "unit_index": 0, "tool_call_id": "fc_call_000000",
+                "call": { "name": "propose", "arguments": { "label": "preview" } }
+            }),
+        );
+    }
+
+    #[test]
+    fn fc_loopback_validates_media_and_releases_only_committed_tool_calls() {
+        let (commit_tx, commit_rx) = mpsc::channel();
+        let (buffered_tx, buffered_rx) = mpsc::channel();
+        let (url, server) = start_mock_ws(move |mut sock, request| {
+            assert!(request.starts_with("GET /backend HTTP/1.1\r\n"));
+            let init = fc_json(&mut sock);
+            assert_eq!(init["type"], "session.init");
+            let payload = &init["payload"];
+            assert_eq!(payload["mode"], "full_duplex");
+            assert_eq!(payload["fc_duplex"], true);
+            assert_eq!(payload["input_mode"], "omni");
+            assert_eq!(payload["config"]["decoding_policy"], "constrained_decoding");
+            assert_eq!(payload["config"]["keep_output"], false);
+            assert_eq!(
+                payload["system"]["tools"][0]["function"]["parameters"]["additionalProperties"],
+                false
+            );
+            fc_ready(&mut sock);
+
+            let append = fc_json(&mut sock);
+            assert_eq!(append["type"], "input.append");
+            let input = &append["input"];
+            let id = &input["input_id"];
+            assert!(!id.as_str().unwrap().is_empty());
+            let audio = base64_decode(input["audio"].as_str().unwrap()).unwrap();
+            assert_eq!(audio.len(), 64_000);
+            assert_eq!(audio[..4], (-1.0_f32).to_le_bytes());
+            assert!(audio[4..].iter().all(|&byte| byte == 0));
+            let images = input["video_frames"].as_array().unwrap();
+            assert_eq!(images.len(), 1);
+            assert!(base64_decode(images[0].as_str().unwrap())
+                .unwrap()
+                .starts_with(&[255, 216]));
+            fc_begin_and_call(&mut sock, id);
+            crate::ws::write_ws_frame(&mut sock, 0x9, b"buffered").unwrap();
+            assert_eq!(
+                server_read_client_frame(&mut sock).unwrap(),
+                (0xA, b"buffered".to_vec())
+            );
+            buffered_tx.send(()).unwrap();
+            commit_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            // FC commit has neither session_id nor input_id at the pinned revision.
+            fc_send(
+                &mut sock,
+                json!({"type":"response.unit.committed", "unit_index":0}),
+            );
+            assert_eq!(
+                fc_json(&mut sock),
+                json!({
+                    "type": "input.tool_result", "tool_call_id": "fc_call_000000", "content": { "status":"ok" }
+                })
+            );
+
+            let silent = fc_json(&mut sock);
+            assert_ne!(silent["input"]["input_id"], *id);
+            let audio = base64_decode(silent["input"]["audio"].as_str().unwrap()).unwrap();
+            assert_eq!(audio, vec![0; 64_000]);
+        });
+        let transport = fc_transport(&url.replace("/v1/realtime", "/backend"));
+        let events = fc_connect(&*transport);
+        assert_eq!(
+            transport
+                .try_send_omni_unit(fc_fixture(None))
+                .unwrap_err()
+                .code,
+            "E_OMNI_INPUT"
+        );
+        let mut unit = fc_fixture(Some(OmniAudio::MicAbsent));
+        let frame = unit.masked_jpegs.pop().unwrap();
+        assert_eq!(
+            transport.try_send_omni_unit(unit.clone()).unwrap_err().code,
+            "E_OMNI_INPUT"
+        );
+        unit.masked_jpegs = vec![frame.clone(), frame];
+        assert_eq!(
+            transport.try_send_omni_unit(unit).unwrap_err().code,
+            "E_OMNI_INPUT"
+        );
+        assert!(transport
+            .try_send_audio(AudioChunk::new(vec![0; 32_000], 16_000, 0))
+            .is_err());
+        let mut pcm = vec![0; 32_000];
+        pcm[..2].copy_from_slice(&i16::MIN.to_le_bytes());
+        transport
+            .try_send_omni_unit(fc_fixture(Some(OmniAudio::Captured(AudioChunk::new(
+                pcm, 16_000, 1,
+            )))))
+            .unwrap();
+        buffered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(transport
+            .send_tool_result("fc_call_000000", "propose", &json!({}), false)
+            .is_err());
+        commit_tx.send(()).unwrap();
+        let RealtimeEvent::ToolCall {
+            call_id,
+            name,
+            args,
+        } = events.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("expected the committed tool call");
+        };
+        assert_eq!(args, json!({ "label": "preview" }));
+        assert!(call_id.starts_with("xdive_") && call_id.ends_with("/fc_call_000000"));
+        assert!(transport
+            .send_tool_result(&call_id, "wrong", &json!({}), false)
+            .is_err());
+        transport
+            .send_tool_result(
+                &call_id,
+                &name,
+                &json!({"ok":true, "data":"private canary"}),
+                false,
+            )
+            .unwrap();
+        assert!(transport
+            .send_tool_result(&call_id, &name, &json!({}), false)
+            .is_err());
+        transport
+            .try_send_omni_unit(fc_fixture(Some(OmniAudio::MicAbsent)))
+            .unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn fc_loopback_discards_uncorrelated_failed_and_disconnected_units() {
+        let failures = [
+            Some(json!({"type":"response.unit.started","unit_index":0,"input_id":"other-input"})),
+            Some(json!({"type":"response.unit.committed","unit_index":0,"input_id":"other-input"})),
+            Some(json!({"type":"response.unit.committed","unit_index":1})),
+            Some(
+                json!({"type":"response.unit.committed","unit_index":0,"session_id":"other-session"}),
+            ),
+            Some(
+                json!({"type":"response.spoken.delta","unit_index":0,"audio":"%%%%","sample_rate":24000}),
+            ),
+            Some(
+                json!({"type":"session.closed","session_id":"test-session","reason":"decode_failed"}),
+            ),
+            None,
+        ];
+        for failure in failures {
+            let (url, server) = start_mock_ws(move |mut sock, _| {
+                assert_eq!(fc_json(&mut sock)["type"], "session.init");
+                fc_ready(&mut sock);
+                let append = fc_json(&mut sock);
+                if !failure.as_ref().is_some_and(|event| event["type"] == "response.unit.started") {
+                    fc_begin_and_call(&mut sock, &append["input"]["input_id"]);
+                }
+                if let Some(failure) = failure {
+                    fc_send(&mut sock, failure);
+                    let _ = server_read_client_frame(&mut sock);
+                }
+            });
+            let transport = fc_transport(&url.replace("/v1/realtime", "/backend"));
+            let events = fc_connect(&*transport);
+            transport
+                .try_send_omni_unit(fc_fixture(Some(OmniAudio::MicAbsent)))
+                .unwrap();
+            assert!(matches!(
+                events.recv_timeout(Duration::from_secs(2)).unwrap(),
+                RealtimeEvent::Error { fatal: true, .. } | RealtimeEvent::Closed { .. }
+            ));
+            assert!(transport
+                .try_send_omni_unit(fc_fixture(Some(OmniAudio::MicAbsent)))
+                .is_err());
+            assert!(!events
+                .try_iter()
+                .any(|event| matches!(event, RealtimeEvent::ToolCall { .. })));
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn fc_loopback_keeps_one_latest_pending_unit_and_revokes_output() {
+        let (commit_tx, commit_rx) = mpsc::channel();
+        let (pending_tx, pending_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        let (url, server) = start_mock_ws(move |mut sock, _| {
+            fc_json(&mut sock);
+            fc_ready(&mut sock);
+            let first = fc_json(&mut sock);
+            commit_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            fc_send(
+                &mut sock,
+                json!({"type":"response.unit.started", "unit_index":0,"input_id":first["input"]["input_id"]}),
+            );
+            fc_send(
+                &mut sock,
+                json!({"type":"response.unit.committed","unit_index":0}),
+            );
+            let latest = fc_json(&mut sock);
+            let audio = base64_decode(latest["input"]["audio"].as_str().unwrap()).unwrap();
+            assert_eq!(audio[..4], (0.5_f32).to_le_bytes());
+            fc_send(
+                &mut sock,
+                json!({"type":"response.unit.started", "unit_index":1,"input_id":latest["input"]["input_id"]}),
+            );
+            crate::ws::write_ws_frame(&mut sock, 0x9, b"started").unwrap();
+            assert_eq!(
+                server_read_client_frame(&mut sock).unwrap(),
+                (0xA, b"started".to_vec())
+            );
+            pending_tx.send(()).unwrap();
+            finish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            fc_send(
+                &mut sock,
+                json!({
+                    "type":"response.spoken.delta", "unit_index":1,
+                    "steps":[{"kind":"text", "text":"revoked output"}]
+                }),
+            );
+            assert!(server_read_client_frame(&mut sock).is_err());
+        });
+        let transport = fc_transport(&url.replace("/v1/realtime", "/backend"));
+        let events = fc_connect(&*transport);
+        transport
+            .try_send_omni_unit(fc_fixture(Some(OmniAudio::MicAbsent)))
+            .unwrap();
+        transport
+            .try_send_omni_unit(fc_fixture(Some(OmniAudio::MicAbsent)))
+            .unwrap();
+        let latest = fc_fixture(Some(OmniAudio::Captured(AudioChunk::new(
+            16384_i16.to_le_bytes().repeat(16_000),
+            16_000,
+            3,
+        ))));
+        let revoke = Arc::clone(&latest.input_revoked);
+        transport.try_send_omni_unit(latest).unwrap();
+        commit_tx.send(()).unwrap();
+        pending_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        revoke.store(true, Ordering::Release);
+        finish_tx.send(()).unwrap();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)).unwrap(),
+            RealtimeEvent::Error { fatal: true, .. }
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn fc_private_scope_refuses_non_loopback_before_credentials_or_dial() {
+        struct NoCredentialLookup;
+        impl CredentialProvider for NoCredentialLookup {
+            fn resolve(&self, _: &str) -> Result<String, TransportError> {
+                panic!("scope refusal must precede credential lookup");
+            }
+        }
+        let transport = fc_transport("ws://192.0.2.1:8080/backend");
+        let error = transport
+            .connect(
+                "observe",
+                &[],
+                Arc::new(NoCredentialLookup),
+                TurnCancelToken::new(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "E_OMNI_SCOPE");
+        let error = transport
+            .connect_omni(
+                OmniSessionScope::Cloud {
+                    endpoint: "ws://192.0.2.1:8080/backend".into(),
+                },
+                "observe",
+                &[],
+                Arc::new(NoCredentialLookup),
+                TurnCancelToken::new(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "E_OMNI_SCOPE");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_scratch_permissions_and_teardown() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = {
+            let scratch = PrivateScratchDir::new().unwrap();
+            let root = scratch.path().unwrap().to_owned();
+            assert_eq!(
+                std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            let file = scratch.write_file("synthetic.wav", &[1, 2]).unwrap();
+            assert_eq!(
+                std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert!(scratch.write_file("../other.jpeg", &[3]).is_err());
+            root
+        };
+        assert!(!root.exists());
+        let mut scratch = PrivateScratchDir::new().unwrap();
+        let root = scratch.path().unwrap().to_owned();
+        scratch.write_file("synthetic.jpeg", &[4]).unwrap();
+        scratch.revoke().unwrap();
+        assert!(!root.exists());
+        assert!(scratch.write_file("later.jpeg", &[5]).is_err());
     }
 
     // TEST 1: Zero closed enums — fake "acme_omni_ws" injected in runtime JSON DATA connects cleanly!

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -91,6 +92,134 @@ impl VideoFrame {
             note: None,
             mime_type: "image/jpeg".to_string(),
         }
+    }
+}
+
+/// An aligned unit from the local capture boundary. The producer must mask the
+/// composite before constructing this unit and revoke its lifetime on grant loss.
+#[derive(Debug, Clone)]
+pub struct OmniUnit {
+    pub audio: Option<OmniAudio>,
+    pub masked_jpegs: Vec<VideoFrame>,
+    pub input_revoked: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone)]
+pub enum OmniAudio {
+    Captured(AudioChunk),
+    /// The microphone was physically off or absent. No captured audio is used.
+    MicAbsent,
+}
+
+impl OmniUnit {
+    pub(super) fn lifetime(&self) -> OmniInputLifetime {
+        OmniInputLifetime {
+            unit: Arc::clone(&self.input_revoked),
+            mic: match &self.audio {
+                Some(OmniAudio::Captured(chunk)) => chunk.input_revoked.clone(),
+                _ => None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct OmniInputLifetime {
+    unit: Arc<AtomicBool>,
+    mic: Option<Arc<AtomicBool>>,
+}
+
+impl OmniInputLifetime {
+    pub(super) fn is_current(&self) -> bool {
+        !self.unit.load(Ordering::Acquire)
+            && self
+                .mic
+                .as_ref()
+                .is_none_or(|revoked| !revoked.load(Ordering::Acquire))
+    }
+}
+
+/// Cloud access must be granted for this exact recipient on this connection.
+pub enum OmniSessionScope {
+    LocalOnly,
+    Cloud { endpoint: String },
+}
+
+/// Owner for a wrapper's private temporary files. Keep it alive until the
+/// child has exited; revoke removes its entire tree. The realtime client
+/// keeps media in memory so its own abrupt exit cannot leave media files.
+#[cfg(unix)]
+pub struct PrivateScratchDir {
+    path: Option<PathBuf>,
+}
+
+#[cfg(unix)]
+impl PrivateScratchDir {
+    pub fn new() -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        let root = std::env::temp_dir();
+        loop {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!("xdive-private-{}-{seq}", std::process::id()));
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path: Some(path) }),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn write_file(&self, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::path::Component;
+
+        let path = self
+            .path()
+            .ok_or_else(|| io::Error::other("scratch was revoked"))?;
+        let mut components = Path::new(name).components();
+        if !matches!(components.next(), Some(Component::Normal(part)) if part == name)
+            || components.next().is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a scratch filename",
+            ));
+        }
+        let path = path.join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        file.write_all(bytes)?;
+        Ok(path)
+    }
+
+    pub fn revoke(&mut self) -> io::Result<()> {
+        if let Some(path) = self.path() {
+            match fs::remove_dir_all(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+            self.path = None;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PrivateScratchDir {
+    fn drop(&mut self) {
+        let _ = self.revoke();
     }
 }
 
@@ -1361,6 +1490,23 @@ pub trait RealtimeTransport: Send + Sync {
         creds: Arc<dyn CredentialProvider>,
         cancel: TurnCancelToken,
     ) -> Result<RealtimeEventReceiver, TransportError>;
+
+    /// Opens the same realtime session for aligned, locally masked inputs. Only
+    /// trusted observation and reversible proposal handlers belong in `tools`.
+    fn connect_omni(
+        &self,
+        _scope: OmniSessionScope,
+        _system_prompt: &str,
+        _tools: &[LiveToolSpec],
+        _creds: Arc<dyn CredentialProvider>,
+        _cancel: TurnCancelToken,
+    ) -> Result<RealtimeEventReceiver, TransportError> {
+        Err(TransportError::permanent("E_OMNI_UNSUPPORTED", "aligned media is unsupported", "Select a qualified omni route"))
+    }
+
+    fn try_send_omni_unit(&self, _unit: OmniUnit) -> Result<(), TransportError> {
+        Err(TransportError::permanent("E_OMNI_UNSUPPORTED", "aligned media is unsupported", "Select a qualified omni route"))
+    }
 
     /// Only a worker replaying a checked turn waits. Live microphone input never does.
     fn wait_for_audio_space(&self, timeout: Duration) -> bool;

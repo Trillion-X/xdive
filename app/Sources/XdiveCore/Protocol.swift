@@ -97,6 +97,7 @@ public enum EventType {
     public static let userSettingsReport = "user_settings.report"
     public static let windowPolicyUpdated = "window_policy.updated"
     public static let compiledBindingsUpdated = "compiled_bindings.updated"
+    public static let compiledLeasesUpdated = "compiled_leases.updated"
     /// An AI was held back: the person has Preview or Guide picked.
     public static let modeHeld = "mode.held"
     public static let voiceSubstitution = "voice.substitution"

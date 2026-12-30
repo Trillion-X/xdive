@@ -144,10 +144,13 @@ impl WsUrl {
             })?;
             let h = &stripped[..end];
             let after = &stripped[end + 1..];
-            let p = after
-                .strip_prefix(':')
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(default_port);
+            let p = if after.is_empty() {
+                default_port
+            } else {
+                after.strip_prefix(':').and_then(|s| s.parse::<u16>().ok()).ok_or_else(|| {
+                    TransportError::permanent("E_INVALID_CONFIG", "invalid IPv6 authority", "Fix URL")
+                })?
+            };
             (h.to_string(), p)
         } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
             let p = p_str.parse::<u16>().map_err(|_| {
@@ -157,8 +160,8 @@ impl WsUrl {
         } else {
             (host_port.to_string(), default_port)
         };
-        if host.is_empty() {
-            return Err(TransportError::permanent("E_INVALID_CONFIG", "empty WS host", "Fix URL"));
+        if host.is_empty() || host.contains(['@', '?', '#']) || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(TransportError::permanent("E_INVALID_CONFIG", "invalid WS host", "Fix URL"));
         }
         Ok(Self {
             is_tls,
@@ -169,11 +172,20 @@ impl WsUrl {
     }
 
     pub fn host_header(&self) -> String {
-        if (self.is_tls && self.port == 443) || (!self.is_tls && self.port == 80) {
-            self.host.clone()
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
         } else {
-            format!("{}:{}", self.host, self.port)
+            self.host.clone()
+        };
+        if (self.is_tls && self.port == 443) || (!self.is_tls && self.port == 80) {
+            host
+        } else {
+            format!("{host}:{}", self.port)
         }
+    }
+
+    pub(super) fn private_loopback(&self) -> bool {
+        self.host.eq_ignore_ascii_case("localhost") || matches!(self.host.as_str(), "127.0.0.1" | "::1")
     }
 }
 
@@ -266,24 +278,40 @@ pub fn read_server_ws_frame<R: Read>(
     frag_opcode: &mut Option<u8>,
     frag_buf: &mut Vec<u8>,
 ) -> io::Result<Option<WsMessage>> {
+    // A timeout before a frame can be retried. After any byte has been read,
+    // the stream cannot be resumed from a fresh header on a partial read.
+    fn read_rest(stream: &mut impl Read, bytes: &mut [u8]) -> io::Result<()> {
+        stream.read_exact(bytes).map_err(|err| match err.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::UnexpectedEof =>
+                io::Error::new(io::ErrorKind::InvalidData, "incomplete WebSocket frame"),
+            _ => err,
+        })
+    }
+
+    fn decode_text(data: Vec<u8>) -> io::Result<WsMessage> {
+        String::from_utf8(data).map(WsMessage::Text)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid WebSocket text encoding"))
+    }
+
     loop {
         let mut hdr = [0u8; 2];
-        match stream.read_exact(&mut hdr) {
+        match stream.read_exact(&mut hdr[..1]) {
             Ok(()) => {}
             Err(ref e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
             Err(e) => return Err(e),
         }
+        read_rest(stream, &mut hdr[1..])?;
         let fin = (hdr[0] & 0x80) != 0;
         let opcode = hdr[0] & 0x0F;
         let masked = (hdr[1] & 0x80) != 0;
         let mut payload_len = (hdr[1] & 0x7F) as usize;
         if payload_len == 126 {
             let mut ext = [0u8; 2];
-            stream.read_exact(&mut ext)?;
+            read_rest(stream, &mut ext)?;
             payload_len = u16::from_be_bytes(ext) as usize;
         } else if payload_len == 127 {
             let mut ext = [0u8; 8];
-            stream.read_exact(&mut ext)?;
+            read_rest(stream, &mut ext)?;
             let len64 = u64::from_be_bytes(ext);
             if len64 > max_frame_bytes as u64 {
                 return Err(io::Error::new(
@@ -301,14 +329,14 @@ pub fn read_server_ws_frame<R: Read>(
         }
         let mask_key = if masked {
             let mut m = [0u8; 4];
-            stream.read_exact(&mut m)?;
+            read_rest(stream, &mut m)?;
             Some(m)
         } else {
             None
         };
         let mut payload = vec![0u8; payload_len];
         if payload_len > 0 {
-            stream.read_exact(&mut payload)?;
+            read_rest(stream, &mut payload)?;
         }
         if let Some(m) = mask_key {
             for (i, b) in payload.iter_mut().enumerate() {
@@ -342,7 +370,7 @@ pub fn read_server_ws_frame<R: Read>(
                     let op = frag_opcode.take().unwrap_or(0x2);
                     let data = std::mem::take(frag_buf);
                     return Ok(Some(if op == 0x1 {
-                        WsMessage::Text(String::from_utf8_lossy(&data).into_owned())
+                        decode_text(data)?
                     } else {
                         WsMessage::Binary(data)
                     }));
@@ -351,7 +379,7 @@ pub fn read_server_ws_frame<R: Read>(
             0x1 | 0x2 => {
                 if fin {
                     return Ok(Some(if opcode == 0x1 {
-                        WsMessage::Text(String::from_utf8_lossy(&payload).into_owned())
+                        decode_text(payload)?
                     } else {
                         WsMessage::Binary(payload)
                     }));
@@ -508,7 +536,7 @@ pub fn connect_ws(
     headers: &[(String, String)],
     connect_timeout: Duration,
 ) -> Result<ClientWsStream, TransportError> {
-    dial_ws(url_str, headers, connect_timeout, None)
+    dial_ws(url_str, headers, connect_timeout, None, false)
 }
 
 /// DNS and connect_timeout are blocking std calls. Race the result against
@@ -520,6 +548,16 @@ pub(crate) fn connect_ws_cancellable(
     timeout: Duration,
     cancel: &TurnCancelToken,
 ) -> Result<ClientWsStream, TransportError> {
+    connect_ws_scoped(url, headers, timeout, cancel, false)
+}
+
+pub(super) fn connect_ws_scoped(
+    url: &str,
+    headers: &[(String, String)],
+    timeout: Duration,
+    cancel: &TurnCancelToken,
+    loopback_only: bool,
+) -> Result<ClientWsStream, TransportError> {
     if cancel.is_cancelled() {
         return Err(TransportError::cancelled());
     }
@@ -530,7 +568,7 @@ pub(crate) fn connect_ws_cancellable(
     let headers = headers.to_vec();
     let (tx, rx) = mpsc::channel();
     thread::Builder::new().name("xdive-ws-dial".into()).spawn(move || {
-        let _ = tx.send(dial_ws(&url, &headers, timeout, Some((&token, &pending))));
+        let _ = tx.send(dial_ws(&url, &headers, timeout, Some((&token, &pending)), loopback_only));
     }).map_err(|e| TransportError::transient("E_WS_CONNECT", e.to_string(), "Retry"))?;
     loop {
         let result = rx.recv_timeout(Duration::from_millis(10));
@@ -555,8 +593,14 @@ fn dial_ws(
     headers: &[(String, String)],
     connect_timeout: Duration,
     attempt: Option<(&TurnCancelToken, &OnceLock<TcpStream>)>,
+    loopback_only: bool,
 ) -> Result<ClientWsStream, TransportError> {
     let url = WsUrl::parse(url_str)?;
+    if loopback_only && !url.private_loopback() {
+        return Err(TransportError::permanent(
+            "E_OMNI_SCOPE", "omni endpoint is outside private loopback", "Select an authorized recipient",
+        ));
+    }
     let addrs: Vec<SocketAddr> = (url.host.as_str(), url.port)
         .to_socket_addrs()
         .map_err(|e| {
@@ -567,7 +611,8 @@ fn dial_ws(
             )
         })?
         .collect();
-    let addr = addrs.into_iter().next().ok_or_else(|| {
+    let mut addrs = addrs.into_iter().filter(|addr| !loopback_only || addr.ip().is_loopback());
+    let addr = addrs.next().ok_or_else(|| {
         TransportError::transient(
             "E_DNS",
             format!("no address resolved for {}:{}", url.host, url.port),
@@ -577,7 +622,17 @@ fn dial_ws(
     if attempt.is_some_and(|(cancel, _)| cancel.is_cancelled()) {
         return Err(TransportError::cancelled());
     }
-    let tcp = TcpStream::connect_timeout(&addr, connect_timeout).map_err(|e| {
+    let mut tcp = TcpStream::connect_timeout(&addr, connect_timeout);
+    if loopback_only {
+        for addr in addrs {
+            if tcp.is_ok() { break; }
+            if attempt.is_some_and(|(cancel, _)| cancel.is_cancelled()) {
+                return Err(TransportError::cancelled());
+            }
+            tcp = TcpStream::connect_timeout(&addr, connect_timeout);
+        }
+    }
+    let tcp = tcp.map_err(|e| {
         TransportError::transient(
             "E_WS_CONNECT",
             format!("connect {}:{}: {e}", url.host, url.port),
@@ -630,6 +685,7 @@ fn dial_ws(
 
 pub enum ControlCmd {
     Text(String),
+    ScopedText(String, Box<dyn FnOnce() -> bool + Send>),
     ReplayAudio(AudioChunk),
     Binary(Vec<u8>),
     Pong(Vec<u8>),
@@ -704,6 +760,10 @@ impl Pattern60Sender {
                         did_work = true;
                         let res = match cmd {
                             ControlCmd::Text(s) => write_client_ws_frame(&mut sock, 0x1, s.as_bytes()),
+                            ControlCmd::ScopedText(s, permitted) => {
+                                if !permitted() { continue; }
+                                write_client_ws_frame(&mut sock, 0x1, s.as_bytes())
+                            }
                             ControlCmd::ReplayAudio(chunk) => {
                                 let Some(text) = audio_enc(&chunk).filter(|_| chunk.input_is_current()) else { continue; };
                                 write_client_ws_frame(&mut sock, 0x1, text.as_bytes())
@@ -723,6 +783,7 @@ impl Pattern60Sender {
                             }
                         };
                         if res.is_err() {
+                            let _ = sock.shutdown(std::net::Shutdown::Both);
                             stop_bg.store(true, Ordering::Release);
                             return;
                         }
@@ -875,6 +936,7 @@ pub fn spawn_tls_io_actor(
     cfg: Pattern60WriterConfig,
     max_frame_bytes: usize,
     metrics: Arc<RealtimeSessionMetrics>,
+    session_cancel: Option<TurnCancelToken>,
     on_message: Box<dyn FnMut(WsMessage) -> bool + Send>,
 ) -> io::Result<(Pattern60Sender, JoinHandle<()>)> {
     let wakeup = Arc::new(TxWakeup::new());
@@ -905,11 +967,17 @@ pub fn spawn_tls_io_actor(
             let mut frag_buf = Vec::new();
             let _ = tls.sock.set_read_timeout(Some(Duration::from_millis(10)));
 
-            while !stop_bg.load(Ordering::Acquire) {
+            while !stop_bg.load(Ordering::Acquire)
+                && !session_cancel.as_ref().is_some_and(TurnCancelToken::is_cancelled)
+            {
                 // 1. Control lane
                 while let Ok(cmd) = control_rx.try_recv() {
                     let res = match cmd {
                         ControlCmd::Text(s) => write_client_ws_frame(&mut *tls, 0x1, s.as_bytes()),
+                        ControlCmd::ScopedText(s, permitted) => {
+                            if !permitted() { continue; }
+                            write_client_ws_frame(&mut *tls, 0x1, s.as_bytes())
+                        }
                         ControlCmd::ReplayAudio(chunk) => {
                             let Some(text) = audio_enc(&chunk).filter(|_| chunk.input_is_current()) else { continue; };
                             write_client_ws_frame(&mut *tls, 0x1, text.as_bytes())
@@ -932,6 +1000,7 @@ pub fn spawn_tls_io_actor(
                         }
                     };
                     if res.is_err() {
+                        let _ = tls.sock.shutdown(std::net::Shutdown::Both);
                         stop_bg.store(true, Ordering::Release);
                         return;
                     }
@@ -1005,6 +1074,7 @@ pub fn spawn_tls_io_actor(
                     }
                 }
             }
+            stop_bg.store(true, Ordering::Release);
         })?;
 
     let sender = Pattern60Sender {

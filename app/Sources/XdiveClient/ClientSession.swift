@@ -1470,6 +1470,10 @@ public final class ClientSession {
             if let doc = try? env.payload(CompiledBindingsDocument.self) {
                 CompiledBindingStore.shared.applyRemote(doc)
             }
+        case EventType.compiledLeasesUpdated:
+            if let snapshot = try? env.payload(CompiledLeasesSnapshot.self) {
+                MainActor.assumeIsolated { DirectPlaneRuntime.shared.applyRemoteLeases(snapshot) }
+            }
         case "computer.escalated":
             if case .object(let map) = env.data {
                 let reason = map["escalation_reason"]?.string ?? "Needs review"

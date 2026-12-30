@@ -1223,11 +1223,29 @@ pub fn resolve_spawn_command(
         let Some(program) = std::iter::once(&run_spec[0]).chain(&fallback).find_map(|bin| which_program(bin, &sp, which_overrides)) else {
             continue;
         };
+        let is_t3 = spec
+            .get("id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("t3-code"))
+            || spec
+                .get("harness_id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("t3-code"));
+        let t3_scratch_fallback = is_t3
+            .then(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|h| h.join(".t3").join("scratch"))
+                    .filter(|p| p.is_dir())
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+            .flatten();
         let proj = env_spawn_project
             .filter(|s| !s.is_empty())
             .or_else(|| project.filter(|s| !s.is_empty()))
             .or_else(|| spec.get("project_default").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
             .or(project_root)
+            .or(t3_scratch_fallback.as_deref())
             .unwrap_or(".");
         let mut vals = HashMap::new();
         vals.insert("project".to_string(), proj.to_string());
@@ -3171,5 +3189,36 @@ mod tests {
         assert!(parts.contains(&"/opt/homebrew/bin"), "missing /opt/homebrew/bin in {sp}");
         assert!(parts.contains(&"/usr/local/bin"), "missing /usr/local/bin in {sp}");
         assert!(parts.contains(&"/usr/bin"), "missing /usr/bin in {sp}");
+    }
+
+    #[test]
+    fn t3_spawn_uses_scratch_fallback_when_project_absent() {
+        let catalog = vec![json!({
+            "id": "t3-code",
+            "spawn_cmd": ["t3", "thread", "start", "{project}", "-", "--title", "{title}", "--json"]
+        })];
+        let which = json!({ "t3": "/usr/local/bin/t3" });
+        let argv = resolve_spawn_command(
+            &json!({}),
+            &catalog,
+            None,
+            Some("Linda"),
+            Some("t3-code"),
+            None,
+            None,
+            None,
+            None,
+            which.as_object(),
+        )
+        .expect("t3 spawn resolves");
+        assert_eq!(argv[0], "/usr/local/bin/t3");
+        assert_eq!(argv[1], "thread");
+        assert_eq!(argv[2], "start");
+        let scratch = home_dir().join(".t3").join("scratch");
+        if scratch.is_dir() {
+            assert_eq!(argv[3], scratch.to_string_lossy());
+        } else {
+            assert_eq!(argv[3], ".");
+        }
     }
 }

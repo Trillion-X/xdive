@@ -48,17 +48,13 @@ private struct PopoverBubble<Light: View, Beneath: View>: ViewModifier {
             }
             .background(alignment: .top) { beneath }
             .clipShape(shape)
-            .overlay(
-                shape
-                    .inset(by: 0.75)
-                    .strokeBorder(rim, lineWidth: 0.75)
-                    .allowsHitTesting(false)
-            )
-            .overlay(
-                shape
-                    .strokeBorder(edge ?? Theme.Palette.glassBorder, lineWidth: edge == nil ? 0.75 : 1.5)
-                    .allowsHitTesting(false)
-            )
+            .overlay {
+                if let edge {
+                    shape
+                        .strokeBorder(edge, lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 
     /// One fill from the tip of the triangle to the bottom edge, with a soft top-to-bottom depth and no inner seam.

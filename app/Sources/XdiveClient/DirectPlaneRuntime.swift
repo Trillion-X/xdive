@@ -33,24 +33,254 @@ public final class DirectPlaneRuntime: ObservableObject {
     @Published public private(set) var activeSourceLabel: String = ""
     @Published public private(set) var interruptReason: String?
 
-    private final class HotBox: @unchecked Sendable {
+    // All authorization changes, held-input accounting, and effect delivery share this lock.
+    final class HotBox: @unchecked Sendable {
+        struct Actuator {
+            let onMain: Bool
+            let handler: ActuatorHandler
+            let cleanup: ActuatorHandler?
+        }
+
+        struct HeldDown {
+            var action: DirectPlaneAction
+            let handler: ActuatorHandler
+        }
+
         let lock = NSLock()
         let mapper = DirectPlaneMapper()
-        let poster = CGEventPoster()
-        var actuators: [String: ActuatorHandler] = [:]
-        var enabled: Bool = true
-        var trackHands: Bool = false
-        var trackFace: Bool = false
-        var screenBounds: CGRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let clock: @Sendable () -> Double
+        var actuators: [String: Actuator] = [:]
+        var enabled = true
+        private let keepMouseLock = NSLock()
+        private var keepMouse = true
+        var keepMouseEnforced: Bool {
+            get { keepMouseLock.withLock { keepMouse } }
+            set { keepMouseLock.withLock { keepMouse = newValue } }
+        }
+        var keepMouseReadGeneration: UInt64 = 0
+        var inputMonitoringAvailable = false
+        var physicalTakeover = false
+        var trackHands = false
+        var trackFace = false
+        struct Display: Equatable {
+            let id: CGDirectDisplayID
+            let bounds: CGRect
+            let backingScale: Double
+        }
+
+        var displays: [Display] = []
+        var pendingFrame: (DynamicsFrame, UInt64)?
         var bindings: [CompiledBinding] = CompiledBindingStore.shared.current.bindings
+        var leases: [String: CompiledLease] = [:]
+        var leaseEpoch: UInt64?
+        var leaseGeneration: UInt64 = 0
+        var locallyRevoked: Set<String> = []
+        var heldDowns: [String: HeldDown] = [:]
+        var engagedLeases: Set<String> = []
+        var awaitingFrameSinceMs: Double?
+        var lastFrameMs: Double?
+        var framePeriodMs: Double = 1000 / 30
+        var sourceID: String?
         var lastUITickMs: Double = 0
-        var lastHandSeenMs: Double = 0
-        var lastFaceSeenMs: Double = 0
-        var lastActMs: Double = 0
-        var lastRecognizeMs: Double = 0
-        var lastEscPressMs: Double = 0
+        var lastHandSeenMs: Double = -.infinity
+        var lastFaceSeenMs: Double = -.infinity
+        var lastActMs: Double = -.infinity
+        var lastRecognizeMs: Double = -.infinity
+        var lastEscPressMs: Double = -.infinity
         var stopGeneration: UInt64 = 0
         var lastUnboundReportByKey: [String: Double] = [:]
+
+        init(clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime * 1000 }) {
+            self.clock = clock
+        }
+
+        func releaseLocked(_ key: String) {
+            guard var held = heldDowns.removeValue(forKey: key) else { return }
+            held.action.phase = held.action.actionID == "overlay.ink_stroke" ? "cancel" : "up"
+            held.action.metadata["cleanup"] = 1
+            _ = try? held.handler(held.action)
+        }
+
+        func revokeLocked() {
+            stopGeneration &+= 1
+            locallyRevoked.formUnion(leases.keys)
+            leases.removeAll()
+            engagedLeases.removeAll()
+            awaitingFrameSinceMs = nil
+            pendingFrame = nil
+            mapper.reset()
+            for key in heldDowns.keys.sorted() { releaseLocked(key) }
+        }
+
+        func watchdogLocked(now: Double) {
+            if let since = lastFrameMs ?? awaitingFrameSinceMs, now - since >= min(100, 2 * framePeriodMs) {
+                revokeLocked()
+                self.lastFrameMs = nil
+                return
+            }
+            let expired = leases.values.filter { $0.expiresMs <= now }.map(\.leaseID)
+            guard !expired.isEmpty else { return }
+            stopGeneration &+= 1
+            for key in expired {
+                revokeLeaseLocked(key)
+            }
+        }
+
+        func revokeLeaseLocked(_ key: String) {
+            locallyRevoked.insert(key)
+            leases.removeValue(forKey: key)
+            engagedLeases.remove(key)
+            mapper.discardEngagement(bindingID: key)
+            releaseLocked(key)
+        }
+
+        func makeWatchdog() -> DispatchSourceTimer {
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "ai.xdive.direct-plane.watchdog", qos: .userInteractive))
+            timer.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50), leeway: .milliseconds(1))
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.lock.withLock { self.watchdogLocked(now: self.clock()) }
+            }
+            return timer
+        }
+
+        func noteHardwareInput(tag: Int64, sourcePID: Int64, delta: CGPoint, button: Bool) {
+            guard tag != Xdive.eventTag, sourcePID == 0,
+                  button || hypot(delta.x, delta.y) >= 1 else { return }
+            lock.withLock {
+                guard !physicalTakeover || !leases.isEmpty || !heldDowns.isEmpty else { return }
+                physicalTakeover = true
+                revokeLocked()
+            }
+        }
+
+        func applyLocked(_ snapshot: CompiledLeasesSnapshot) {
+            let now = clock()
+            guard snapshot.schema == CompiledLeasesSnapshot.schemaVersion,
+                  leaseEpoch.map({ snapshot.epoch > $0 || (snapshot.epoch == $0 && snapshot.generation > leaseGeneration) })
+                    ?? true else { return }
+            watchdogLocked(now: now)
+            let sameEpoch = snapshot.epoch == leaseEpoch
+            if !sameEpoch {
+                revokeLocked()
+                locallyRevoked.removeAll()
+            }
+            leaseEpoch = snapshot.epoch
+            leaseGeneration = snapshot.generation
+            locallyRevoked.formIntersection(snapshot.leases.map(\.leaseID))
+            stopGeneration &+= 1
+            let valid = snapshot.leases.filter { lease in
+                enabled && inputMonitoringAvailable && lease.epoch == snapshot.epoch
+                    && lease.generation <= snapshot.generation && lease.expiresMs > now && lease.expiresMs - now <= 750
+                    && !lease.basis.isEmpty && !lease.phases.isEmpty && !locallyRevoked.contains(lease.leaseID)
+                    && !bindings.contains { $0.id == lease.leaseID }
+                    && !(keepMouseEnforced && Self.movesMouse(lease.targetAction))
+            }
+            let next = valid.filter { lease in
+                valid.lazy.filter { other in
+                    other.leaseID == lease.leaseID || other.track == lease.track || other.resource == lease.resource
+                        || (Self.movesMouse(lease.targetAction) && Self.movesMouse(other.targetAction))
+                }.prefix(2).count == 1
+            }
+            let nextLeases = Dictionary(uniqueKeysWithValues: next.map { ($0.leaseID, $0) })
+            // A renewal on newer evidence keeps an existing anchor. Replacement releases ownership first.
+            for (key, old) in leases {
+                guard let renewed = nextLeases[key], renewed.binding == old.binding,
+                      renewed.actor == old.actor, renewed.track == old.track, renewed.surface == old.surface,
+                      renewed.activityRef == old.activityRef, renewed.resource == old.resource,
+                      renewed.grantRevision == old.grantRevision, renewed.phases == old.phases else {
+                    releaseLocked(key)
+                    engagedLeases.remove(key)
+                    mapper.discardEngagement(bindingID: key)
+                    continue
+                }
+            }
+            leases = nextLeases
+            if !leases.isEmpty, lastFrameMs == nil, awaitingFrameSinceMs == nil { awaitingFrameSinceMs = now }
+        }
+
+        static func movesMouse(_ actionID: String) -> Bool {
+            actionID.hasPrefix("os.pointer_") || actionID.hasPrefix("pointer.") || actionID.hasPrefix("os.click")
+        }
+
+        /// The policy check can take time. Read the host clock again immediately before calling the actuator.
+        @discardableResult
+        func dispatchLocked(
+            _ action: DirectPlaneAction, generation: UInt64, lease: CompiledLease?,
+            frameMs: Double? = nil, policyAllows: () -> Bool
+        ) -> Bool {
+            guard enabled, stopGeneration == generation, let actuator = actuators[action.actionID],
+                  !(keepMouseEnforced && Self.movesMouse(action.actionID)),
+                  !Self.movesMouse(action.actionID) || inputMonitoringAvailable,
+                  Self.validPayload(action.payload) else { return false }
+            if let lease {
+                guard inputMonitoringAvailable, leases[lease.leaseID] == lease,
+                      action.bindingID == lease.leaseID, action.actionID == lease.targetAction,
+                      action.phase.map(lease.phases.contains) == true else { return false }
+            } else if physicalTakeover, frameMs != nil || Self.movesMouse(action.actionID) {
+                return false
+            }
+
+            let isDown = action.phase == "down" || (action.phase == "begin" && action.actionID == "overlay.ink_stroke")
+            let isUp = action.phase == "up" || action.phase == "end"
+            if isDown && actuator.cleanup == nil { return false }
+            if action.phase == "cancel", action.actionID == "overlay.ink_stroke" {
+                releaseLocked(action.bindingID)
+                return false
+            }
+            if isDown && (heldDowns[action.bindingID] != nil
+                || Self.movesMouse(action.actionID) && heldDowns.values.contains { Self.movesMouse($0.action.actionID) }) { return false }
+            if isUp || action.phase == "drag" || action.phase == "append" {
+                guard heldDowns[action.bindingID]?.action.actionID == action.actionID else { return false }
+            }
+            guard policyAllows() else {
+                releaseLocked(action.bindingID)
+                return false
+            }
+            let now = clock()
+            guard lease.map({ now < $0.expiresMs }) ?? true,
+                  frameMs.map({ lastFrameMs == $0 && now >= $0 && now - $0 < min(100, framePeriodMs * 2) }) ?? true else {
+                watchdogLocked(now: now)
+                return false
+            }
+            if action.actionID == "os.click", action.phase == "commit" {
+                guard heldDowns.values.allSatisfy({ !Self.movesMouse($0.action.actionID) }) else { return false }
+                var down = action
+                down.phase = "down"
+                guard (try? actuator.handler(down)) == true else { return false }
+                heldDowns[action.bindingID] = HeldDown(action: down, handler: actuator.cleanup ?? actuator.handler)
+                var up = down
+                up.phase = "up"
+                heldDowns.removeValue(forKey: action.bindingID)
+                _ = try? actuator.handler(up)
+                lastActMs = clock()
+                return true
+            }
+            if isUp {
+                // Consume ownership even if the release cannot be delivered. Never replay a button-up.
+                heldDowns.removeValue(forKey: action.bindingID)
+            }
+            guard (try? actuator.handler(action)) == true else { return false }
+            if isDown || action.phase == "drag" || action.phase == "append" {
+                heldDowns[action.bindingID] = HeldDown(action: action, handler: actuator.cleanup ?? actuator.handler)
+            }
+            lastActMs = clock()
+            return true
+        }
+
+        private static func validPayload(_ payload: SignalValue) -> Bool {
+            func valid(_ values: Double...) -> Bool { values.allSatisfy(\.isFinite) }
+            switch payload {
+            case .scalar(let x): return valid(x)
+            case .vec2(let p): return valid(p.x, p.y)
+            case .vec3(let x, let y, let z): return valid(x, y, z)
+            case .boolean: return true
+            case .impulse(let p, let v, let magnitude, let lead): return valid(p.x, p.y, v.dx, v.dy, magnitude, lead)
+            case .path(let points): return points.count <= 1024 && points.allSatisfy { valid($0.x, $0.y) }
+            case .discrete(let key): return key.utf8.count <= 4096
+            case .stream(let id, let values): return id.utf8.count <= 4096 && values.count <= 1024 && values.allSatisfy(\.isFinite)
+            }
+        }
     }
 
     private let hot = HotBox()
@@ -61,7 +291,9 @@ public final class DirectPlaneRuntime: ObservableObject {
     private var lastPublishedFramesBucket: Int = -1
     private var bindingObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
-    private var escMonitor: Any?
+    private var focusObserver: NSObjectProtocol?
+    private var watchdog: DispatchSourceTimer?
+    private var displayTick: DispatchSourceTimer?
     private var wired = false
 
     private init() {
@@ -84,92 +316,92 @@ public final class DirectPlaneRuntime: ObservableObject {
                 self?.refreshCapabilities()
             }
         }
+        let hot = self.hot
+        focusObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil
+        ) { _ in
+            hot.lock.withLock { hot.revokeLocked() }
+        }
     }
 
     // MARK: - Open-DATA Actuator Registration
 
-    public func registerActuator(actionID: String, handler: @escaping ActuatorHandler) {
-        hot.lock.lock()
-        hot.actuators[actionID] = handler
-        hot.lock.unlock()
+    /// The handler runs on the main actor under the final dispatch lock and must finish its effect synchronously.
+    /// Cleanup, when supplied, can run on the watchdog or input thread. It must only release or cancel its own effect.
+    public func registerActuator(actionID: String, cleanup: ActuatorHandler? = nil, handler: @escaping ActuatorHandler) {
+        hot.lock.withLock {
+            hot.actuators[actionID] = HotBox.Actuator(onMain: true, handler: handler, cleanup: cleanup)
+        }
     }
 
-    /// Evaluates ANY discrete gesture/signal (`<modality>.<key>` or `<key>`) against active open-DATA `CompiledBinding`s
-    /// and dispatches through the open `[String: ActuatorHandler]` table (zero hardcoded gesture-to-action switches).
+    public nonisolated var keepMouseEnforced: Bool { hot.keepMouseEnforced }
+
+    public func setKeepMouseEnforced(_ keepMouse: Bool) {
+        hot.lock.withLock {
+            hot.keepMouseReadGeneration &+= 1
+            guard hot.keepMouseEnforced != keepMouse else { return }
+            hot.keepMouseEnforced = keepMouse
+            hot.revokeLocked()
+        }
+    }
+
+    public func applyRemoteLeases(_ snapshot: CompiledLeasesSnapshot) {
+        hot.lock.withLock { hot.applyLocked(snapshot) }
+    }
+
+    public func revokeRemoteLeases() {
+        hot.lock.withLock { hot.revokeLocked() }
+    }
+
     @discardableResult
     public func dispatchDiscreteSignal(modality: String, key: String, confidence: Double = 1.0) -> Bool {
-        let activeBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        guard confidence.isFinite, (0...1).contains(confidence) else { return false }
         let compoundKey = "\(modality).\(key)"
-        hot.lock.lock()
-        let enabled = hot.enabled
-        let matched = hot.bindings.filter { binding in
-            guard binding.enabled else { return false }
-            if let filter = binding.windowBundleFilter, !filter.isEmpty,
-               filter.caseInsensitiveCompare(activeBundleID ?? "") != .orderedSame {
-                return false
+        return hot.lock.withLock {
+            var posted = false
+            for binding in hot.bindings where binding.enabled &&
+                (binding.sourceFeature == compoundKey || binding.sourceFeature == key) {
+                let action = DirectPlaneAction(actionID: binding.targetAction, phase: "fire", payload: .discrete(key),
+                                               bindingID: binding.id, metadata: ["confidence": confidence])
+                let filter = binding.windowBundleFilter
+                if hot.dispatchLocked(action, generation: hot.stopGeneration, lease: nil, policyAllows: {
+                    Self.windowAllows(action, bundleFilter: filter)
+                }) {
+                    posted = true
+                }
             }
-            return binding.sourceFeature == compoundKey || binding.sourceFeature == key
+            return posted
         }
-        let actuators = hot.actuators
-        hot.lock.unlock()
-        guard enabled, !matched.isEmpty else { return false }
-
-        var dispatched = false
-        for binding in matched {
-            guard let handler = actuators[binding.targetAction] else { continue }
-            let action = DirectPlaneAction(
-                actionID: binding.targetAction,
-                phase: "fire",
-                payload: .discrete(key),
-                bindingID: binding.id,
-                metadata: ["confidence": confidence]
-            )
-            if (try? handler(action)) == true {
-                dispatched = true
-            }
-        }
-        if dispatched {
-            let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
-            hot.lock.lock()
-            hot.lastActMs = nowMs
-            hot.lock.unlock()
-        }
-        return dispatched
     }
 
     private func registerDefaultOSActuators() {
-        let poster = hot.poster
-        registerActuator(actionID: "os.pointer_move") { action in
-            guard case .vec2(let pt) = action.payload else { return false }
-            if Self.isPointBlockedByPolicy(pt).blocked { return false }
-            try poster.post(OSEvent(.mouseMove, x: pt.x, y: pt.y), to: .system)
+        let poster = CGEventPoster()
+        let move: ActuatorHandler = { action in
+            guard case .vec2(let point) = action.payload, CGEventPoster.canPost else { return false }
+            try poster.post(OSEvent(.mouseMove, x: point.x, y: point.y), to: .system)
             return true
         }
-        registerActuator(actionID: "os.pointer_click_drag") { action in
-            guard case .vec2(let pt) = action.payload else { return false }
-            if action.phase != "up", Self.isPointBlockedByPolicy(pt).blocked { return false }
+        let clickDrag: ActuatorHandler = { action in
+            guard case .vec2(let point) = action.payload else { return false }
             switch action.phase {
             case "down":
-                try poster.post(OSEvent(.mouseDown, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
+                guard CGEventPoster.canPost else { return false }
+                try poster.post(OSEvent(.mouseDown, x: point.x, y: point.y, button: .left, clickState: 1), to: .system)
             case "drag":
-                try poster.post(OSEvent(.mouseDrag, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
+                guard CGEventPoster.canPost else { return false }
+                try poster.post(OSEvent(.mouseDrag, x: point.x, y: point.y, button: .left, clickState: 1), to: .system)
             case "up":
-                try poster.post(OSEvent(.mouseUp, x: pt.x, y: pt.y, button: .left, clickState: 1), to: .system)
+                let clickState = action.metadata["cleanup"] == 1 ? 0 : 1
+                try poster.post(OSEvent(.mouseUp, x: point.x, y: point.y, button: .left, clickState: clickState), to: .system)
             default:
                 return false
             }
             return true
         }
-        registerActuator(actionID: "os.click") { action in
-            guard case .vec2(let pt) = action.payload else { return false }
-            if Self.isPointBlockedByPolicy(pt).blocked { return false }
-            let count = max(1, Int(action.metadata["count"] ?? 1))
-            try poster.post(OSEvent(.mouseMove, x: pt.x, y: pt.y), to: .system)
-            for n in 1...count {
-                try poster.post(OSEvent(.mouseDown, x: pt.x, y: pt.y, button: .left, clickState: n), to: .system)
-                try poster.post(OSEvent(.mouseUp, x: pt.x, y: pt.y, button: .left, clickState: n), to: .system)
-            }
-            return true
+        hot.lock.withLock {
+            hot.actuators["os.pointer_move"] = HotBox.Actuator(onMain: false, handler: move, cleanup: nil)
+            hot.actuators["os.pointer_click_drag"] = HotBox.Actuator(onMain: false, handler: clickDrag, cleanup: clickDrag)
+            hot.actuators["os.click"] = HotBox.Actuator(onMain: false, handler: clickDrag, cleanup: clickDrag)
         }
     }
 
@@ -292,44 +524,67 @@ public final class DirectPlaneRuntime: ObservableObject {
         reloadBindings()
         refreshScreenBounds()
 
-        tracker.onDynamicsFrame = { [weak self] frame in
-            self?.handleDynamicsOnVisionQueue(frame)
-        }
-        refreshBindingsFromDaemon()
-        refreshRemoteCapabilitiesFromDaemon()
-
-        // Hardware-level Esc×2 emergency stop across any active app.
-        escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53 else { return }
-            let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
-            guard let self else { return }
-            self.hot.lock.lock()
-            let isDouble = (nowMs - self.hot.lastEscPressMs) <= 450.0
-            self.hot.lastEscPressMs = nowMs
-            let wasEnabled = self.hot.enabled && (self.hot.trackHands || self.hot.trackFace)
-            self.hot.lock.unlock()
-            if isDouble && wasEnabled {
-                Task { @MainActor [weak self] in
-                    self?.emergencyStop()
+        let hot = self.hot
+        tracker.onDynamicsFrame = { frame in
+            hot.lock.withLock {
+                if hot.pendingFrame.map({ frame.timestampMs > $0.0.timestampMs }) ?? true {
+                    hot.pendingFrame = (frame, hot.stopGeneration)
                 }
             }
+        }
+        refreshBindingsFromDaemon()
+        refreshKeepMouseFromDaemon()
+        refreshRemoteCapabilitiesFromDaemon()
+
+        startWatchdog()
+        startDisplayTick()
+        startInputMonitor()
+    }
+
+    private func startWatchdog() {
+        let timer = hot.makeWatchdog()
+        watchdog = timer
+        timer.resume()
+    }
+
+    private func startDisplayTick() {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "ai.xdive.direct-plane.display", qos: .userInteractive))
+        timer.schedule(deadline: .now(), repeating: .nanoseconds(16_666_667), leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let observation = self.hot.lock.withLock {
+                defer { self.hot.pendingFrame = nil }
+                return self.hot.pendingFrame
+            }
+            if let (frame, generation) = observation {
+                self.handleDynamicsOnDisplayTick(frame, capturedGeneration: generation)
+            }
+        }
+        displayTick = timer
+        timer.resume()
+    }
+
+    private func startInputMonitor() {
+        let hot = self.hot
+        let stopped: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in self?.publishEmergencyStop() }
+        }
+        Thread.detachNewThread {
+            let monitor = HardwareInputMonitor(hot: hot, stopped: stopped)
+            monitor.run()
         }
     }
 
     public func syncPerceptionFlags(handsEnabled: Bool, faceEyesEnabled: Bool, trackerStatus: VisionTrackerStatus, sourceLabel: String) {
         refreshScreenBounds()
-        hot.lock.lock()
-        hot.trackHands = handsEnabled
-        hot.trackFace = faceEyesEnabled
-        var releaseActions: [DirectPlaneAction] = []
-        if !handsEnabled {
-            releaseActions = hot.mapper.releaseHeldActionsIfNeeded()
-            hot.mapper.reset()
-        }
-        let actuators = hot.actuators
-        hot.lock.unlock()
-        for act in releaseActions {
-            _ = try? actuators[act.actionID]?(act)
+        hot.lock.withLock {
+            if hot.trackHands && !handsEnabled || hot.trackFace && !faceEyesEnabled
+                || (trackerStatus != .running && hot.lastFrameMs != nil) {
+                hot.revokeLocked()
+                hot.lastFrameMs = nil
+            }
+            hot.trackHands = handsEnabled
+            hot.trackFace = faceEyesEnabled
         }
 
         activeSourceLabel = sourceLabel
@@ -378,20 +633,14 @@ public final class DirectPlaneRuntime: ObservableObject {
     }
 
     public func setDirectControlEnabled(_ enabled: Bool) {
+        hot.lock.withLock {
+            if !enabled || !hot.enabled || hot.physicalTakeover {
+                hot.revokeLocked()
+                hot.physicalTakeover = false
+            }
+            hot.enabled = enabled
+        }
         directControlEnabled = enabled
-        hot.lock.lock()
-        hot.enabled = enabled
-        var releaseActions: [DirectPlaneAction] = []
-        if !enabled {
-            hot.stopGeneration &+= 1
-            releaseActions = hot.mapper.releaseHeldActionsIfNeeded()
-            hot.mapper.reset()
-        }
-        let actuators = hot.actuators
-        hot.lock.unlock()
-        for act in releaseActions {
-            _ = try? actuators[act.actionID]?(act)
-        }
         refreshCapabilities()
     }
 
@@ -415,9 +664,11 @@ public final class DirectPlaneRuntime: ObservableObject {
     public func reloadBindings() {
         let latest = CompiledBindingStore.shared.current.bindings
         bindings = latest
-        hot.lock.lock()
-        hot.bindings = latest
-        hot.lock.unlock()
+        hot.lock.withLock {
+            guard hot.bindings != latest else { return }
+            hot.revokeLocked()
+            hot.bindings = latest
+        }
     }
 
     public func noteGestureRecognized(modality: String) {
@@ -434,17 +685,15 @@ public final class DirectPlaneRuntime: ObservableObject {
     }
 
     public func emergencyStop() {
-        directControlEnabled = false
-        hot.lock.lock()
-        hot.enabled = false
-        hot.stopGeneration &+= 1
-        let releaseActions = hot.mapper.releaseHeldActionsIfNeeded()
-        hot.mapper.reset()
-        let actuators = hot.actuators
-        hot.lock.unlock()
-        for act in releaseActions {
-            _ = try? actuators[act.actionID]?(act)
+        hot.lock.withLock {
+            hot.enabled = false
+            hot.revokeLocked()
         }
+        publishEmergencyStop()
+    }
+
+    private func publishEmergencyStop() {
+        directControlEnabled = false
         interruptReason = "Stopped by Esc×2"
         if handTelemetry.isOn { handTelemetry = .enabled }
         if faceEyesTelemetry.isOn { faceEyesTelemetry = .enabled }
@@ -452,107 +701,244 @@ public final class DirectPlaneRuntime: ObservableObject {
     }
 
     private func refreshScreenBounds() {
-        let mainID = CGMainDisplayID()
-        let bounds = CGDisplayBounds(mainID)
-        let safeBounds = (bounds.width >= 100 && bounds.height >= 100)
-            ? bounds
-            : CGRect(x: 0, y: 0, width: 1440, height: 900)
-        hot.lock.lock()
-        hot.screenBounds = safeBounds
-        hot.lock.unlock()
-    }
-
-    private nonisolated static func isPointBlockedByPolicy(_ point: CGPoint) -> (blocked: Bool, bundleID: String?) {
-        let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        for row in list {
-            guard let boundsDict = row[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: boundsDict),
-                  frame.contains(point),
-                  let pid = row[kCGWindowOwnerPID as String] as? pid_t else { continue }
-            let appName = row[kCGWindowOwnerName as String] as? String
-            let title = row[kCGWindowName as String] as? String
-            let wid = (row[kCGWindowNumber as String] as? UInt64)
-            let target = WindowPolicyTarget.forProcess(pid, appName: appName, windowTitle: title, windowID: wid)
-            let decision = WindowPolicyStore.shared.evaluate(target: target, actorScope: "owner_ai")
-            return (decision.act == .block, target.bundleID ?? frontBundle)
+        let displays = NSScreen.screens.compactMap { screen -> HotBox.Display? in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return nil }
+            return HotBox.Display(id: id, bounds: CGDisplayBounds(id), backingScale: screen.backingScaleFactor)
         }
-        return (false, frontBundle)
+        hot.lock.withLock {
+            if hot.displays != displays {
+                hot.revokeLocked()
+                hot.displays = displays
+            }
+        }
     }
 
-    /// Runs directly on `VisionMultimodalTracker.visionQueue` (hardware speed, zero main-thread lag, zero LLM).
-    private nonisolated func handleDynamicsOnVisionQueue(_ frame: DynamicsFrame) {
+    private struct Hit: Equatable {
+        let id: UInt64
+        let target: WindowPolicyTarget
+
+        static func == (lhs: Hit, rhs: Hit) -> Bool {
+            lhs.id == rhs.id && lhs.target.bundleID == rhs.target.bundleID
+        }
+    }
+
+    private nonisolated static func hit(at point: CGPoint) -> Hit? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return nil }
+        for row in list {
+            guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  CGRect(dictionaryRepresentation: bounds)?.contains(point) == true,
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+                  let id = row[kCGWindowNumber as String] as? UInt64 else { continue }
+            let target = WindowPolicyTarget.forProcess(pid, appName: row[kCGWindowOwnerName as String] as? String,
+                                                      windowTitle: row[kCGWindowName as String] as? String, windowID: id)
+            return Hit(id: id, target: target)
+        }
+        return nil
+    }
+
+    private nonisolated static func windowAllows(
+        _ action: DirectPlaneAction, bundleFilter: String?, expectedHit: Hit? = nil
+    ) -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication
+        let hit: Hit?
+        if case .vec2(let point) = action.payload {
+            hit = Self.hit(at: point)
+        } else {
+            hit = nil
+        }
+        if let expectedHit, hit != expectedHit { return false }
+        // A fresh OS click needs a concrete hit at its own coordinates.
+        if ["down", "commit"].contains(action.phase ?? ""), HotBox.movesMouse(action.actionID), hit == nil { return false }
+        guard let target = hit?.target ?? front.map({
+            WindowPolicyTarget.forProcess($0.processIdentifier, appName: $0.localizedName)
+        }) else { return false }
+        if let bundleFilter, !bundleFilter.isEmpty,
+           target.bundleID?.caseInsensitiveCompare(bundleFilter) != .orderedSame { return false }
+        return WindowPolicyStore.shared.evaluate(target: target).act == .allow
+    }
+
+    private final class HardwareInputMonitor: @unchecked Sendable {
+        let hot: HotBox
+        let stopped: @Sendable () -> Void
+        var tap: CFMachPort?
+
+        init(hot: HotBox, stopped: @escaping @Sendable () -> Void) {
+            self.hot = hot
+            self.stopped = stopped
+        }
+
+        func run() {
+            let events: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                        .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp]
+            let mask = events.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+            guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                                              eventsOfInterest: mask, callback: { _, type, event, context in
+                if let context { Unmanaged<HardwareInputMonitor>.fromOpaque(context).takeUnretainedValue().receive(type, event) }
+                return Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+                let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return }
+            self.tap = tap
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            hot.lock.withLock { hot.inputMonitoringAvailable = CGEvent.tapIsEnabled(tap: tap) }
+            CFRunLoopRun()
+            hot.lock.withLock {
+                hot.inputMonitoringAvailable = false
+                hot.revokeLocked()
+            }
+        }
+
+        private func receive(_ type: CGEventType, _ event: CGEvent) {
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                hot.lock.withLock {
+                    hot.inputMonitoringAvailable = false
+                    hot.physicalTakeover = true
+                    hot.revokeLocked()
+                }
+                if let tap, CGPreflightListenEventAccess() {
+                    CGEvent.tapEnable(tap: tap, enable: true)
+                    hot.lock.withLock { hot.inputMonitoringAvailable = CGEvent.tapIsEnabled(tap: tap) }
+                }
+                return
+            }
+            let tag = event.getIntegerValueField(.eventSourceUserData)
+            let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
+            if type == .keyDown {
+                guard tag != Xdive.eventTag, pid == 0, event.getIntegerValueField(.keyboardEventKeycode) == 53,
+                      event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
+                let stop = hot.lock.withLock {
+                    let now = hot.clock()
+                    defer { hot.lastEscPressMs = now }
+                    guard now - hot.lastEscPressMs <= 450, hot.enabled else { return false }
+                    hot.enabled = false
+                    hot.revokeLocked()
+                    return true
+                }
+                if stop { stopped() }
+                return
+            }
+            let delta = CGPoint(x: event.getDoubleValueField(.mouseEventDeltaX), y: event.getDoubleValueField(.mouseEventDeltaY))
+            let button = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp].contains(type)
+            hot.noteHardwareInput(tag: tag, sourcePID: pid, delta: delta, button: button)
+        }
+    }
+
+    /// Consume the latest observation once. Ticks without new evidence produce no movement.
+    private nonisolated func handleDynamicsOnDisplayTick(_ frame: DynamicsFrame, capturedGeneration: UInt64) {
         let startNs = DispatchTime.now().uptimeNanoseconds
         let nowMs = frame.timestampMs
-
         let physicalMouse = CGEvent(source: nil)?.location
         let activeBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
         hot.lock.lock()
-        let canAct = hot.enabled && (hot.trackHands || hot.trackFace)
-        let gen = hot.stopGeneration
+        let hostNow = hot.clock()
+        hot.watchdogLocked(now: hostNow)
+        guard capturedGeneration == hot.stopGeneration,
+              nowMs.isFinite, nowMs >= 0, nowMs <= hostNow, hostNow - nowMs < 100,
+              hot.lastFrameMs.map({ nowMs > $0 }) ?? true else {
+            hot.lock.unlock()
+            return
+        }
+        if let source = hot.sourceID, source != frame.sourceID {
+            hot.revokeLocked()
+            hot.lastFrameMs = nil
+            hot.framePeriodMs = 1000 / 30
+        }
+        hot.sourceID = frame.sourceID
+        if let previous = hot.lastFrameMs {
+            let interval = nowMs - previous
+            hot.framePeriodMs = 0.8 * hot.framePeriodMs + 0.2 * min(50, max(8, interval))
+        }
+        hot.lastFrameMs = nowMs
+        hot.awaitingFrameSinceMs = nil
         let trackHands = hot.trackHands
         let trackFace = hot.trackFace
-        let bounds = hot.screenBounds
-        let currentBindings = hot.bindings
-        let actuators = hot.actuators
+        let gen = hot.stopGeneration
         if frame.hand != nil { hot.lastHandSeenMs = nowMs }
         if frame.face != nil { hot.lastFaceSeenMs = nowMs }
 
         var evaluation = DirectPlaneEvaluation(actions: [])
-        if canAct {
+        var matchingLeases: [String: CompiledLease] = [:]
+        if hot.enabled, trackHands || trackFace,
+           let physicalMouse, let bounds = hot.displays.first(where: { $0.bounds.contains(physicalMouse) })?.bounds {
+            let signals = frame.allSignals()
+            matchingLeases = hot.leases.filter { _, lease in
+                lease.matches(frame.leaseScope) && signals[lease.sourceFeature] != nil && frame.engaged
+            }
+            let explicit = hot.physicalTakeover ? [] : hot.bindings
+            let explicitClaimsTrack = explicit.contains {
+                $0.enabled && signals[$0.sourceFeature] != nil
+                    && ($0.windowBundleFilter == nil || $0.windowBundleFilter == activeBundleID)
+            }
+            if explicitClaimsTrack { matchingLeases.removeAll() }
+            let interrupted = hot.engagedLeases.subtracting(matchingLeases.keys)
+            if !interrupted.isEmpty {
+                for key in interrupted { hot.revokeLeaseLocked(key) }
+            }
+            hot.engagedLeases.formUnion(matchingLeases.keys)
+            for key in hot.heldDowns.keys.sorted() where hot.leases[key] == nil {
+                if !frame.engaged || !explicit.contains(where: { $0.id == key && signals[$0.sourceFeature] != nil }) {
+                    hot.releaseLocked(key)
+                }
+            }
+            let currentBindings = explicit + matchingLeases.values.sorted { $0.leaseID < $1.leaseID }.map(\.binding)
             evaluation = hot.mapper.evaluate(
-                frame,
-                bindings: currentBindings,
-                screenBounds: bounds,
-                activeWindowBundleID: activeBundleID,
-                currentPhysicalMouse: physicalMouse
+                frame, bindings: currentBindings, screenBounds: bounds,
+                activeWindowBundleID: activeBundleID, currentPhysicalMouse: physicalMouse,
+                inferredLeaseIDs: Set(matchingLeases.keys)
             )
         }
         var unboundToReport: [String] = []
-        for feature in evaluation.unboundActiveFeatures {
+        for feature in hot.physicalTakeover ? [] : evaluation.unboundActiveFeatures {
             let dedupKey = "\(activeBundleID ?? "*")|\(feature)"
-            if let prev = hot.lastUnboundReportByKey[dedupKey], (nowMs - prev) < 2500.0 {
-                continue
-            }
+            if let prev = hot.lastUnboundReportByKey[dedupKey], nowMs - prev < 2500 { continue }
             hot.lastUnboundReportByKey[dedupKey] = nowMs
             unboundToReport.append(feature)
+        }
+        var blockedByPolicy = false
+        for var action in evaluation.actions {
+            let lease = matchingLeases[action.bindingID]
+            let filter = lease?.windowBundleFilter
+                ?? hot.bindings.first { $0.id == action.bindingID }?.windowBundleFilter
+            if action.actionID == "overlay.ink_stroke", action.phase == "move" {
+                action.phase = "append"
+            }
+            let expectedHit: Hit?
+            if ["down", "commit"].contains(action.phase ?? ""), case .vec2(let point) = action.payload, HotBox.movesMouse(action.actionID) {
+                guard let target = Self.hit(at: point),
+                      lease == nil || frame.leaseScope?.targetWindowID == target.id else { continue }
+                expectedHit = target
+            } else {
+                expectedHit = nil
+            }
+            if hot.actuators[action.actionID]?.onMain == true {
+                let pending = action
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.hot.lock.withLock {
+                        _ = self.hot.dispatchLocked(pending, generation: gen, lease: lease, frameMs: nowMs) {
+                            Self.windowAllows(pending, bundleFilter: filter, expectedHit: expectedHit)
+                        }
+                    }
+                }
+            } else {
+                let posted = hot.dispatchLocked(action, generation: gen, lease: lease, frameMs: nowMs) {
+                    Self.windowAllows(action, bundleFilter: filter, expectedHit: expectedHit)
+                }
+                if !posted, hot.actuators[action.actionID] != nil { blockedByPolicy = true }
+            }
         }
         hot.lock.unlock()
 
         if !unboundToReport.isEmpty {
-            Self.forwardUnboundSignalsToFastIntelligence(
-                features: unboundToReport,
-                sourceID: frame.sourceID,
-                activeBundleID: activeBundleID,
-                timestampMs: nowMs
-            )
-        }
-
-        // Dispatch open-DATA actions dynamically to registered actuators.
-        var didPost = false
-        var blockedByPolicy = false
-        for action in evaluation.actions {
-            hot.lock.lock()
-            let stillValid = hot.enabled && hot.stopGeneration == gen
-            hot.lock.unlock()
-            guard stillValid else { break }
-
-            guard let handler = actuators[action.actionID] else { continue }
-            do {
-                if try handler(action) {
-                    didPost = true
-                } else {
-                    blockedByPolicy = true
-                }
-            } catch {
-                // Never advance acting telemetry when actuator execution fails.
-            }
+            Self.forwardUnboundSignalsToFastIntelligence(features: unboundToReport, sourceID: frame.sourceID,
+                                                        activeBundleID: activeBundleID, timestampMs: nowMs)
         }
 
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
         hot.lock.lock()
-        if didPost { hot.lastActMs = nowMs }
         let shouldPublishUI = (nowMs - hot.lastUITickMs) >= 66.0
         if shouldPublishUI { hot.lastUITickMs = nowMs }
         let lastHandSeen = hot.lastHandSeenMs
@@ -592,7 +978,7 @@ public final class DirectPlaneRuntime: ObservableObject {
         }()
 
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.hot.lock.withLock({ self.hot.stopGeneration == gen }) else { return }
             self.lastLatencyMs = elapsedMs
             if self.handTelemetry != .interrupted && self.handTelemetry != .unavailable {
                 self.handTelemetry = nextHandState
@@ -606,7 +992,32 @@ public final class DirectPlaneRuntime: ObservableObject {
         }
     }
 
-    /// Hydrates starter or user-saved `compiled-binding.v1` bindings from the live daemon (`GET /v1/settings/compiled-bindings`)
+    /// Refresh on connection and whenever the daemon reports a change to the owner's operating mode.
+    public func refreshKeepMouseFromDaemon() {
+        let generation = hot.lock.withLock {
+            hot.keepMouseReadGeneration &+= 1
+            return hot.keepMouseReadGeneration
+        }
+        Task { @MainActor [weak self] in
+            guard let self, let url = URL(string: "http://127.0.0.1:8765/v1/settings?key=keep_mouse") else { return }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 1.5
+            var keepMouse = true
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let setting = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+               let value = setting["value"]?.bool {
+                keepMouse = value
+            }
+            self.hot.lock.withLock {
+                guard self.hot.keepMouseReadGeneration == generation, self.hot.keepMouseEnforced != keepMouse else { return }
+                self.hot.keepMouseEnforced = keepMouse
+                self.hot.revokeLocked()
+            }
+        }
+    }
+
+    /// Hydrates user-saved `compiled-binding.v1` bindings from the live daemon (`GET /v1/settings/compiled-bindings`)
     /// when local bundle/disk bindings are empty, so Direct Plane is never silently unbound at startup.
     public func refreshBindingsFromDaemon() {
         Task.detached(priority: .utility) { [weak self] in

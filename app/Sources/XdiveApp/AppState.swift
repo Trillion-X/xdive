@@ -5967,6 +5967,9 @@ final class AppState: ObservableObject {
         guard let revision = data["revision"]?.double, let values = data["values"]?.object else { return }
         if data["initial"]?.bool == true { lastUserSettingsReport = nil }
         userSettingsRevision = revision
+        if let keep = values["keep_mouse"]?.bool {
+            DirectPlaneRuntime.shared.setKeepMouseEnforced(keep)
+        }
         let settings = appUserSettings()
         for key in values.keys.sorted() {
             guard let setting = settings[key], let value = values[key], value != setting.value else { continue }
@@ -6063,7 +6066,7 @@ final class AppState: ObservableObject {
             var list: [CapabilityDescriptor] = [
                 CapabilityDescriptor(
                     id: "cap:camera_hands:main", freedom: "expression", kind: "camera_hands",
-                    label: "Hands", symbol: "hand.raised.fill", tone: "cobalt",
+                    label: "Hands", symbol: handState.isOn ? "hand.raised.fill" : "hand.raised", tone: "cobalt",
                     signalsOut: ["point", "path", "pinch", "gesture"], telemetryState: handState,
                     telemetryReason: (handState == .interrupted || handState == .unavailable) ? dp.interruptReason : nil,
                     activeSourceLabel: gazeStore.selectedCameraName,
@@ -6071,7 +6074,7 @@ final class AppState: ObservableObject {
                 ),
                 CapabilityDescriptor(
                     id: "cap:camera_face_eyes:main", freedom: "expression", kind: "camera_face_eyes",
-                    label: "Eyes & face", symbol: "faceid", tone: "emerald", inactiveSymbolTone: "red",
+                    label: "Eyes & face", symbol: "faceid", tone: "emerald",
                     signalsOut: ["gaze", "blink", "expression", "head_pose"], telemetryState: faceState,
                     telemetryReason: (faceState == .interrupted || faceState == .unavailable) ? dp.interruptReason : nil,
                     activeSourceLabel: gazeStore.selectedCameraName,
@@ -6085,13 +6088,13 @@ final class AppState: ObservableObject {
                 ),
                 CapabilityDescriptor(
                     id: "cap:silent_speech:main", freedom: "expression", kind: "silent_speech",
-                    label: "Silent", symbol: "mouth.fill", tone: "teal",
+                    label: "Silent", symbol: silentState.isOn ? "mouth.fill" : "mouth", tone: "teal",
                     signalsOut: ["utterance"], telemetryState: silentState,
                     latencyClass: "fast_intelligence", activeSourceLabel: silentSource
                 ),
                 CapabilityDescriptor(
                     id: "cap:audio_output:default", freedom: "perception", kind: "audio_output",
-                    label: audioLabel, symbol: audioSymbol, tone: "amber",
+                    label: audioLabel, symbol: self.voiceMuted ? "speaker.slash" : audioSymbol, tone: "amber",
                     signalsIn: ["audio_stream"], telemetryState: self.voiceMuted ? .available : .enabled,
                     telemetryReason: self.voiceMuted ? "Voice output muted" : nil,
                     activeSourceLabel: audioOutName
@@ -6153,22 +6156,22 @@ final class AppState: ObservableObject {
             self?.voiceMuted = !wantOn
         }
 
-        // Register gaze/pointer click actuators into the ONE open-DATA actuator table (zero hardcoded gesture checks).
+        // Register gaze click actuators — strictly refuses when gaze target is absent (zero old-cursor fallback!).
         dp.registerActuator(actionID: "os.click_at_gaze") { [weak self] _ in
-            Task { @MainActor [weak self] in self?.clickAtGaze(.left, count: 1) }
-            return true
+            guard let self else { return false }
+            return MainActor.assumeIsolated { self.clickAtGaze(.left, count: 1) }
         }
         dp.registerActuator(actionID: "pointer.click_at_gaze") { [weak self] _ in
-            Task { @MainActor [weak self] in self?.clickAtGaze(.left, count: 1) }
-            return true
+            guard let self else { return false }
+            return MainActor.assumeIsolated { self.clickAtGaze(.left, count: 1) }
         }
         dp.registerActuator(actionID: "pointer.double_click_at_gaze") { [weak self] _ in
-            Task { @MainActor [weak self] in self?.clickAtGaze(.left, count: 2) }
-            return true
+            guard let self else { return false }
+            return MainActor.assumeIsolated { self.clickAtGaze(.left, count: 2) }
         }
         dp.registerActuator(actionID: "pointer.secondary_click_at_gaze") { [weak self] _ in
-            Task { @MainActor [weak self] in self?.clickAtGaze(.right, count: 1) }
-            return true
+            guard let self else { return false }
+            return MainActor.assumeIsolated { self.clickAtGaze(.right, count: 1) }
         }
         // Register open-DATA on-screen ink actuator so ANY binding targeting `overlay.ink_stroke` draws live visible strokes on screen.
         dp.registerActuator(actionID: "overlay.ink_stroke") { [weak self] action in
@@ -6257,16 +6260,25 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Clicks where the person looks, falling back cleanly to the live pointer when gaze calibration is absent.
+    /// Clicks ONLY at a validated fresh gaze target — NEVER falls back to the old cursor when gaze is missing!
     @MainActor
-    private func clickAtGaze(_ button: MouseButton = .left, count: Int = 1) {
-        guard let at = GazeCursorState.shared.clickPoint ?? DirectPlaneRuntime.currentQuartzPointer() else { return }
+    @discardableResult
+    private func clickAtGaze(_ button: MouseButton = .left, count: Int = 1) -> Bool {
+        guard !DirectPlaneRuntime.shared.keepMouseEnforced else { return false }
+        guard let at = GazeCursorState.shared.clickPoint else { return false }
         var events = [OSEvent(.mouseMove, x: at.x, y: at.y)]
         for n in 1...count {
             events.append(OSEvent(.mouseDown, x: at.x, y: at.y, button: button, clickState: n))
             events.append(OSEvent(.mouseUp, x: at.x, y: at.y, button: button, clickState: n))
         }
-        for event in events { try? gazeClicks.post(event, to: .system) }
+        for event in events {
+            do {
+                try gazeClicks.post(event, to: .system)
+            } catch {
+                return false
+            }
+        }
+        return true
     }
 
     /// Asks the service to do what a gesture or word is bound to. True when something was bound.

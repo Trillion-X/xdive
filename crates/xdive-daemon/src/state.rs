@@ -2235,6 +2235,7 @@ pub struct DaemonState {
     title_resolver: Arc<crate::title_resolver::TitleResolver>,
     computer_rpc: Arc<crate::computer_rpc::ComputerRpcHub>,
     pub(crate) user_settings: crate::user_settings::UserSettings,
+    pub(crate) compiled_leases: crate::compiled_bindings::CompiledLeaseTable,
     visual_sources: Arc<crate::visual_sources::VisualSourceRegistry>,
     surfaces_party: Arc<crate::surfaces_party::SurfacesPartyStore>,
     sound_gestures: Arc<crate::sound_gestures::SoundGestureManager>,
@@ -2501,6 +2502,7 @@ impl DaemonState {
             title_resolver,
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
             user_settings: Default::default(),
+            compiled_leases: Default::default(),
             visual_sources: Arc::new(crate::visual_sources::VisualSourceRegistry::new()),
             live_halves,
             surfaces_party,
@@ -3550,8 +3552,8 @@ impl DaemonState {
     }
 
     /// Resolve the backing harness (Brain + Memory + Tools) for a voice peer.
-    /// Zero custom memory inside `xdive-daemon`: every voice peer delegates session memory &
-    /// tool execution to a real harness in `agent-harnesses.json` / `wake.json`.
+    /// Zero T3 lock-in: honors explicit `peer.backing_harness_id` or `default_voice_harness`,
+    /// otherwise defaults to `"local-session-harness"` (uses whichever local/BYO model is configured).
     pub fn resolve_backing_harness_for_voice_peer(&self, peer: &SpawnedPeer) -> String {
         if let Some(h) = peer.backing_harness_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             return h.to_string();
@@ -3562,14 +3564,7 @@ impl DaemonState {
         if let Some(h) = cfg.get("default_voice_harness").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
             return h.to_string();
         }
-        let t3_runtime = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|h| h.join(".t3").join("userdata").join("server-runtime.json"));
-        if t3_runtime.as_ref().is_some_and(|p| p.is_file()) {
-            "t3-code".to_string()
-        } else {
-            "local-session-harness".to_string()
-        }
+        "local-session-harness".to_string()
     }
 
     pub fn computer_rpc(&self) -> &Arc<crate::computer_rpc::ComputerRpcHub> {
@@ -13444,6 +13439,43 @@ mod unit_tests {
         assert!(actors_after.iter().any(|a| a["id"] == s2_id));
         assert!(actors_after.iter().any(|a| a["id"] == t1_id));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_peer_defaults_to_local_session_without_t3_lockin() {
+        let (dir, state) = make_isolated_peer_state("voice-no-t3-lockin");
+        let spawned = state
+            .spawn_peer(
+                json!({
+                    "name": "Linda",
+                    "harness_kind": "stream",
+                    "adapter_id": "cascaded_local_splash_kokoro",
+                    "provider": "local"
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .expect("spawn local voice peer");
+        let peer_id = spawned["peer"]["id"].as_str().unwrap().to_string();
+        let peer = state.inner.read().unwrap().spawned_peers.get(&peer_id).cloned().unwrap();
+        assert_eq!(state.resolve_backing_harness_for_voice_peer(&peer), "local-session-harness");
+
+        let explicit = state
+            .spawn_peer(
+                json!({
+                    "name": "Claude Peer",
+                    "harness_kind": "stream",
+                    "adapter_id": "cascaded_local_splash_kokoro",
+                    "backing_harness_id": "claude-code"
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .expect("spawn explicit harness peer");
+        let explicit_id = explicit["peer"]["id"].as_str().unwrap().to_string();
+        let explicit_peer = state.inner.read().unwrap().spawned_peers.get(&explicit_id).cloned().unwrap();
+        assert_eq!(state.resolve_backing_harness_for_voice_peer(&explicit_peer), "claude-code");
         let _ = fs::remove_dir_all(&dir);
     }
 

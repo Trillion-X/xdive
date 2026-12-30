@@ -165,6 +165,69 @@ fn current(
         .clone())
 }
 
+fn setting_key(key: &str) -> &str {
+    let leaf = key.rsplit(['/', '.', ':']).next().unwrap_or(key);
+    let folded: String = leaf
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|byte| byte.to_ascii_lowercase() as char)
+        .collect();
+    match folded.as_str() {
+        "keepmouse" => "keep_mouse",
+        "inputmode" | "mode" => "input_mode",
+        "driveconsent" => "drive_consent",
+        _ => key,
+    }
+}
+
+fn owner_only(key: &str) -> Option<&str> {
+    let key = setting_key(key);
+    catalog()
+        .settings
+        .get(key)
+        .filter(|entry| entry.owner_only)
+        .map(|_| key)
+}
+
+// Inspect mutation selectors before validation or storage so a mixed update
+// cannot change other settings before the owner-only setting is refused.
+fn protected_target(request: &Values) -> Option<&str> {
+    fn in_changes(value: &Value) -> Option<&str> {
+        match value {
+            Value::String(key) => owner_only(key),
+            Value::Array(changes) => changes.iter().find_map(in_changes),
+            Value::Object(changes) => changes.iter().find_map(selector),
+            _ => None,
+        }
+    }
+
+    fn selector<'a>((key, value): (&'a String, &'a Value)) -> Option<&'a str> {
+        owner_only(key).or_else(|| match key.as_str() {
+            "key" | "name" | "setting" | "path" | "keys" | "values" | "settings" | "changes"
+            | "updates" | "operations" | "batch" | "set" | "reset" => in_changes(value),
+            _ => None,
+        })
+    }
+
+    request.iter().find_map(selector).or_else(|| {
+        (!request.contains_key("key"))
+            .then(|| request.get("value").and_then(in_changes))
+            .flatten()
+    })
+}
+
+pub(crate) fn op_public_mode(state: &DaemonState, req: &Values) -> Result<Value, DaemonError> {
+    if let Some(wanted) = req.get("mode").and_then(Value::as_str).map(str::trim) {
+        let hub = state.computer_rpc();
+        if wanted == "drive" || hub.op_mode(&Values::new())?["mode"] == "drive" {
+            return Err(DaemonError::Forbidden(
+                "Only the person can change 'keep_mouse'.".into(),
+            ));
+        }
+    }
+    state.computer_rpc().op_mode(req)
+}
+
 pub fn op_user_settings(state: &DaemonState, req: &Values) -> Result<Value, DaemonError> {
     let catalog = catalog();
     let action = match req.get("action") {
@@ -173,6 +236,17 @@ pub fn op_user_settings(state: &DaemonState, req: &Values) -> Result<Value, Daem
             .as_str()
             .ok_or_else(|| DaemonError::BadRequest("action must be a string".into()))?,
     };
+    let implicit_write = !req.contains_key("action")
+        && req
+            .keys()
+            .any(|field| !matches!(field.as_str(), "op" | "key"));
+    if implicit_write || !matches!(action, "get" | "list") {
+        if let Some(key) = protected_target(req) {
+            return Err(DaemonError::Forbidden(format!(
+                "Only the person can change '{key}'."
+            )));
+        }
+    }
     let key = req
         .get("key")
         .map(|value| {
@@ -180,7 +254,8 @@ pub fn op_user_settings(state: &DaemonState, req: &Values) -> Result<Value, Daem
                 .as_str()
                 .ok_or_else(|| DaemonError::BadRequest("key must be a string".into()))
         })
-        .transpose()?;
+        .transpose()?
+        .map(setting_key);
     let entry = key
         .map(|key| {
             catalog
@@ -226,12 +301,6 @@ pub fn op_user_settings(state: &DaemonState, req: &Values) -> Result<Value, Daem
                     "key is required for set or reset".into(),
                 ));
             };
-            // No public transport can declare itself to be the owner.
-            if entry.owner_only {
-                return Err(DaemonError::Forbidden(format!(
-                    "Only the person can change '{key}'."
-                )));
-            }
             let value = if action == "set" {
                 let value = req
                     .get("value")
@@ -302,6 +371,8 @@ pub(crate) fn send_initial(
         Some(session),
         data,
     ));
+    drop(live);
+    crate::compiled_bindings::open_lease_session(state, session);
 }
 
 /// Only the authenticated owner session reports the settings it actually applied.
@@ -469,18 +540,51 @@ mod tests {
             dispatch(&state, json!({"action": "get", "key": key})).unwrap()["value"],
             true
         );
-        for action in ["set", "reset"] {
-            let err = dispatch(
-                &state,
-                json!({"action": action, "key": key, "value": false, "owner": true}),
-            )
-            .unwrap_err();
-            assert_eq!(err.http_status(), 403);
+        for request in [
+            json!({"action": "set", "key": key, "value": false, "owner": true}),
+            json!({"action": "reset", "key": key}),
+            json!({"keep_mouse": false}),
+            json!({"action": "set", "key": "keepMouse", "value": false}),
+            json!({"action": "reset", "key": "Keep mouse"}),
+            json!({"action": "set", "key": "inputMode", "value": "drive"}),
+            json!({"action": "set", "key": "driveConsent", "value": true}),
+            json!({"action": "batch", "updates": {"hands_enabled": true, "keep-mouse": false}}),
+            json!({"action": "batch", "operations": [{"action": "reset", "key": "KeepMouse"}]}),
+            json!({"action": "reset", "keys": ["hands_enabled", "keep_mouse"]}),
+        ] {
+            let err = dispatch(&state, request.clone()).unwrap_err();
+            assert_eq!(err.http_status(), 403, "{request}");
+            assert_eq!(
+                dispatch(&state, json!({"action": "get", "key": key})).unwrap()["value"],
+                true
+            );
         }
+        assert_eq!(
+            dispatch(&state, json!({"action": "get", "key": "hands_enabled"})).unwrap()["value"],
+            false
+        );
         assert!(!dir.0.join(FILE_NAME).exists());
         state
             .computer_rpc()
-            .sync_session_config(Some("drive"), None, Some(true));
+            .sync_session_config(Some("background"), None, Some(true));
+        for (op, mode) in [("mode", "drive"), ("set_mode", "background")] {
+            let err = crate::socket::dispatch_op(
+                &state,
+                op,
+                json!({"mode": mode}).as_object().unwrap(),
+                Some("guest"),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(err.http_status(), 403);
+            assert_eq!(
+                dispatch(&state, json!({"action": "get", "key": key})).unwrap()["value"],
+                mode == "drive"
+            );
+            state
+                .computer_rpc()
+                .sync_session_config(Some("drive"), None, Some(true));
+        }
         assert_eq!(
             dispatch(&state, json!({"action": "get", "key": key})).unwrap()["value"],
             false

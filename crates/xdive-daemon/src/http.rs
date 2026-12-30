@@ -41,27 +41,31 @@ impl HttpServer {
     }
 
     pub fn run(self, state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
-        while !shutdown.load(Ordering::Acquire) {
-            match self.listener.accept() {
-                Ok((stream, _addr)) => {
-                    if shutdown.load(Ordering::Acquire) {
-                        break;
+        thread::scope(|scope| {
+            scope.spawn(|| state.compiled_leases.watch_expiry(&state, &shutdown));
+            while !shutdown.load(Ordering::Acquire) {
+                match self.listener.accept() {
+                    Ok((stream, _addr)) => {
+                        if shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let st = Arc::clone(&state);
+                        let sd = Arc::clone(&shutdown);
+                        let _ = thread::Builder::new()
+                            .name("xdive-http-conn".to_string())
+                            .spawn(move || handle_http_connection(stream, st, sd));
                     }
-                    let st = Arc::clone(&state);
-                    let sd = Arc::clone(&shutdown);
-                    let _ = thread::Builder::new()
-                        .name("xdive-http-conn".to_string())
-                        .spawn(move || handle_http_connection(stream, st, sd));
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    if shutdown.load(Ordering::Acquire) {
-                        break;
+                    Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        if shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(1));
                     }
-                    thread::sleep(Duration::from_millis(1));
                 }
             }
-        }
+            state.compiled_leases.wake_on_shutdown();
+        });
     }
 }
 
@@ -495,10 +499,10 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         return;
     }
 
-    if matches!(req.path.as_str(), "/v1/settings" | "/api/settings")
+    if matches!(req.path.as_str(), "/v1/settings" | "/api/settings" | "/v1/leases")
         && !stream.peer_addr().is_ok_and(|peer| peer.ip().to_canonical().is_loopback())
     {
-        write_json_response(&mut stream, 403, &json!({"ok": false, "error": "Settings only answer on this computer."}));
+        write_json_response(&mut stream, 403, &json!({"ok": false, "error": "This endpoint only answers on this computer."}));
         return;
     }
 
@@ -514,7 +518,7 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         return;
     }
 
-    let controls_output = matches!(req.path.as_str(), "/v1/sinks" | "/v1/output/plan"
+    let controls_output = matches!(req.path.as_str(), "/v1/sinks" | "/v1/output/plan" | "/v1/leases"
         | "/v1/sources" | "/v1/sources/lease"
         | "/api/devices/attention" | "/v1/devices/attention"
         | "/api/devices/reply-follow" | "/v1/devices/reply-follow")
@@ -549,7 +553,11 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         .unwrap_or(false);
     if req.method == "GET" && is_ws_upgrade {
         if let Some(ws_key) = req.headers.get("sec-websocket-key") {
+            let session_state = (req.path == "/v1/session").then(|| Arc::clone(&state));
             crate::ws::handle_websocket(stream, state, &req.path, ws_key, req.query.get("surface_id").map(String::as_str));
+            if let Some(state) = session_state {
+                crate::compiled_bindings::close_disconnected_lease_session(&state);
+            }
             return;
         }
         write_json_response(
@@ -744,11 +752,31 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 settings
             } else {
                 match serde_json::from_slice(&req.body) {
-                    Ok(settings) => settings,
-                    Err(_) => return (400, json!({"ok": false, "error": "settings payload must be a JSON object"})),
+                    Ok(Value::Object(settings)) => settings,
+                    Ok(Value::Array(updates)) => serde_json::Map::from_iter([
+                        ("action".into(), json!("batch")),
+                        ("operations".into(), json!(updates)),
+                    ]),
+                    _ => return (400, json!({"ok": false, "error": "settings payload must be a JSON object"})),
                 }
             };
             match crate::user_settings::op_user_settings(state, &settings) {
+                Ok(value) => (200, value),
+                Err(err) => (err.http_status(), json!({"ok": false, "error": err.message()})),
+            }
+        }
+        ("GET" | "POST", "/v1/leases") => {
+            let args = if req.method == "GET" {
+                serde_json::Map::new()
+            } else {
+                match serde_json::from_slice(&req.body) {
+                    Ok(args) => args,
+                    Err(_) => return (400, json!({"ok": false, "error": "lease payload must be a JSON object"})),
+                }
+            };
+            let owner = state.owner_token().is_some() && is_its_app(state, req);
+            match crate::compiled_bindings::op_compiled_leases(state, &args, owner) {
+                Ok(value) if value.get("rejected").is_some() => (409, value),
                 Ok(value) => (200, value),
                 Err(err) => (err.http_status(), json!({"ok": false, "error": err.message()})),
             }
@@ -1898,6 +1926,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/v1/voice/settings")
         | (_, "/api/settings")
         | (_, "/v1/settings")
+        | (_, "/v1/leases")
         | (_, "/api/settings/compiled-bindings")
         | (_, "/v1/settings/compiled-bindings")
         | (_, "/api/settings/window-policy")
@@ -2473,6 +2502,163 @@ mod context_http_tests {
             .unwrap_or(0);
         (code, head.to_string(), resp_body.to_string())
     }
+
+
+    #[test]
+    fn lease_http_and_control_publish_to_both_websockets_and_keep_mouse_is_owner_only() {
+        use crate::ws::{owner_proof, read_ws_frame_ex, write_ws_frame, WsFrameEx};
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixStream;
+
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xleases-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let owner = "lease-test-owner";
+        let mut daemon = crate::DaemonHandle::start(crate::state::DaemonConfig {
+            enable_native_engines: false,
+            http_port: 0,
+            socket_path: dir.join("c.sock"),
+            auto_approve_rules_path: dir.join("rules.json"),
+            owner_token: Some(owner.into()),
+            ..Default::default()
+        }).unwrap();
+        let addr = daemon.http_addr();
+        let auth = format!("Bearer {owner}");
+        let http = |method, path, body: &str| {
+            let (status, _, body) = raw_http_call(addr, method, path, &[("Authorization", &auth)], body);
+            (status, serde_json::from_str::<Value>(&body).unwrap())
+        };
+        let socket = |request: Value| {
+            let mut stream = UnixStream::connect(daemon.socket_path()).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            writeln!(stream, "{request}").unwrap();
+            let mut reply = String::new();
+            BufReader::new(stream).read_line(&mut reply).unwrap();
+            serde_json::from_str::<Value>(&reply).unwrap()
+        };
+        let open_ws = |path| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").unwrap();
+            let mut response = Vec::new();
+            while !response.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                response.push(byte[0]);
+            }
+            assert!(response.starts_with(b"HTTP/1.1 101"));
+            stream
+        };
+        let event = |stream: &mut TcpStream, expected: &str| {
+            for _ in 0..64 {
+                if let WsFrameEx::Text(text) = read_ws_frame_ex(stream).unwrap().unwrap() {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if value["type"] == expected {
+                        return value["data"].clone();
+                    }
+                }
+            }
+            panic!("did not receive {expected}");
+        };
+
+        let mut ws = open_ws("/ws");
+        event(&mut ws, "state");
+        let mut app = open_ws("/v1/session");
+        let hello = json!({
+            "type": "session.create",
+            "data": {
+                "client": "lease harness",
+                "owner_nonce": "lease-harness",
+                "owner_proof": owner_proof(owner, "xdive owner app\n", "lease-harness")
+            }
+        });
+        write_ws_frame(&mut app, 0x1, hello.to_string().as_bytes()).unwrap();
+        assert_eq!(event(&mut app, "session.created")["owner"], true);
+        let initial = event(&mut app, "compiled_leases.updated");
+        assert_eq!(event(&mut ws, "compiled_leases.updated"), initial);
+        assert_eq!(initial["leases"], json!([]));
+
+        assert_eq!(raw_http_call(addr, "GET", "/v1/leases", &[], "").0, 403);
+        let (code, observed) = http("GET", "/v1/leases", "");
+        assert_eq!(code, 200);
+        let lease = json!({
+            "action": "grant",
+            "lease": {
+                "lease_id": "live",
+                "epoch": observed["epoch"],
+                "generation": observed["generation"],
+                "actor": "test-actor",
+                "track": "test-track",
+                "activity_ref": "test-activity",
+                "surface": "test-display@1",
+                "grant_revision": 1,
+                "resource": "test-preview",
+                "expires_ms": observed["now_ms"].as_u64().unwrap() + 750,
+                "source_feature": "test.position",
+                "target_action": "test.preview",
+                "phases": ["move"],
+                "basis": ["test-observation/1"],
+                "transfer": {}
+            }
+        });
+        let mut unverified = lease.clone();
+        unverified["op"] = json!("compiled_leases");
+        unverified["client"] = json!("a-test-guest");
+        let denied = socket(unverified);
+        assert_eq!(denied["status"], 403, "{denied}");
+        let (code, granted) = http("POST", "/v1/leases", &lease.to_string());
+        assert_eq!(code, 200, "{granted}");
+        let active = event(&mut app, "compiled_leases.updated");
+        assert_eq!(event(&mut ws, "compiled_leases.updated"), active);
+        assert_eq!(socket(json!({"op": "compiled_leases"}))["value"]["leases"], active["leases"]);
+        assert_eq!(active["leases"][0]["lease_id"], "live");
+        let expired = event(&mut app, "compiled_leases.updated");
+        assert_eq!(event(&mut ws, "compiled_leases.updated"), expired);
+        assert_eq!(expired["leases"], json!([]));
+        assert_eq!(expired["generation"].as_u64().unwrap(), active["generation"].as_u64().unwrap() + 1);
+        assert!(!dir.join("compiled-bindings.json").exists());
+
+        let keep_mouse = || http("GET", "/v1/settings?key=keep_mouse", "").1["value"].clone();
+        let before = keep_mouse();
+        assert_eq!(before, true);
+        for request in [
+            json!({"action": "set", "key": "keep_mouse", "value": false}),
+            json!({"action": "reset", "key": "keepMouse"}),
+            json!({"action": "batch", "values": {"hands_enabled": true, "keep-mouse": false}}),
+        ] {
+            for path in ["/v1/settings", "/api/settings"] {
+                assert_eq!(http("POST", path, &request.to_string()).0, 403, "{request}");
+                assert_eq!(keep_mouse(), before);
+            }
+            let mut control = request;
+            control["op"] = json!("user_settings");
+            control["client"] = json!("a-test-guest");
+            assert_eq!(socket(control)["status"], 403);
+        }
+        let batch = json!([{"action": "reset", "key": "settings.keep_mouse"}]);
+        assert_eq!(http("POST", "/v1/settings", &batch.to_string()).0, 403);
+        assert_eq!(keep_mouse(), before);
+        assert!(!dir.join("user-settings.json").exists());
+
+        let (_, current) = http("GET", "/v1/leases", "");
+        let mut next = lease;
+        next["op"] = json!("compiled_leases");
+        next["lease"]["lease_id"] = json!("before-disconnect");
+        next["lease"]["generation"] = current["generation"].clone();
+        next["lease"]["expires_ms"] = json!(current["now_ms"].as_u64().unwrap() + 750);
+        let granted = socket(next);
+        assert_eq!(granted["value"]["ok"], true, "{granted}");
+        let live = event(&mut ws, "compiled_leases.updated");
+        assert_eq!(event(&mut app, "compiled_leases.updated"), live);
+        drop(app);
+        let disconnected = event(&mut ws, "compiled_leases.updated");
+        assert_eq!(disconnected["leases"], json!([]));
+        assert_ne!(disconnected["epoch"], live["epoch"]);
+        drop(ws);
+        daemon.stop();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
 
     #[test]
     fn http_post_mcp_streamable_handles_init_notify_list_and_call() {

@@ -186,6 +186,30 @@ public struct FaceDynamics: Equatable, Sendable {
 }
 
 public struct DynamicsFrame: Equatable, Sendable {
+    /// Trusted local identity for matching inferred authority to an observation.
+    public struct LeaseScope: Equatable, Sendable {
+        public var actor: String
+        public var track: String
+        public var activityRef: String
+        public var surface: String
+        public var grantRevision: UInt64
+        public var targetWindowID: UInt64?
+
+        public init(actor: String, track: String, activityRef: String, surface: String, grantRevision: UInt64,
+                    targetWindowID: UInt64? = nil) {
+            self.actor = actor
+            self.track = track
+            self.activityRef = activityRef
+            self.surface = surface
+            self.grantRevision = grantRevision
+            self.targetWindowID = targetWindowID
+        }
+    }
+
+    public var leaseScope: LeaseScope?
+    public var normalizedHandSpan: Double?
+    public var engaged: Bool
+
     public var sourceID: String
     public var timestampMs: Double
     public var hand: HandDynamics?
@@ -198,13 +222,19 @@ public struct DynamicsFrame: Equatable, Sendable {
         timestampMs: Double,
         hand: HandDynamics? = nil,
         face: FaceDynamics? = nil,
-        customSignals: [String: SignalValue] = [:]
+        customSignals: [String: SignalValue] = [:],
+        leaseScope: LeaseScope? = nil,
+        normalizedHandSpan: Double? = nil,
+        engaged: Bool = true
     ) {
         self.sourceID = sourceID
         self.timestampMs = timestampMs
         self.hand = hand
         self.face = face
         self.customSignals = customSignals
+        self.leaseScope = leaseScope
+        self.normalizedHandSpan = normalizedHandSpan
+        self.engaged = engaged
     }
 
     /// Projects all live sensor streams in this frame into ONE open-DATA `[featureKey: SignalValue]` map
@@ -248,6 +278,10 @@ public struct CompiledBindingTransfer: Codable, Equatable, Sendable {
     /// "actual" | "assisted" | "intended"
     public var fidelity: String
     public var anticipateAbortSafe: Bool
+    public var mappingMode: String
+    public var acceleration: Double
+    public var stillnessRadiusPt: Double
+    public var maxStepPt: Double
 
     public init(
         gain: Double = 1.0,
@@ -257,7 +291,11 @@ public struct CompiledBindingTransfer: Codable, Equatable, Sendable {
         minCutoffHz: Double = 1.4,
         beta: Double = 0.025,
         fidelity: String = "assisted",
-        anticipateAbortSafe: Bool = true
+        anticipateAbortSafe: Bool = true,
+        mappingMode: String = "relative",
+        acceleration: Double = 2.2,
+        stillnessRadiusPt: Double = 3.5,
+        maxStepPt: Double = 140
     ) {
         self.gain = gain
         self.deadzone = deadzone
@@ -267,6 +305,27 @@ public struct CompiledBindingTransfer: Codable, Equatable, Sendable {
         self.beta = beta
         self.fidelity = fidelity
         self.anticipateAbortSafe = anticipateAbortSafe
+        self.mappingMode = mappingMode
+        self.acceleration = acceleration
+        self.stillnessRadiusPt = stillnessRadiusPt
+        self.maxStepPt = maxStepPt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        gain = try fields.decodeIfPresent(Double.self, forKey: .gain) ?? gain
+        deadzone = try fields.decodeIfPresent(Double.self, forKey: .deadzone) ?? deadzone
+        marginInset = try fields.decodeIfPresent(Double.self, forKey: .marginInset) ?? marginInset
+        mirrorX = try fields.decodeIfPresent(Bool.self, forKey: .mirrorX) ?? mirrorX
+        minCutoffHz = try fields.decodeIfPresent(Double.self, forKey: .minCutoffHz) ?? minCutoffHz
+        beta = try fields.decodeIfPresent(Double.self, forKey: .beta) ?? beta
+        fidelity = try fields.decodeIfPresent(String.self, forKey: .fidelity) ?? fidelity
+        anticipateAbortSafe = try fields.decodeIfPresent(Bool.self, forKey: .anticipateAbortSafe) ?? anticipateAbortSafe
+        mappingMode = try fields.decodeIfPresent(String.self, forKey: .mappingMode) ?? mappingMode
+        acceleration = try fields.decodeIfPresent(Double.self, forKey: .acceleration) ?? acceleration
+        stillnessRadiusPt = try fields.decodeIfPresent(Double.self, forKey: .stillnessRadiusPt) ?? stillnessRadiusPt
+        maxStepPt = try fields.decodeIfPresent(Double.self, forKey: .maxStepPt) ?? maxStepPt
     }
 }
 
@@ -308,6 +367,88 @@ public struct CompiledBinding: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// Daemon-granted authority. Never part of CompiledBindingsDocument or CompiledBindingStore.
+public struct CompiledLease: Decodable, Equatable, Sendable {
+    public let leaseID: String
+    public let epoch: UInt64
+    public let generation: UInt64
+    public let actor: String
+    public let track: String
+    public let activityRef: String
+    public let surface: String
+    public let grantRevision: UInt64
+    public let resource: String
+    public let expiresMs: Double
+    public let sourceFeature: String
+    public let targetAction: String
+    public let phases: [String]
+    public let basis: [String]
+    public let transfer: CompiledBindingTransfer
+    public let windowBundleFilter: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case leaseID = "lease_id"
+        case epoch, generation, actor, track, surface, resource, phases, basis, transfer
+        case activityRef = "activity_ref"
+        case grantRevision = "grant_revision"
+        case expiresMs = "expires_ms"
+        case sourceFeature = "source_feature"
+        case targetAction = "target_action"
+        case windowBundleFilter = "window_bundle_filter"
+    }
+
+    public init(
+        leaseID: String, epoch: UInt64, generation: UInt64, actor: String, track: String,
+        activityRef: String, surface: String, grantRevision: UInt64, resource: String,
+        expiresMs: Double, sourceFeature: String, targetAction: String, phases: [String],
+        basis: [String], transfer: CompiledBindingTransfer = .init(), windowBundleFilter: String? = nil
+    ) {
+        self.leaseID = leaseID
+        self.epoch = epoch
+        self.generation = generation
+        self.actor = actor
+        self.track = track
+        self.activityRef = activityRef
+        self.surface = surface
+        self.grantRevision = grantRevision
+        self.resource = resource
+        self.expiresMs = expiresMs
+        self.sourceFeature = sourceFeature
+        self.targetAction = targetAction
+        self.phases = phases
+        self.basis = basis
+        self.transfer = transfer
+        self.windowBundleFilter = windowBundleFilter
+    }
+
+    public func matches(_ scope: DynamicsFrame.LeaseScope?) -> Bool {
+        guard let scope else { return false }
+        return actor == scope.actor && track == scope.track && activityRef == scope.activityRef
+            && surface == scope.surface && grantRevision == scope.grantRevision
+    }
+
+    public var binding: CompiledBinding {
+        CompiledBinding(id: leaseID, label: targetAction, sourceFeature: sourceFeature, targetAction: targetAction,
+                        windowBundleFilter: windowBundleFilter, transfer: transfer)
+    }
+}
+
+public struct CompiledLeasesSnapshot: Decodable, Equatable, Sendable {
+    public static let schemaVersion = "compiled_leases.v1"
+
+    public let schema: String
+    public let epoch: UInt64
+    public let generation: UInt64
+    public let leases: [CompiledLease]
+
+    public init(schema: String = schemaVersion, epoch: UInt64, generation: UInt64, leases: [CompiledLease]) {
+        self.schema = schema
+        self.epoch = epoch
+        self.generation = generation
+        self.leases = leases
+    }
+}
+
 public struct CompiledBindingsDocument: Codable, Equatable, Sendable {
     public var schema: String
     public var bindings: [CompiledBinding]
@@ -328,20 +469,7 @@ public struct CompiledBindingsDocument: Codable, Equatable, Sendable {
         return CompiledBindingsDocument(bindings: [])
     }
 
-    public static func defaultStarterURLs() -> [URL] {
-        var urls: [URL] = []
-        if let res = Bundle.main.resourceURL {
-            urls.append(res.appendingPathComponent("brain/crates/xdive-daemon/read-data/compiled-bindings.json"))
-            urls.append(res.appendingPathComponent("compiled-bindings.json"))
-        }
-        if let envPath = ProcessInfo.processInfo.environment["XDIVE_COMPILED_BINDINGS_STARTER"], !envPath.isEmpty {
-            urls.append(URL(fileURLWithPath: envPath))
-        }
-        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        urls.append(cwd.appendingPathComponent("crates/xdive-daemon/read-data/compiled-bindings.json"))
-        urls.append(cwd.deletingLastPathComponent().appendingPathComponent("crates/xdive-daemon/read-data/compiled-bindings.json"))
-        return urls
-    }
+    public static func defaultStarterURLs() -> [URL] { [] }
 }
 
 /// Thread-safe DATA store for `~/.xdive/compiled-bindings.json`.
@@ -445,14 +573,11 @@ public final class CompiledBindingStore: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(doc) else { return }
-        let tmp = dir.appendingPathComponent(".compiled-bindings.\(UUID().uuidString).tmp")
         do {
-            try data.write(to: tmp, options: .atomic)
-            _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmp)
+            try data.write(to: fileURL, options: .atomic)
             lastModDate = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
             lastSaveError = nil
         } catch {
-            try? FileManager.default.removeItem(at: tmp)
             lastSaveError = error.localizedDescription
         }
     }
@@ -500,76 +625,66 @@ public struct DirectPlaneEvaluation: Equatable, Sendable {
     }
 }
 
-/// Pure, deterministic 60-120 Hz Hardware-Speed Direct Plane mapper.
-/// Evaluates ANY open-DATA `CompiledBinding` against `DynamicsFrame.allSignals()` with ZERO hardcoded feature or target names:
-/// - Normalized 2D spatial signals -> corner-margin + isotropic 1-Euro smoothing
-/// - Boolean engage/release signals with `anticipateAbortSafe` -> 80 ms pre-engage rollback anchor + separate engage-point drag threshold
-/// - Scalar, 3D, impulse, path, discrete, and stream signals -> gain/deadzone transfer -> open `DirectPlaneAction`
-/// - Yield-to-physical-mouse (`600 ms`) + source-switch cleanup + emergency release of all held bindings
+/// Pure, capture-time motor and open-data mapper. The runtime serializes effect ownership.
 public final class DirectPlaneMapper: @unchecked Sendable {
-    public var preEngageRollbackMs: Double = 80.0
-    public var yieldToMouseDeltaPt: Double = 14.0
-    public var yieldToMouseMs: Double = 600.0
-    public var dragThresholdPt: Double = 10.0
+    public var dragThresholdPt: Double = 10
 
     private struct SpatialSample {
         let timeMs: Double
         let point: CGPoint
+        let stable: Bool
     }
 
-    private struct FilterState {
+    private struct Motor {
+        var raw: CGPoint
         var filtered: CGPoint
-        var velocity: CGPoint
-        var lastTimeMs: Double
+        var cursor: CGPoint
+        var rest: CGPoint
+        var restSinceMs: Double
+        var timeMs: Double
+        var handSpan: Double
+        var velocity: CGPoint = .zero
+        var variance: Double = 0
+        var locked = false
+        var history: [SpatialSample] = []
     }
 
-    private struct HeldEngageState {
-        var actionID: String
-        var bindingID: String
-        var anchor: CGPoint
-        var engageRawPoint: CGPoint
-        var isDragging: Bool
+    private struct Held {
+        var action: DirectPlaneAction
+        let anchor: CGPoint
+        let engagement: CGPoint
+        var dragging = false
     }
 
-    private var lastSourceID: String?
-    private var filtersByBinding: [String: FilterState] = [:]
-    private var spatialHistory: [SpatialSample] = []
-    private var heldByBinding: [String: HeldEngageState] = [:]
-    private var lastSpatialPoint: CGPoint?
-    private var lastEmittedSpatialByBinding: [String: CGPoint] = [:]
-    private var lastPhysicalCheckPoint: CGPoint?
-    private var yieldUntilMs: Double = -.infinity
+    private var sourceID: String?
+    private var scope: DynamicsFrame.LeaseScope?
+    private var screen: CGRect?
+    private var lastFrameMs: Double?
+    private var motors: [String: Motor] = [:]
+    private var held: [String: Held] = [:]
+    private var neutral: Set<String> = []
 
     public init() {}
 
-    /// Releases every currently held engage/drag binding cleanly so emergency stops never leave anything pressed.
     public func releaseHeldActionsIfNeeded() -> [DirectPlaneAction] {
-        guard !heldByBinding.isEmpty else { return [] }
-        let actions = heldByBinding.values
-            .sorted { $0.bindingID < $1.bindingID }
-            .map { held in
-                let pt = held.isDragging ? (lastSpatialPoint ?? held.anchor) : held.anchor
-                lastPhysicalCheckPoint = pt
-                return DirectPlaneAction(
-                    actionID: held.actionID,
-                    phase: "up",
-                    payload: .vec2(pt),
-                    bindingID: held.bindingID
-                )
-            }
-        heldByBinding.removeAll()
+        let actions = held.keys.sorted().compactMap { release($0) }
         return actions
     }
 
     public func reset() {
-        lastSourceID = nil
-        filtersByBinding.removeAll()
-        spatialHistory.removeAll()
-        heldByBinding.removeAll()
-        lastSpatialPoint = nil
-        lastEmittedSpatialByBinding.removeAll()
-        lastPhysicalCheckPoint = nil
-        yieldUntilMs = -.infinity
+        sourceID = nil
+        scope = nil
+        screen = nil
+        lastFrameMs = nil
+        motors.removeAll()
+        held.removeAll()
+        neutral.removeAll()
+    }
+
+    public func discardEngagement(bindingID: String) {
+        motors.removeValue(forKey: bindingID)
+        held.removeValue(forKey: bindingID)
+        neutral.remove(bindingID)
     }
 
     /// Maps a normalized Vision point (origin bottom-left, 0...1) into Quartz screen coordinates (origin top-left).
@@ -594,141 +709,112 @@ public final class DirectPlaneMapper: @unchecked Sendable {
         )
     }
 
-    /// Evaluates one `DynamicsFrame` generically against ANY open-DATA `CompiledBinding`s.
     public func evaluate(
         _ frame: DynamicsFrame,
         bindings: [CompiledBinding],
         screenBounds: CGRect,
         activeWindowBundleID: String? = nil,
-        currentPhysicalMouse: CGPoint? = nil
+        currentPhysicalMouse: CGPoint? = nil,
+        inferredLeaseIDs: Set<String> = []
     ) -> DirectPlaneEvaluation {
-        let t = frame.timestampMs
-
-        // Yield cleanly whenever the person moves their physical trackpad/mouse.
-        if let physical = currentPhysicalMouse, let last = lastPhysicalCheckPoint {
-            let moved = hypot(Double(physical.x - last.x), Double(physical.y - last.y))
-            if moved >= yieldToMouseDeltaPt {
-                yieldUntilMs = t + yieldToMouseMs
-                lastPhysicalCheckPoint = physical
-            }
-        }
-        if t < yieldUntilMs {
-            return DirectPlaneEvaluation(actions: releaseHeldActionsIfNeeded())
-        }
-
-        let matching = bindings.filter { binding in
-            guard binding.enabled else { return false }
-            if let filter = binding.windowBundleFilter, !filter.isEmpty {
-                return activeWindowBundleID?.caseInsensitiveCompare(filter) == .orderedSame
-            }
-            return true
+        let now = frame.timestampMs
+        guard now.isFinite, now >= 0, !screenBounds.isEmpty,
+              screenBounds.width.isFinite, screenBounds.height.isFinite else {
+            return DirectPlaneEvaluation(actions: [])
         }
 
         var actions: [DirectPlaneAction] = []
-
-        // Switching sensor/camera sources resets per-source smoothing & releases held state cleanly.
-        if let prevSource = lastSourceID, prevSource != frame.sourceID {
-            actions.append(contentsOf: releaseHeldActionsIfNeeded())
-            filtersByBinding.removeAll()
-            spatialHistory.removeAll()
-            lastSpatialPoint = nil
-            lastEmittedSpatialByBinding.removeAll()
+        if sourceID != frame.sourceID || scope != frame.leaseScope || screen != screenBounds
+            || lastFrameMs.map({ now - $0 > 100 }) == true || !frame.engaged {
+            actions = releaseHeldActionsIfNeeded()
+            reset()
         }
-        lastSourceID = frame.sourceID
-
-        let signals = frame.allSignals()
-        if signals.isEmpty {
-            actions.append(contentsOf: releaseHeldActionsIfNeeded())
+        guard frame.engaged, lastFrameMs.map({ now > $0 }) ?? true else {
             return DirectPlaneEvaluation(actions: actions)
+        }
+        sourceID = frame.sourceID
+        scope = frame.leaseScope
+        screen = screenBounds
+        lastFrameMs = now
+
+        let matching = bindings.filter { binding in
+            guard binding.enabled else { return false }
+            guard let filter = binding.windowBundleFilter, !filter.isEmpty else { return true }
+            return activeWindowBundleID?.caseInsensitiveCompare(filter) == .orderedSame
+        }
+        let signals = frame.allSignals()
+        let spatialIDs = Set(matching.compactMap { binding -> String? in
+            guard case .vec2? = signals[binding.sourceFeature] else { return nil }
+            return binding.id
+        })
+        motors = motors.filter { key, motor in
+            spatialIDs.contains(key) || (inferredLeaseIDs.contains(key) && now - motor.timeMs <= 100
+                && matching.contains { $0.id == key && signals[$0.sourceFeature] != nil })
+        }
+        let signalIDs = Set(matching.filter { signals[$0.sourceFeature] != nil }.map(\.id))
+        neutral.formIntersection(signalIDs)
+        for key in held.keys.sorted() where !signalIDs.contains(key) {
+            if var up = release(key) {
+                if up.actionID == "overlay.ink_stroke" { up.phase = "cancel" }
+                actions.append(up)
+            }
         }
 
         var boundFeatures = Set<String>()
-        var pendingSpatialMoves: [(binding: CompiledBinding, point: CGPoint)] = []
-        var activeEngageBindingIDs = Set<String>()
-
-        // Pass 1: spatial 2D signals (generic smoothing + history for any 2D sourceFeature -> any targetAction).
+        var moves: [DirectPlaneAction] = []
         for binding in matching {
-            guard case .vec2(let rawVec)? = signals[binding.sourceFeature] else { continue }
+            guard case .vec2(let point)? = signals[binding.sourceFeature] else { continue }
             boundFeatures.insert(binding.sourceFeature)
-            let mapped = Self.mapNormalizedToScreen(rawVec, screenBounds: screenBounds, transfer: binding.transfer)
-            let smooth = oneEuroFilter(
-                bindingID: binding.id,
-                point: mapped,
-                atMs: t,
-                minCutoffHz: binding.transfer.minCutoffHz,
-                beta: binding.transfer.beta
-            )
-            lastSpatialPoint = smooth
-            spatialHistory.append(SpatialSample(timeMs: t, point: smooth))
-            let cutoff = t - 500.0
-            if let keepFrom = spatialHistory.firstIndex(where: { $0.timeMs >= cutoff }), keepFrom > 0 {
-                spatialHistory.removeFirst(keepFrom)
+            if let move = spatial(point, frame: frame, binding: binding, bounds: screenBounds,
+                                  visibleCursor: currentPhysicalMouse) {
+                moves.append(move)
             }
-            pendingSpatialMoves.append((binding, smooth))
         }
 
-        // Pass 2: boolean engage/release, scalar, vec3, impulse, path, discrete, stream signals.
         for binding in matching {
             guard let signal = signals[binding.sourceFeature] else { continue }
             switch signal {
             case .vec2:
-                break // handled in Pass 1
+                break
             case .boolean(let engaged):
                 boundFeatures.insert(binding.sourceFeature)
-                if binding.transfer.anticipateAbortSafe {
-                    activeEngageBindingIDs.insert(binding.id)
-                    let current = lastSpatialPoint ?? currentPhysicalMouse
-                    if engaged, heldByBinding[binding.id] == nil {
-                        if let fallback = current {
-                            let anchor = rollbackPoint(beforeMs: t - preEngageRollbackMs) ?? fallback
-                            heldByBinding[binding.id] = HeldEngageState(
-                                actionID: binding.targetAction,
-                                bindingID: binding.id,
-                                anchor: anchor,
-                                engageRawPoint: fallback,
-                                isDragging: false
-                            )
-                            lastPhysicalCheckPoint = anchor
-                            actions.append(DirectPlaneAction(
-                                actionID: binding.targetAction,
-                                phase: "down",
-                                payload: .vec2(anchor),
-                                bindingID: binding.id
-                            ))
-                        }
-                    } else if engaged, var held = heldByBinding[binding.id] {
-                        if let pt = current {
-                            let dist = hypot(Double(pt.x - held.engageRawPoint.x), Double(pt.y - held.engageRawPoint.y))
-                            if held.isDragging || dist >= dragThresholdPt {
-                                held.isDragging = true
-                                heldByBinding[binding.id] = held
-                                lastPhysicalCheckPoint = pt
-                                actions.append(DirectPlaneAction(
-                                    actionID: binding.targetAction,
-                                    phase: "drag",
-                                    payload: .vec2(pt),
-                                    bindingID: binding.id
-                                ))
-                            }
-                        }
-                    } else if !engaged, let held = heldByBinding.removeValue(forKey: binding.id) {
-                        let releasePt = held.isDragging ? (current ?? held.anchor) : held.anchor
-                        lastPhysicalCheckPoint = releasePt
-                        actions.append(DirectPlaneAction(
-                            actionID: binding.targetAction,
-                            phase: "up",
-                            payload: .vec2(releasePt),
-                            bindingID: binding.id
-                        ))
-                    }
-                } else {
-                    actions.append(DirectPlaneAction(
-                        actionID: binding.targetAction,
-                        phase: "state",
-                        payload: .boolean(engaged),
-                        bindingID: binding.id
-                    ))
+                if !binding.transfer.anticipateAbortSafe {
+                    actions.append(DirectPlaneAction(actionID: binding.targetAction, phase: "state",
+                                                     payload: .boolean(engaged), bindingID: binding.id))
+                    continue
                 }
+                guard engaged else {
+                    neutral.insert(binding.id)
+                    if let up = release(binding.id) { actions.append(up) }
+                    continue
+                }
+                let aim = aimMotor(for: binding, matching: matching, inferred: inferredLeaseIDs.contains(binding.id))
+                if var hold = held[binding.id] {
+                    guard let point = aim?.cursor else {
+                        if let up = release(binding.id) { actions.append(up) }
+                        continue
+                    }
+                    let delta = CGPoint(x: point.x - hold.engagement.x, y: point.y - hold.engagement.y)
+                    if hold.dragging || hypot(delta.x, delta.y) >= dragThresholdPt {
+                        hold.dragging = true
+                        let dest = Self.clamp(CGPoint(x: hold.anchor.x + delta.x, y: hold.anchor.y + delta.y), to: screenBounds)
+                        guard hold.action.payload != .vec2(dest) else { continue }
+                        hold.action.phase = "drag"
+                        hold.action.payload = .vec2(dest)
+                        held[binding.id] = hold
+                        actions.append(hold.action)
+                    }
+                    continue
+                }
+                guard neutral.remove(binding.id) != nil, let engagement = aim?.cursor else { continue }
+                let isInk = binding.targetAction == "overlay.ink_stroke"
+                let stable = aim?.history.last { $0.timeMs <= now - 80 && $0.stable }
+                guard let anchor = isInk ? engagement : stable?.point else { continue }
+                let isCommit = binding.targetAction == "os.click"
+                let action = DirectPlaneAction(actionID: binding.targetAction, phase: isCommit ? "commit" : "down",
+                                               payload: .vec2(anchor), bindingID: binding.id)
+                if !isCommit { held[binding.id] = Held(action: action, anchor: anchor, engagement: engagement) }
+                actions.append(action)
             case .scalar(let v):
                 boundFeatures.insert(binding.sourceFeature)
                 let scaled = v * binding.transfer.gain
@@ -789,36 +875,8 @@ public final class DirectPlaneMapper: @unchecked Sendable {
             }
         }
 
-        // Release any held engage binding whose signal stream disappeared (e.g. sensor lost tracking).
-        for heldID in Array(heldByBinding.keys) where !activeEngageBindingIDs.contains(heldID) {
-            if let held = heldByBinding.removeValue(forKey: heldID) {
-                let pt = held.isDragging ? (lastSpatialPoint ?? held.anchor) : held.anchor
-                lastPhysicalCheckPoint = pt
-                actions.append(DirectPlaneAction(
-                    actionID: held.actionID,
-                    phase: "up",
-                    payload: .vec2(pt),
-                    bindingID: held.bindingID
-                ))
-            }
-        }
-
-        // Emit spatial moves when no stationary engage hold is pinning the anchor.
-        if heldByBinding.isEmpty {
-            for (binding, pt) in pendingSpatialMoves {
-                let minDelta = binding.transfer.deadzone * Double(max(screenBounds.width, screenBounds.height))
-                let delta = lastEmittedSpatialByBinding[binding.id].map { hypot(Double(pt.x - $0.x), Double(pt.y - $0.y)) } ?? .greatestFiniteMagnitude
-                if delta >= max(0.5, minDelta) {
-                    lastEmittedSpatialByBinding[binding.id] = pt
-                    lastPhysicalCheckPoint = pt
-                    actions.append(DirectPlaneAction(
-                        actionID: binding.targetAction,
-                        phase: "move",
-                        payload: .vec2(pt),
-                        bindingID: binding.id
-                    ))
-                }
-            }
+        if held.isEmpty, !actions.contains(where: { $0.phase == "up" }) {
+            actions.append(contentsOf: moves)
         }
 
         // Collect active unbound signals for Fast Intelligence (`activity-field.v1`) auto-binding compilation.
@@ -844,51 +902,133 @@ public final class DirectPlaneMapper: @unchecked Sendable {
         return DirectPlaneEvaluation(actions: actions, unboundActiveFeatures: unbound)
     }
 
-    private func rollbackPoint(beforeMs targetMs: Double) -> CGPoint? {
-        guard !spatialHistory.isEmpty else { return nil }
-        if let older = spatialHistory.last(where: { $0.timeMs <= targetMs }) {
-            return older.point
-        }
-        return spatialHistory.first?.point
+    private func release(_ key: String) -> DirectPlaneAction? {
+        guard var action = held.removeValue(forKey: key)?.action else { return nil }
+        action.phase = "up"
+        return action
     }
 
-    private func oneEuroFilter(bindingID: String, point: CGPoint, atMs timeMs: Double, minCutoffHz: Double, beta: Double) -> CGPoint {
-        guard var state = filtersByBinding[bindingID] else {
-            filtersByBinding[bindingID] = FilterState(filtered: point, velocity: .zero, lastTimeMs: timeMs)
-            return point
+    private func aimMotor(for binding: CompiledBinding, matching: [CompiledBinding], inferred: Bool) -> Motor? {
+        if inferred { return motors[binding.id] }
+        let isInk = binding.targetAction == "overlay.ink_stroke"
+        let candidates = matching.compactMap { spatial -> Motor? in
+            let target = isInk ? binding.targetAction : "os.pointer_move"
+            return spatial.targetAction == target ? motors[spatial.id] : nil
         }
-        let dtSec = (timeMs - state.lastTimeMs) / 1000.0
-        guard dtSec > 1e-6 else { return state.filtered }
-        state.lastTimeMs = timeMs
+        return candidates.count == 1 ? candidates.first : nil
+    }
 
-        let vx = Double(point.x - state.filtered.x) / dtSec
-        let vy = Double(point.y - state.filtered.y) / dtSec
-        let rawSpeed = hypot(vx, vy)
-        if rawSpeed >= 1800.0 {
-            state.filtered = point
-            state.velocity = CGPoint(x: vx, y: vy)
-            filtersByBinding[bindingID] = state
-            return point
+    private func spatial(
+        _ input: CGPoint, frame: DynamicsFrame, binding: CompiledBinding, bounds: CGRect, visibleCursor: CGPoint?
+    ) -> DirectPlaneAction? {
+        let transfer = binding.transfer
+        let mode = transfer.mappingMode
+        let now = frame.timestampMs
+        guard input.x.isFinite, input.y.isFinite, transfer.gain.isFinite, transfer.gain > 0,
+              transfer.acceleration.isFinite, transfer.stillnessRadiusPt.isFinite, transfer.maxStepPt.isFinite,
+              transfer.minCutoffHz.isFinite, transfer.beta.isFinite, ["relative", "absolute", "screen"].contains(mode),
+              mode == "screen" || (0...1).contains(input.x) && (0...1).contains(input.y) else {
+            motors.removeValue(forKey: binding.id)
+            return nil
+        }
+        let relative = mode == "relative"
+        let raw = mode == "screen" ? input : CGPoint(x: transfer.mirrorX ? 1 - input.x : input.x, y: 1 - input.y)
+        let maxStep = max(0.5, min(140, transfer.maxStepPt))
+        guard var motor = motors[binding.id], now - motor.timeMs <= 100 else {
+            let observedSpan = frame.hand.map { hypot($0.indexTip.x - $0.wrist.x, $0.indexTip.y - $0.wrist.y) }
+            let handSpan = frame.normalizedHandSpan ?? observedSpan ?? 0.20
+            let span = handSpan.isFinite && handSpan >= 0.05 && handSpan <= 0.65 ? handSpan : 0.20
+            guard let cursor = visibleCursor, cursor.x.isFinite, cursor.y.isFinite, bounds.contains(cursor) else { return nil }
+            motors[binding.id] = Motor(raw: raw, filtered: raw, cursor: cursor, rest: raw,
+                                       restSinceMs: now, timeMs: now, handSpan: span,
+                                       history: [SpatialSample(timeMs: now, point: cursor, stable: true)])
+            if binding.targetAction == "overlay.ink_stroke" {
+                return DirectPlaneAction(actionID: binding.targetAction, phase: "begin", payload: .vec2(cursor),
+                                         bindingID: binding.id)
+            }
+            return nil
         }
 
-        func alpha(_ cutoffHz: Double) -> Double {
-            let tau = 1.0 / (2.0 * Double.pi * max(1e-4, cutoffHz))
-            return 1.0 / (1.0 + tau / max(1e-6, dtSec))
+        let dt = (now - motor.timeMs) / 1000
+        guard dt > 0 else { return nil }
+        let span = mode == "screen" ? Double(min(bounds.width, bounds.height)) : motor.handSpan
+        let rawDX = (raw.x - motor.raw.x) / span
+        let rawDY = (raw.y - motor.raw.y) / span
+        // Reject isolated tracking jumps before any velocity calculation enters the filter.
+        guard hypot(rawDX, rawDY) <= min(0.42, max(0.09, 8 * dt)) else { return nil }
+
+        let precision = 0.35 * Double(bounds.width)
+        let distance = hypot(raw.x - motor.rest.x, raw.y - motor.rest.y) / span
+        let floor = max(0.5, transfer.stillnessRadiusPt) / precision
+        let sigma = max(floor / 2, sqrt(motor.variance / 2))
+        let still = distance <= 2 * sigma
+        let wasLocked = motor.locked
+        if wasLocked {
+            motor.locked = distance <= 4 * sigma
+        } else if still {
+            motor.variance = 0.9 * motor.variance + 0.1 * distance * distance
+            motor.locked = now - motor.restSinceMs >= 80
+        } else {
+            motor.rest = raw
+            motor.restSinceMs = now
         }
 
-        let aD = alpha(1.0)
-        let dx = aD * vx + (1.0 - aD) * Double(state.velocity.x)
-        let dy = aD * vy + (1.0 - aD) * Double(state.velocity.y)
-        state.velocity = CGPoint(x: dx, y: dy)
+        let previous = motor.cursor
+        motor.raw = raw
+        motor.timeMs = now
+        if motor.locked || wasLocked || still {
+            // Clearing position and velocity residue prevents post-lock drift or a jump at unlock.
+            motor.filtered = raw
+            motor.velocity = .zero
+            if wasLocked && !motor.locked {
+                motor.rest = raw
+                motor.restSinceMs = now
+            }
+        } else {
+            func alpha(_ hz: Double) -> Double {
+                let weight = 2 * Double.pi * max(0.05, hz) * dt
+                return weight / (1 + weight)
+            }
+            let derivative = alpha(1)
+            motor.velocity.x += derivative * (rawDX / dt - motor.velocity.x)
+            motor.velocity.y += derivative * (rawDY / dt - motor.velocity.y)
+            let speed = hypot(motor.velocity.x, motor.velocity.y)
+            let a = alpha(transfer.minCutoffHz + max(0, transfer.beta) * speed * 100)
+            let delta = CGPoint(x: a * (raw.x - motor.filtered.x), y: a * (raw.y - motor.filtered.y))
+            motor.filtered.x += delta.x
+            motor.filtered.y += delta.y
+            let next: CGPoint
+            if relative {
+                let ramp = min(1, max(0, (speed - 0.12) / 0.65))
+                let acceleration = binding.targetAction == "overlay.ink_stroke"
+                    ? min(0.10, max(0, transfer.acceleration)) : max(0, transfer.acceleration)
+                let gain = precision * (1 + 6 * acceleration * ramp * ramp * (3 - 2 * ramp))
+                let scale = gain * min(8, transfer.gain) / span
+                next = CGPoint(x: previous.x + scale * delta.x, y: previous.y + scale * delta.y)
+            } else if mode == "absolute" {
+                let filtered = motor.filtered
+                let normalized = CGPoint(x: transfer.mirrorX ? 1 - filtered.x : filtered.x, y: 1 - filtered.y)
+                next = Self.mapNormalizedToScreen(normalized, screenBounds: bounds, transfer: transfer)
+            } else {
+                next = motor.filtered
+            }
+            let x = next.x - previous.x
+            let y = next.y - previous.y
+            let scale = min(1, maxStep / max(maxStep, hypot(x, y)))
+            motor.cursor = Self.clamp(CGPoint(x: previous.x + scale * x, y: previous.y + scale * y), to: bounds)
+        }
 
-        let speed = hypot(dx, dy)
-        let a = alpha(minCutoffHz + beta * speed)
-        let out = CGPoint(
-            x: a * Double(point.x) + (1.0 - a) * Double(state.filtered.x),
-            y: a * Double(point.y) + (1.0 - a) * Double(state.filtered.y)
-        )
-        state.filtered = out
-        filtersByBinding[bindingID] = state
-        return out
+        motor.history.removeAll { now - $0.timeMs > 500 }
+        if motor.history.count >= 128 { motor.history.removeFirst(motor.history.count - 127) }
+        motor.history.append(SpatialSample(timeMs: now, point: motor.cursor, stable: still || motor.locked))
+        motors[binding.id] = motor
+        guard motor.cursor != previous else { return nil }
+        return DirectPlaneAction(actionID: binding.targetAction, phase: "move",
+                                 payload: .vec2(motor.cursor), bindingID: binding.id)
+    }
+
+    private static func clamp(_ point: CGPoint, to bounds: CGRect) -> CGPoint {
+        CGPoint(x: min(bounds.maxX.nextDown, max(bounds.minX, point.x)),
+                y: min(bounds.maxY.nextDown, max(bounds.minY, point.y)))
     }
 }

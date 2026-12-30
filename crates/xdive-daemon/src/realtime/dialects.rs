@@ -12,18 +12,21 @@
 
 use super::transport::{
     AudioChunk, AudioRing, CircuitBreaker, CredentialProvider, LatestFrameMailbox, LiveToolSpec,
-    LiveUsageDelta, RealtimeEvent, RealtimeEventReceiver, RealtimeSessionMetrics,
+    LiveUsageDelta, OmniAudio, OmniInputLifetime, OmniSessionScope, OmniUnit,
+    RealtimeEvent, RealtimeEventReceiver, RealtimeSessionMetrics,
     RealtimeTransport, ToolCallDedup, TransportAdapterDescriptor, TransportCatalog,
     TransportError, TransportRegistry, TxWakeup, VideoFrame,
 };
 use super::ws_client::{
-    base64_decode, base64_encode, connect_ws_cancellable, read_server_ws_frame, spawn_tls_io_actor,
-    ClientWsStream, ControlCmd, Pattern60Sender, Pattern60WriterConfig, WsMessage,
+    base64_decode, base64_encode, connect_ws_cancellable, connect_ws_scoped, read_server_ws_frame,
+    spawn_tls_io_actor, ClientWsStream, ControlCmd, Pattern60Sender, Pattern60WriterConfig, WsMessage,
+    WsUrl,
 };
 use crate::voice::clause_fsm::TurnCancelToken;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::io;
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
@@ -34,6 +37,8 @@ use std::time::{Duration, Instant};
 // ---------------------------------------------------------------------------
 
 pub trait DialectCodec: Send + Sync {
+    fn uses_omni_units(&self) -> bool { false }
+
     fn setup_message(
         &self,
         desc: &TransportAdapterDescriptor,
@@ -1001,6 +1006,458 @@ impl DialectCodec for GeminiInteractionsDialect {
     }
 }
 
+/// OpenBMB/llama.cpp-omni de250a94, direct /backend FC duplex protocol.
+pub struct LlamaCppOmniFcDialect;
+
+impl DialectCodec for LlamaCppOmniFcDialect {
+    fn uses_omni_units(&self) -> bool {
+        true
+    }
+
+    fn setup_message(
+        &self,
+        _desc: &TransportAdapterDescriptor,
+        system_prompt: &str,
+        tools: &[LiveToolSpec],
+        _resume_handle: Option<&str>,
+    ) -> Value {
+        let tools: Vec<_> = tools.iter().map(|tool| json!({
+            "type": "function",
+            "function": {
+                "name": tool.name, "description": tool.description, "parameters": tool.parameters
+            }
+        })).collect();
+        json!({
+            "type": "session.init",
+            "payload": {
+                "mode": "full_duplex",
+                "fc_duplex": true,
+                "input_mode": "omni",
+                "generate_audio": true,
+                "system": { "segments": [{"kind": "text", "text": system_prompt}], "tools": tools },
+                "config": { "decoding_policy": "constrained_decoding", "keep_output": false }
+            }
+        })
+    }
+
+    fn encode_audio(&self, _: &TransportAdapterDescriptor, _: &AudioChunk) -> Option<String> {
+        None
+    }
+    fn encode_video(&self, _: &TransportAdapterDescriptor, _: &VideoFrame) -> Option<String> {
+        None
+    }
+    fn encode_text(&self, _: &TransportAdapterDescriptor, _: &str) -> Option<String> {
+        None
+    }
+    fn encode_tool_result(
+        &self,
+        _: &TransportAdapterDescriptor,
+        _: &str,
+        _: &str,
+        _: &Value,
+        _: bool,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    fn encode_cancel(&self, _: &TransportAdapterDescriptor, _: Option<&str>) -> Option<String> {
+        None
+    }
+    fn build_keepalive(&self, _: &TransportAdapterDescriptor) -> Option<String> {
+        None
+    }
+    fn decode_text(
+        &self,
+        _: &TransportAdapterDescriptor,
+        _: &str,
+        _: &mut DialectDecodeState,
+    ) -> Vec<RealtimeEvent> {
+        Vec::new()
+    }
+}
+
+const FC_SAMPLES_PER_UNIT: usize = 16_000;
+const FC_MAX_JPEG_BYTES: usize = 4 * 1024 * 1024;
+const FC_MAX_OUTSTANDING_CALLS: usize = 32;
+
+fn fc_input_error(message: &str) -> TransportError {
+    TransportError::permanent(
+        "E_OMNI_INPUT",
+        message,
+        "Supply one aligned and masked omni unit",
+    )
+}
+
+fn fc_append(input_id: &str, unit: &OmniUnit) -> Result<String, TransportError> {
+    let [frame] = unit.masked_jpegs.as_slice() else {
+        return Err(fc_input_error(
+            "an omni unit requires exactly one masked JPEG",
+        ));
+    };
+    let jpeg = &frame.jpeg_bytes;
+    if frame.mime_type != "image/jpeg"
+        || jpeg.len() <= 4
+        || jpeg.len() > FC_MAX_JPEG_BYTES
+        || !jpeg.starts_with(&[0xff, 0xd8])
+        || !jpeg.ends_with(&[0xff, 0xd9])
+    {
+        return Err(fc_input_error("invalid or oversized omni JPEG"));
+    }
+    let pcm = match &unit.audio {
+        Some(OmniAudio::MicAbsent) => vec![0; FC_SAMPLES_PER_UNIT * size_of::<f32>()],
+        Some(OmniAudio::Captured(chunk))
+            if chunk.sample_rate_hz == 16_000
+                && chunk.pcm16_le.len() == FC_SAMPLES_PER_UNIT * size_of::<i16>() =>
+        {
+            chunk
+                .pcm16_le
+                .chunks_exact(2)
+                .flat_map(|sample| {
+                    (f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0).to_le_bytes()
+                })
+                .collect()
+        }
+        _ => return Err(fc_input_error(
+            "an omni unit requires one second of 16 kHz mono PCM or an explicit mic-absent marker",
+        )),
+    };
+    Ok(json!({
+        "type": "input.append",
+        "input": { "input_id": input_id, "audio": base64_encode(&pcm), "video_frames": [base64_encode(jpeg)] }
+    }).to_string())
+}
+
+fn fc_tools(tools: &[LiveToolSpec]) -> Result<Vec<LiveToolSpec>, TransportError> {
+    let mut names = BTreeSet::new();
+    tools
+        .iter()
+        .map(|tool| {
+            let mut tool = tool.clone();
+            if tool.mutates_ui
+                || tool.name.is_empty()
+                || !names.insert(tool.name.clone())
+                || tool.parameters["type"] != "object"
+                || !tool.parameters["properties"].is_object()
+            {
+                return Err(TransportError::permanent(
+                    "E_OMNI_TOOL",
+                    "invalid or mutating omni tool declaration",
+                    "Pass only trusted observation and proposal tools with object schemas",
+                ));
+            }
+            tool.parameters["additionalProperties"] = json!(false);
+            Ok(tool)
+        })
+        .collect()
+}
+
+struct FcUnit {
+    id: String,
+    index: u64,
+    lifetime: OmniInputLifetime,
+    sent: bool,
+    started: bool,
+    calls: Vec<(String, String, Value)>,
+}
+
+struct FcResultRoute {
+    wire_id: String,
+    name: String,
+    lifetime: OmniInputLifetime,
+}
+
+struct FcPending {
+    id: String,
+    lifetime: OmniInputLifetime,
+    payload: String,
+}
+
+#[derive(Default)]
+struct FcCorrelation {
+    session_id: Option<String>,
+    next_index: u64,
+    last_call_index: Option<u64>,
+    in_flight: Option<FcUnit>,
+    latest_pending: Option<FcPending>,
+    last_committed: Option<FcUnit>,
+    results: HashMap<String, FcResultRoute>,
+}
+
+struct FcSession {
+    socket: TcpStream,
+    cancel: TurnCancelToken,
+    tools: Vec<LiveToolSpec>,
+    correlation: FcCorrelation,
+    closed: bool,
+}
+
+impl FcSession {
+    fn live(&self) -> bool {
+        !self.closed && !self.cancel.is_cancelled()
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.correlation = FcCorrelation::default();
+        let _ = self.socket.shutdown(Shutdown::Both);
+    }
+
+    fn read(&mut self, raw: &str) -> Vec<RealtimeEvent> {
+        if !self.live() {
+            self.close();
+            return Vec::new();
+        }
+        if let Some(events) = self.decode(raw) {
+            return events;
+        }
+        self.close();
+        vec![RealtimeEvent::Error {
+            code: "E_OMNI_PROTOCOL".into(),
+            message: "Invalid or uncorrelated FC unit; session discarded".into(),
+            retryable: false,
+            fatal: true,
+        }]
+    }
+
+    fn decode(&mut self, raw: &str) -> Option<Vec<RealtimeEvent>> {
+        let event: Value = serde_json::from_str(raw).ok()?;
+        let kind = event["type"].as_str()?;
+        let state = &mut self.correlation;
+        if kind == "session.closed" {
+            self.close();
+            return Some(vec![RealtimeEvent::Closed {
+                code: 1000,
+                reason: "omni session closed".into(),
+            }]);
+        }
+        if kind == "session.created" {
+            let id = event["session_id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 128)?;
+            let config = &event["session_config"];
+            if state.session_id.is_some()
+                || event["mode"] != "full_duplex"
+                || config["input_mode"] != "omni"
+                || config["decoding_policy"] != "constrained_decoding"
+                || config["unit_policy"]["unit_sec"].as_f64() != Some(1.0)
+            {
+                return None;
+            }
+            state.session_id = Some(id.to_owned());
+            return Some(vec![RealtimeEvent::SessionReady {
+                session_ref: Some(id.into()),
+                resumed: false,
+            }]);
+        }
+        let session = state.session_id.as_deref()?;
+        if event
+            .get("session_id")
+            .is_some_and(|id| id.as_str() != Some(session))
+        {
+            return None;
+        }
+        let mut events = Vec::new();
+        // These events provide metrics or non-spoken traces, never actions or audio.
+        match kind {
+            "response.unit.metrics"
+            | "response.warning"
+            | "response.think.begin"
+            | "response.think.delta"
+            | "response.think.end"
+            | "response.non_spoken.end"
+            | "response.tool_call.begin"
+            | "response.tool_call.delta" => return Some(events),
+            _ => {}
+        }
+        let index = event["unit_index"].as_u64()?;
+        // The pinned server can deliver TTS for the previous unit after its commit.
+        let late_speech = kind == "response.spoken.delta"
+            && state
+                .last_committed
+                .as_ref()
+                .is_some_and(|unit| unit.index == index)
+            && event.get("audio").is_some();
+        let unit = if late_speech {
+            state.last_committed.as_mut()?
+        } else {
+            state.in_flight.as_mut()?
+        };
+        if unit.index != index
+            || !unit.lifetime.is_current()
+            || event
+                .get("input_id")
+                .is_some_and(|id| id.as_str() != Some(&unit.id))
+        {
+            return None;
+        }
+        if kind == "response.unit.started" {
+            if !unit.sent || unit.started || event["input_id"].as_str() != Some(&unit.id) {
+                return None;
+            }
+            unit.started = true;
+            return Some(events);
+        }
+        if !unit.started {
+            return None;
+        }
+        match kind {
+            "response.tool_call.done" => {
+                let id = event["tool_call_id"].as_str()?;
+                let seq: u64 = id.strip_prefix("fc_call_")?.parse().ok()?;
+                if id != format!("fc_call_{seq:06}")
+                    || state.last_call_index.is_some_and(|last| seq <= last)
+                    || event.get("error").is_some()
+                    || unit.calls.len() + state.results.len() >= FC_MAX_OUTSTANDING_CALLS
+                {
+                    return None;
+                }
+                let name = event["call"]["name"].as_str()?;
+                let tool = self.tools.iter().find(|tool| tool.name == name)?;
+                let args = event["call"]["arguments"].as_object()?;
+                if args
+                    .keys()
+                    .any(|key| tool.parameters["properties"].get(key).is_none())
+                    || tool.parameters["required"]
+                        .as_array()
+                        .is_some_and(|required| {
+                            required
+                                .iter()
+                                .any(|key| key.as_str().is_none_or(|key| !args.contains_key(key)))
+                        })
+                {
+                    return None;
+                }
+                state.last_call_index = Some(seq);
+                unit.calls
+                    .push((id.into(), name.into(), Value::Object(args.clone())));
+            }
+            "response.unit.committed" => {
+                let mut committed = state.in_flight.take()?;
+                state.next_index = index.checked_add(1)?;
+                for (wire_id, name, args) in committed.calls.drain(..) {
+                    let call_id = format!("{}/{wire_id}", committed.id);
+                    state.results.insert(
+                        call_id.clone(),
+                        FcResultRoute {
+                            wire_id,
+                            name: name.clone(),
+                            lifetime: committed.lifetime.clone(),
+                        },
+                    );
+                    events.push(RealtimeEvent::ToolCall {
+                        call_id,
+                        name,
+                        args,
+                    });
+                }
+                state.last_committed = Some(committed);
+            }
+            "response.spoken.delta" => {
+                if let Some(audio) = event.get("audio") {
+                    let raw = audio.as_str()?;
+                    let bytes = base64_decode(raw).ok()?;
+                    let rate = event["sample_rate"].as_u64()?;
+                    if !(8_000..=48_000).contains(&rate)
+                        || bytes.is_empty()
+                        || bytes.len() % 4 != 0
+                        || base64_encode(&bytes) != raw
+                    {
+                        return None;
+                    }
+                    let mut pcm = Vec::with_capacity(bytes.len() / 2);
+                    for sample in bytes.chunks_exact(4) {
+                        let sample = f32::from_le_bytes(sample.try_into().ok()?);
+                        if !sample.is_finite() {
+                            return None;
+                        }
+                        pcm.extend_from_slice(
+                            &((sample * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes(),
+                        );
+                    }
+                    events.push(RealtimeEvent::AudioOut {
+                        pcm16_le: pcm,
+                        sample_rate_hz: rate as u32,
+                    });
+                } else {
+                    for step in event["steps"].as_array()? {
+                        if step["kind"] != "text" {
+                            return None;
+                        }
+                        events.push(RealtimeEvent::TranscriptOut {
+                            text: step["text"].as_str()?.into(),
+                            is_final: false,
+                        });
+                    }
+                }
+            }
+            "response.spoken.end" if event["reason"] == "turn_eos" => {
+                events.push(RealtimeEvent::TurnComplete)
+            }
+            "response.spoken.end" => {}
+            _ => return None,
+        }
+        Some(events)
+    }
+}
+
+struct FcReadGuard(Option<Arc<Mutex<FcSession>>>);
+
+impl Drop for FcReadGuard {
+    fn drop(&mut self) {
+        if let Some(fc) = &self.0 {
+            fc.lock().unwrap_or_else(|e| e.into_inner()).close();
+        }
+    }
+}
+
+fn fc_enqueue(
+    scope: &Arc<Mutex<FcSession>>,
+    state: &mut FcSession,
+    writer: &Pattern60Sender,
+    next: FcPending,
+) -> Result<(), TransportError> {
+    let FcPending {
+        id,
+        lifetime,
+        payload,
+    } = next;
+    state.correlation.in_flight = Some(FcUnit {
+        id: id.clone(),
+        index: state.correlation.next_index,
+        lifetime,
+        sent: false,
+        started: false,
+        calls: Vec::new(),
+    });
+    let scope = Arc::clone(scope);
+    let queued = writer.send_control(ControlCmd::ScopedText(
+        payload,
+        Box::new(move || {
+            let mut state = scope.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.live() {
+                return false;
+            }
+            let Some(unit) = state
+                .correlation
+                .in_flight
+                .as_mut()
+                .filter(|unit| unit.id == id)
+            else {
+                return false;
+            };
+            if !unit.lifetime.is_current() {
+                state.close();
+                return false;
+            }
+            unit.sent = true;
+            true
+        }),
+    ));
+    if queued.is_err() {
+        state.correlation.in_flight = None;
+    }
+    queued
+}
+
 // ---------------------------------------------------------------------------
 // Generic WebSocket RealtimeTransport Wrapper (Pattern 60 + 61 + 62 + Rotation)
 // ---------------------------------------------------------------------------
@@ -1018,10 +1475,41 @@ struct WsTransportState {
     typed: AtomicBool,
     /// The answer that came last, by its name.
     last: Mutex<Option<String>>,
+    fc: Option<Arc<Mutex<FcSession>>>,
 }
 
 impl WsTransportState {
+    fn setup_command(&self, payload: String) -> ControlCmd {
+        let Some(fc) = &self.fc else { return ControlCmd::Text(payload) };
+        let fc = Arc::clone(fc);
+        ControlCmd::ScopedText(payload, Box::new(move || {
+            fc.lock().unwrap_or_else(|e| e.into_inner()).live()
+        }))
+    }
+
+    fn close_fc(&self) {
+        if let Some(fc) = &self.fc {
+            fc.lock().unwrap_or_else(|e| e.into_inner()).close();
+        }
+    }
+
     fn read(&self, codec: &dyn DialectCodec, desc: &TransportAdapterDescriptor, raw: &str, state: &mut DialectDecodeState) -> Vec<RealtimeEvent> {
+        if let Some(fc) = &self.fc {
+            let mut state = fc.lock().unwrap_or_else(|e| e.into_inner());
+            let events = state.read(raw);
+            if state.correlation.in_flight.is_none() {
+                if let Some(next) = state.correlation.latest_pending.take().filter(|next| next.lifetime.is_current()) {
+                    let sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
+                    let queued = sender.as_ref().ok_or_else(fc_closed)
+                        .and_then(|writer| fc_enqueue(fc, &mut state, writer, next));
+                    if queued.is_err() {
+                        state.close();
+                        return vec![RealtimeEvent::Closed { code: 1011, reason: "omni writer unavailable".into() }];
+                    }
+                }
+            }
+            return events;
+        }
         if let Some(at) = self.hush.lock().unwrap_or_else(|e| e.into_inner()).take() {
             state.hush(at);
         }
@@ -1055,6 +1543,7 @@ pub struct WsRealtimeTransport {
     metrics: Arc<RealtimeSessionMetrics>,
     inner: Mutex<Option<Arc<WsTransportState>>>,
     connected: AtomicBool,
+    omni_connect: Mutex<()>,
 }
 
 impl WsRealtimeTransport {
@@ -1070,6 +1559,7 @@ impl WsRealtimeTransport {
             metrics: Arc::new(RealtimeSessionMetrics::default()),
             inner: Mutex::new(None),
             connected: AtomicBool::new(false),
+            omni_connect: Mutex::new(()),
         }
     }
 
@@ -1100,35 +1590,61 @@ impl WsRealtimeTransport {
             video_encoder: Arc::new(move |frame| codec_v.encode_video(&desc_v, frame)),
         }
     }
-}
-
-impl RealtimeTransport for WsRealtimeTransport {
-    fn adapter_id(&self) -> &str {
-        &self.desc.id
-    }
-
-    fn descriptor(&self) -> &TransportAdapterDescriptor {
-        &self.desc
-    }
-
-    fn connect(
+    fn connect_session(
         &self,
+        scope: OmniSessionScope,
         system_prompt: &str,
         tools: &[LiveToolSpec],
         creds: Arc<dyn CredentialProvider>,
         cancel: TurnCancelToken,
     ) -> Result<RealtimeEventReceiver, TransportError> {
+        let omni = self.codec.uses_omni_units();
+        let _connect = omni.then(|| self.omni_connect.lock().unwrap_or_else(|e| e.into_inner()));
         let url = self.desc.resolve_ws_url()?;
+        let loopback_only = if omni {
+            let parsed = WsUrl::parse(&url)?;
+            let allowed = match &scope {
+                OmniSessionScope::LocalOnly => parsed.private_loopback(),
+                OmniSessionScope::Cloud { endpoint } => parsed.is_tls && *endpoint == url,
+            };
+            if !allowed || parsed.path_and_query != "/backend" {
+                return Err(TransportError::permanent(
+                    "E_OMNI_SCOPE", "FC requires an authorized /backend endpoint", "Use private loopback or grant this exact TLS endpoint",
+                ));
+            }
+            self.close(1000, "omni session replaced");
+            matches!(scope, OmniSessionScope::LocalOnly)
+        } else {
+            false
+        };
+        let scoped_tools = omni.then(|| fc_tools(tools)).transpose()?;
+        let tools = scoped_tools.as_deref().unwrap_or(tools);
         let headers = build_auth_headers(&self.desc, &creds)?;
-        let ws = connect_ws_cancellable(&url, &headers, Duration::from_secs(5), &cancel)?;
+        let ws = connect_ws_scoped(&url, &headers, Duration::from_secs(5), &cancel, loopback_only)?;
         let (ev_tx, ev_rx) = mpsc::channel::<RealtimeEvent>();
 
         let setup_json = self
             .codec
             .setup_message(&self.desc, system_prompt, tools, None)
             .to_string();
-        let max_frame_bytes = self.desc.endpoint.max_frame_bytes.max(1024 * 1024);
+        let max_frame_bytes = if omni {
+            self.desc.endpoint.max_frame_bytes.clamp(1024 * 1024, 8 * 1024 * 1024)
+        } else {
+            self.desc.endpoint.max_frame_bytes.max(1024 * 1024)
+        };
         let dedup_cap = self.desc.tool_policy.idempotency_cache_size.max(16);
+        let fc = if omni {
+            let socket = match &ws {
+                ClientWsStream::Plain { reader, .. } => reader,
+                ClientWsStream::Tls(tls) => &tls.sock,
+            }.try_clone().map_err(|_| TransportError::transient("E_WS_IO", "could not guard the omni socket", "Reconnect"))?;
+            Some(Arc::new(Mutex::new(FcSession {
+                socket, cancel: cancel.clone(), tools: tools.to_vec(),
+                correlation: FcCorrelation::default(), closed: false,
+            })))
+        } else {
+            None
+        };
 
         let st = Arc::new(WsTransportState {
             sender: Mutex::new(None),
@@ -1140,6 +1656,7 @@ impl RealtimeTransport for WsRealtimeTransport {
             hush: Mutex::new(None),
             typed: AtomicBool::new(false),
             last: Mutex::default(),
+            fc,
         });
 
         let desc_rd = self.desc.clone();
@@ -1147,6 +1664,7 @@ impl RealtimeTransport for WsRealtimeTransport {
         let metrics_rd = Arc::clone(&self.metrics);
         let st_rd = Arc::clone(&st);
         let breaker_rd = Arc::clone(&self.breaker);
+        let fc_guard = FcReadGuard(st.fc.clone());
 
         let sender = match ws {
             ClientWsStream::Plain { mut reader, writer } => {
@@ -1155,7 +1673,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                     self.writer_cfg(),
                     Arc::clone(&self.metrics),
                 );
-                let _ = p60.send_control(ControlCmd::Text(setup_json));
+                p60.send_control(st.setup_command(setup_json))?;
 
                 let ev_tx_bg = ev_tx.clone();
                 let cancel_bg = cancel.clone();
@@ -1166,6 +1684,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                 thread::Builder::new()
                     .name(format!("xdive-rt-rx-{}", desc_rd.id))
                     .spawn(move || {
+                        let _fc_guard = fc_guard;
                         let mut dstate = DialectDecodeState::default();
                         let mut frag_opcode = None;
                         let mut frag_buf = Vec::new();
@@ -1183,7 +1702,9 @@ impl RealtimeTransport for WsRealtimeTransport {
                                     let _ = ctrl_tx_swap.try_send(ControlCmd::Pong(p));
                                 }
                                 Ok(Some(WsMessage::Pong(_))) => continue,
-                                Ok(Some(WsMessage::Close(code, reason))) => {
+                                Ok(Some(WsMessage::Close(code, mut reason))) => {
+                                    st_rd.close_fc();
+                                    if st_rd.fc.is_some() { reason = "omni socket closed".into(); }
                                     let _ = ev_tx_bg.send(RealtimeEvent::Closed { code, reason });
                                     break;
                                 }
@@ -1238,6 +1759,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                                 }
                                 Ok(Some(WsMessage::Binary(_))) => {}
                                 Ok(None) => {
+                                    st_rd.close_fc();
                                     let _ = ev_tx_bg.send(RealtimeEvent::Closed {
                                         code: 1006,
                                         reason: "eof".to_string(),
@@ -1248,6 +1770,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                                     if e.kind() == io::ErrorKind::WouldBlock
                                         || e.kind() == io::ErrorKind::TimedOut => {}
                                 Err(e) => {
+                                    st_rd.close_fc();
                                     breaker_rd.record_failure(&TransportError::transient(
                                         "E_WS_IO",
                                         e.to_string(),
@@ -1291,12 +1814,16 @@ impl RealtimeTransport for WsRealtimeTransport {
                     self.writer_cfg(),
                     max_frame_bytes,
                     Arc::clone(&self.metrics),
+                    omni.then(|| cancel.clone()),
                     Box::new(move |msg| {
+                        let _fc_guard = &fc_guard;
                         if cancel.is_cancelled() || !st_cb.connected.load(Ordering::Acquire) {
                             return false;
                         }
                         match msg {
-                            WsMessage::Close(code, reason) => {
+                            WsMessage::Close(code, mut reason) => {
+                                st_cb.close_fc();
+                                if st_cb.fc.is_some() { reason = "omni socket closed".into(); }
                                 let _ = ev_tx_bg.send(RealtimeEvent::Closed { code, reason });
                                 st_cb.connected.store(false, Ordering::Release);
                                 false
@@ -1390,7 +1917,7 @@ impl RealtimeTransport for WsRealtimeTransport {
                 })?;
                 let _ = ctrl_slot.set(p60.control_tx_clone_helper());
                 let _ = ring_slot.set(Arc::clone(&p60.audio_ring));
-                let _ = p60.send_control(ControlCmd::Text(setup_json));
+                p60.send_control(st.setup_command(setup_json))?;
                 p60
             }
         };
@@ -1403,6 +1930,88 @@ impl RealtimeTransport for WsRealtimeTransport {
         }
         self.connected.store(true, Ordering::Release);
         Ok(ev_rx)
+    }
+}
+
+impl RealtimeTransport for WsRealtimeTransport {
+    fn adapter_id(&self) -> &str {
+        &self.desc.id
+    }
+
+    fn descriptor(&self) -> &TransportAdapterDescriptor {
+        &self.desc
+    }
+
+    fn connect(
+        &self,
+        system_prompt: &str,
+        tools: &[LiveToolSpec],
+        creds: Arc<dyn CredentialProvider>,
+        cancel: TurnCancelToken,
+    ) -> Result<RealtimeEventReceiver, TransportError> {
+        // The legacy session dispatches tools directly. FC proposal handlers
+        // must be passed explicitly through the aligned session boundary.
+        let tools = if self.codec.uses_omni_units() { &[] } else { tools };
+        self.connect_session(OmniSessionScope::LocalOnly, system_prompt, tools, creds, cancel)
+    }
+
+    fn connect_omni(
+        &self,
+        scope: OmniSessionScope,
+        system_prompt: &str,
+        tools: &[LiveToolSpec],
+        creds: Arc<dyn CredentialProvider>,
+        cancel: TurnCancelToken,
+    ) -> Result<RealtimeEventReceiver, TransportError> {
+        if !self.codec.uses_omni_units() {
+            return Err(TransportError::permanent(
+                "E_OMNI_UNSUPPORTED",
+                "aligned media is unsupported",
+                "Select a qualified omni route",
+            ));
+        }
+        self.connect_session(scope, system_prompt, tools, creds, cancel)
+    }
+
+    fn try_send_omni_unit(&self, unit: OmniUnit) -> Result<(), TransportError> {
+        static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
+        let id = format!("xdive_{}", NEXT_INPUT.fetch_add(1, Ordering::Relaxed));
+        let lifetime = unit.lifetime();
+        if !lifetime.is_current() {
+            return Err(TransportError::cancelled());
+        }
+        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner())
+            .clone().ok_or_else(fc_closed)?;
+        let fc = st
+            .fc
+            .as_ref()
+            .ok_or_else(|| fc_input_error("route does not accept aligned omni units"))?;
+        {
+            let state = fc.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.live() { return Err(fc_closed()); }
+            if state.correlation.session_id.is_none() {
+                return Err(TransportError::transient(
+                    "E_OMNI_NOT_READY",
+                    "omni setup has not been acknowledged",
+                    "Wait for SessionReady",
+                ));
+            }
+        }
+        let payload = fc_append(&id, &unit)?;
+        let mut state = fc.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.live() || !lifetime.is_current() { return Err(TransportError::cancelled()); }
+        let next = FcPending {
+            id,
+            lifetime,
+            payload,
+        };
+        if state.correlation.in_flight.is_some() {
+            state.correlation.latest_pending = Some(next);
+            return Ok(());
+        }
+        let sender = st.sender.lock().unwrap_or_else(|e| e.into_inner());
+        let writer = sender.as_ref().ok_or_else(fc_closed)?;
+        fc_enqueue(fc, &mut state, writer, next)
     }
 
     fn wait_for_audio_space(&self, timeout: Duration) -> bool {
@@ -1417,6 +2026,10 @@ impl RealtimeTransport for WsRealtimeTransport {
     }
 
     fn discard_revoked_input(&self) {
+        if self.codec.uses_omni_units() {
+            self.close(1000, "omni input revoked");
+            return;
+        }
         let state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = state.as_ref() {
             let sender = st.sender.lock().unwrap_or_else(|e| e.into_inner());
@@ -1427,6 +2040,9 @@ impl RealtimeTransport for WsRealtimeTransport {
     }
 
     fn try_send_audio(&self, chunk: AudioChunk) -> Result<(), TransportError> {
+        if self.codec.uses_omni_units() {
+            return Err(fc_input_error("independent audio is unsupported"));
+        }
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let st = g.as_ref().ok_or_else(|| {
             TransportError::transient("E_NOT_CONNECTED", "transport not connected", "Call connect()")
@@ -1439,6 +2055,7 @@ impl RealtimeTransport for WsRealtimeTransport {
     }
 
     fn offer_frame(&self, frame: VideoFrame) -> bool {
+        if self.codec.uses_omni_units() { return false; }
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(st) = g.as_ref() else { return false };
         let sg = st.sender.lock().unwrap_or_else(|e| e.into_inner());
@@ -1447,6 +2064,9 @@ impl RealtimeTransport for WsRealtimeTransport {
     }
 
     fn send_text(&self, text: &str) -> Result<(), TransportError> {
+        if self.codec.uses_omni_units() {
+            return Err(fc_input_error("independent text is unsupported"));
+        }
         let Some(payload) = self.codec.encode_text(&self.desc, text) else {
             return Ok(());
         };
@@ -1473,6 +2093,30 @@ impl RealtimeTransport for WsRealtimeTransport {
         let st = g.as_ref().ok_or_else(|| {
             TransportError::transient("E_NOT_CONNECTED", "transport not connected", "Call connect()")
         })?;
+        if let Some(fc) = &st.fc {
+            let mut state = fc.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.live() { return Err(fc_closed()); }
+            let route = state.correlation.results.get(call_id)
+                .filter(|route| route.name == name && route.lifetime.is_current())
+                .ok_or_else(|| fc_input_error("no current committed omni tool call matches this result"))?;
+            // Only a receipt crosses the wire. Handler data and error text can
+            // contain private media, local paths, or unrelated content.
+            let status = if is_error || result["ok"] == false { "error" } else { "ok" };
+            let payload = json!({
+                "type": "input.tool_result",
+                "tool_call_id": route.wire_id,
+                "content": { "status": status }
+            }).to_string();
+            let lifetime = route.lifetime.clone();
+            let scope = Arc::clone(fc);
+            let sender = st.sender.lock().unwrap_or_else(|e| e.into_inner());
+            sender.as_ref().ok_or_else(fc_closed)?.send_control(ControlCmd::ScopedText(payload, Box::new(move || {
+                let state = scope.lock().unwrap_or_else(|e| e.into_inner());
+                state.live() && lifetime.is_current()
+            })))?;
+            state.correlation.results.remove(call_id);
+            return Ok(());
+        }
         st.dedup.insert(call_id, result.clone());
         let sg = st.sender.lock().unwrap_or_else(|e| e.into_inner());
         let s = sg.as_ref().ok_or_else(|| {
@@ -1486,6 +2130,10 @@ impl RealtimeTransport for WsRealtimeTransport {
 
     fn cancel_response(&self, _reason: &str) -> Result<(), TransportError> {
         self.metrics.cancelled_responses.fetch_add(1, Ordering::Relaxed);
+        if self.codec.uses_omni_units() {
+            self.close(1000, "omni interrupted");
+            return Ok(());
+        }
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(st) = g.as_ref() else { return Ok(()) };
         st.typed.store(false, Ordering::Release);
@@ -1504,6 +2152,7 @@ impl RealtimeTransport for WsRealtimeTransport {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = g.take() {
             st.connected.store(false, Ordering::Release);
+            st.close_fc();
             let mut sg = st.sender.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(s) = sg.take() {
                 let _ = s.send_control(ControlCmd::Close(code, reason.to_string()));
@@ -1513,12 +2162,33 @@ impl RealtimeTransport for WsRealtimeTransport {
     }
 
     fn is_connected(&self) -> bool {
+        if self.codec.uses_omni_units() {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            return inner.as_ref().and_then(|st| st.fc.as_ref())
+                .is_some_and(|fc| fc.lock().unwrap_or_else(|e| e.into_inner()).live());
+        }
         self.connected.load(Ordering::Acquire)
     }
 
     fn metrics(&self) -> Value {
         self.metrics.snapshot_json()
     }
+}
+
+impl Drop for WsRealtimeTransport {
+    fn drop(&mut self) {
+        if self.codec.uses_omni_units() {
+            self.close(1000, "omni transport dropped");
+        }
+    }
+}
+
+fn fc_closed() -> TransportError {
+    TransportError::transient(
+        "E_OMNI_CLOSED",
+        "omni session is closed",
+        "Open a new authorized session",
+    )
 }
 
 // Helper for Pattern60Sender to expose a cloned control sender inside `connect()`.
@@ -1828,6 +2498,10 @@ impl DialectCodec for OpenAiLiveSessionsDialect {
 
 pub fn default_transport_registry(catalog: TransportCatalog) -> TransportRegistry {
     let mut reg = TransportRegistry::new(catalog);
+    reg.register_dialect(
+        "llama_cpp_omni_fc",
+        Arc::new(|desc, cb| Arc::new(WsRealtimeTransport::new(desc, Arc::new(LlamaCppOmniFcDialect), cb))),
+    );
     reg.register_dialect(
         "local_cascade_inproc",
         Arc::new(|desc, _cb| Arc::new(LocalCascadeTransport::new(desc))),

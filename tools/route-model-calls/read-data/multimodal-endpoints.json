@@ -26,6 +26,32 @@
     }
   },
   "providers": {
+    "llama_cpp_omni_fc": {
+      "kind": "realtime_session",
+      "transport_adapter": "llama_cpp_omni_fc",
+      "session_boundary": "realtime_omni",
+      "model": "openbmb/MiniCPM-o-5_5-gguf",
+      "upstream_revision": "de250a94fbeb31711891e702b12963002bf676a7",
+      "endpoint": "ws://127.0.0.1:8080/backend",
+      "scope_default": "private_loopback",
+      "vision": true,
+      "supports_vision": true,
+      "duplex": true,
+      "tool_mode": "observation_and_reversible_proposals"
+    },
+    "splash_qwen4_omni": {
+      "kind": "resident_multimodal_control",
+      "transport_adapter": "splash_qwen4_omni",
+      "session_boundary": "realtime_omni",
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "endpoint": "http://127.0.0.1:8181",
+      "chat_path": "/v1/chat/completions",
+      "scope_default": "private_loopback",
+      "vision": true,
+      "supports_vision": true,
+      "duplex": false,
+      "tool_mode": "observation_and_reversible_proposals"
+    },
     "local_coreai_npu": {
       "kind": "litert_coreai_npu",
       "required_framework": "/System/Library/Frameworks/CoreAI.framework/Versions/A/CoreAI",

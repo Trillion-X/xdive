@@ -1,13 +1,15 @@
-//! Shared direct-plane bindings stored in `~/.xdive/compiled-bindings.json`.
+//! Saved direct-plane preferences and the daemon-owned, volatile lease table.
 
 use crate::state::{DaemonError, DaemonState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const FILE_NAME: &str = "compiled-bindings.json";
 const SCHEMA: &str = "compiled-binding.v1";
@@ -16,7 +18,7 @@ static STORE: Mutex<()> = Mutex::new(());
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct CompiledBindingTransfer {
     gain: f64,
     deadzone: f64,
@@ -26,6 +28,29 @@ struct CompiledBindingTransfer {
     beta: f64,
     fidelity: String,
     anticipate_abort_safe: bool,
+    mapping_mode: String,
+    acceleration: f64,
+    stillness_radius_pt: f64,
+    max_step_pt: f64,
+}
+
+impl Default for CompiledBindingTransfer {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            deadzone: 0.002,
+            margin_inset: 0.14,
+            mirror_x: true,
+            min_cutoff_hz: 1.4,
+            beta: 0.025,
+            fidelity: "assisted".into(),
+            anticipate_abort_safe: true,
+            mapping_mode: "relative".into(),
+            acceleration: 2.2,
+            stillness_radius_pt: 3.5,
+            max_step_pt: 140.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,13 +160,19 @@ fn apply_locked(
     let changed = match action {
         "get" => false,
         "replace" => {
-            let bindings = req.get("bindings")
-                .ok_or_else(|| DaemonError::BadRequest("bindings are required for replace".into()))?;
+            let bindings = req.get("bindings").ok_or_else(|| {
+                DaemonError::BadRequest("bindings are required for replace".into())
+            })?;
             let bindings = Vec::<CompiledBinding>::deserialize(bindings)
                 .map_err(|err| DaemonError::BadRequest(format!("invalid bindings: {err}")))?;
             let mut ids = std::collections::HashSet::new();
-            if bindings.iter().any(|binding| binding.id.trim().is_empty() || !ids.insert(&binding.id)) {
-                return Err(DaemonError::BadRequest("binding IDs must be non-empty and unique".into()));
+            if bindings
+                .iter()
+                .any(|binding| binding.id.trim().is_empty() || !ids.insert(&binding.id))
+            {
+                return Err(DaemonError::BadRequest(
+                    "binding IDs must be non-empty and unique".into(),
+                ));
             }
             let changed = bindings != doc.bindings;
             doc.bindings = bindings;
@@ -229,6 +260,520 @@ pub fn op_compiled_bindings(
     }))
 }
 
+const LEASE_SCHEMA: &str = "compiled_leases.v1";
+const LEASES_UPDATED: &str = "compiled_leases.updated";
+const MAX_LEASE_MS: u64 = 750;
+
+#[derive(Clone, Deserialize, Serialize)]
+struct CompiledLease {
+    lease_id: String,
+    epoch: u64,
+    generation: u64,
+    actor: String,
+    track: String,
+    activity_ref: String,
+    surface: String,
+    grant_revision: u64,
+    resource: String,
+    expires_ms: u64,
+    source_feature: String,
+    target_action: String,
+    phases: Vec<String>,
+    basis: Vec<String>,
+    transfer: CompiledBindingTransfer,
+    window_bundle_filter: Option<String>,
+    #[serde(default, skip_serializing)]
+    explicit_user_control: bool,
+}
+
+impl CompiledLease {
+    fn validate(&self, now_ms: u64) -> Result<(), DaemonError> {
+        for (name, value) in [
+            ("lease_id", self.lease_id.as_str()),
+            ("actor", &self.actor),
+            ("track", &self.track),
+            ("activity_ref", &self.activity_ref),
+            ("surface", &self.surface),
+            ("resource", &self.resource),
+            ("source_feature", &self.source_feature),
+            ("target_action", &self.target_action),
+            ("mapping_mode", &self.transfer.mapping_mode),
+        ] {
+            if !identifier(value) {
+                return Err(lease_request(format!(
+                    "{name} must be a nonempty identifier"
+                )));
+            }
+        }
+        if self
+            .window_bundle_filter
+            .as_deref()
+            .is_some_and(|value| !identifier(value))
+        {
+            return Err(lease_request(
+                "window_bundle_filter must be a nonempty identifier",
+            ));
+        }
+        if self.phases.is_empty() || !self.phases.iter().all(|phase| identifier(phase)) {
+            return Err(lease_request(
+                "phases must name at least one permitted phase",
+            ));
+        }
+        evidence(&self.basis)?;
+        validate_deadline(self.expires_ms, now_ms)
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.track == other.track || self.resource == other.resource
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum LeaseRequest {
+    Get,
+    Grant {
+        lease: CompiledLease,
+    },
+    Replace {
+        replaces: String,
+        lease: CompiledLease,
+    },
+    Renew {
+        epoch: u64,
+        generation: u64,
+        lease_id: String,
+        expires_ms: u64,
+        basis: Vec<String>,
+    },
+    Revoke {
+        lease_id: Option<String>,
+        track: Option<String>,
+        resource: Option<String>,
+        epoch: Option<u64>,
+        #[serde(default)]
+        all: bool,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct CompiledLeaseTable {
+    inner: Mutex<LeaseState>,
+    changed: Condvar,
+}
+
+impl CompiledLeaseTable {
+    pub(crate) fn watch_expiry(&self, state: &DaemonState, shutdown: &AtomicBool) {
+        let mut table = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        while !shutdown.load(Ordering::Acquire) {
+            if let Ok(now_ms) = host_ms() {
+                let before = table.generation;
+                table.expire(now_ms);
+                if table.generation != before {
+                    let snapshot = table.snapshot();
+                    table.publish(state, &snapshot);
+                }
+                if let Some(deadline) = table.leases.values().map(|lease| lease.expires_ms).min() {
+                    let duration = Duration::from_millis(deadline - now_ms);
+                    table = self
+                        .changed
+                        .wait_timeout(table, duration)
+                        .unwrap_or_else(|err| err.into_inner())
+                        .0;
+                    continue;
+                }
+            }
+            table = self
+                .changed
+                .wait(table)
+                .unwrap_or_else(|err| err.into_inner());
+        }
+    }
+
+    pub(crate) fn wake_on_shutdown(&self) {
+        let _table = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        self.changed.notify_one();
+    }
+}
+
+struct LeaseState {
+    epoch: u64,
+    generation: u64,
+    // Concurrent grants may share a generation. A removal is a barrier against
+    // proposals from before the invalidation, even if their lease no longer exists.
+    minimum_grant_generation: u64,
+    leases: BTreeMap<String, CompiledLease>,
+    session: Option<String>,
+}
+
+impl Default for LeaseState {
+    fn default() -> Self {
+        Self {
+            epoch: next_epoch(),
+            generation: 0,
+            minimum_grant_generation: 0,
+            leases: BTreeMap::new(),
+            session: None,
+        }
+    }
+}
+
+fn next_epoch() -> u64 {
+    static LAST_EPOCH: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let micros = now.as_micros() as u64;
+    LAST_EPOCH
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            Some(last.max(micros) + 1)
+        })
+        .expect("epoch update always returns Some")
+        .max(micros)
+        + 1
+}
+
+/// The absolute deadline uses the same host time domain as local frame capture.
+fn host_ms() -> Result<u64, DaemonError> {
+    #[cfg(target_vendor = "apple")]
+    let clock = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_vendor = "apple"))]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: time is writable for the duration of the call.
+    if unsafe { libc::clock_gettime(clock, &mut time) } != 0 {
+        return Err(DaemonError::Internal("read lease clock".into()));
+    }
+    Ok(time.tv_sec as u64 * 1_000 + time.tv_nsec as u64 / 1_000_000)
+}
+
+fn lease_request(message: impl Into<String>) -> DaemonError {
+    DaemonError::BadRequest(message.into())
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
+}
+
+fn validate_deadline(expires_ms: u64, now_ms: u64) -> Result<(), DaemonError> {
+    match expires_ms.checked_sub(now_ms) {
+        Some(1..=MAX_LEASE_MS) => Ok(()),
+        _ => Err(lease_request(
+            "expires_ms must be within the next 750 host-clock milliseconds",
+        )),
+    }
+}
+
+// A basis consists of positive observation references in source/sequence form.
+fn evidence(basis: &[String]) -> Result<BTreeMap<&str, u64>, DaemonError> {
+    if basis.is_empty() {
+        return Err(lease_request("basis must contain positive observations"));
+    }
+    let mut refs = BTreeMap::new();
+    for reference in basis {
+        let (source, sequence) = reference
+            .rsplit_once('/')
+            .filter(|(source, _)| identifier(source))
+            .and_then(|(source, sequence)| Some((source, sequence.parse::<u64>().ok()?)))
+            .ok_or_else(|| lease_request("basis entries must use source/sequence"))?;
+        if refs.insert(source, sequence).is_some() {
+            return Err(lease_request("basis sources must be unique"));
+        }
+    }
+    Ok(refs)
+}
+
+impl LeaseState {
+    fn snapshot(&self) -> Value {
+        json!({
+            "schema": LEASE_SCHEMA,
+            "epoch": self.epoch,
+            "generation": self.generation,
+            "leases": self.leases.values().collect::<Vec<_>>(),
+        })
+    }
+
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.minimum_grant_generation = self.generation;
+    }
+
+    fn expire(&mut self, now_ms: u64) {
+        let count = self.leases.len();
+        self.leases.retain(|_, lease| lease.expires_ms > now_ms);
+        if self.leases.len() != count {
+            self.invalidate();
+        }
+    }
+
+    fn new_epoch(&mut self) {
+        self.leases.clear();
+        self.epoch = next_epoch();
+        self.invalidate();
+    }
+
+    fn publish(&self, state: &DaemonState, snapshot: &Value) {
+        state.broadcast_ws(&json!({"type": LEASES_UPDATED, "data": snapshot}));
+        if let Some(id) = &self.session {
+            state
+                .computer_rpc()
+                .take_from(id, |hub| hub.tell_app(LEASES_UPDATED, snapshot.clone()));
+        }
+    }
+
+    fn grant(
+        &mut self,
+        lease: CompiledLease,
+        replaces: Option<&str>,
+        owner: bool,
+        now_ms: u64,
+    ) -> Result<Option<&'static str>, DaemonError> {
+        if lease.explicit_user_control && !owner {
+            return Err(DaemonError::Forbidden(
+                "Only the person can claim explicit control.".into(),
+            ));
+        }
+        lease.validate(now_ms)?;
+        Ok(self.install(lease, replaces))
+    }
+
+    fn install(
+        &mut self,
+        mut lease: CompiledLease,
+        replaces: Option<&str>,
+    ) -> Option<&'static str> {
+        if lease.epoch != self.epoch {
+            return Some("stale_epoch");
+        }
+        if lease.generation < self.minimum_grant_generation || lease.generation > self.generation {
+            return Some("stale_generation");
+        }
+        if let Some(id) = replaces {
+            let Some(previous) = self.leases.get(id) else {
+                return Some("stale_lease");
+            };
+            if previous.generation > lease.generation
+                || previous.actor != lease.actor
+                || previous.track != lease.track
+                || previous.activity_ref != lease.activity_ref
+            {
+                return Some("stale_lease");
+            }
+            if previous.explicit_user_control && !lease.explicit_user_control {
+                return Some("conflict");
+            }
+        }
+        if self.leases.contains_key(&lease.lease_id) && replaces != Some(&lease.lease_id) {
+            return Some("lease_exists");
+        }
+
+        let conflicts =
+            |id: &str, active: &CompiledLease| replaces != Some(id) && lease.overlaps(active);
+        if !lease.explicit_user_control
+            && self
+                .leases
+                .iter()
+                .any(|(id, active)| conflicts(id, active) && active.explicit_user_control)
+        {
+            return Some("conflict");
+        }
+        if self.leases.iter().any(|(id, active)| {
+            conflicts(id, active) && active.explicit_user_control == lease.explicit_user_control
+        }) {
+            self.leases.retain(|id, active| {
+                replaces != Some(id.as_str())
+                    && !(conflicts(id, active)
+                        && active.explicit_user_control == lease.explicit_user_control)
+            });
+            self.invalidate();
+            return Some("conflict");
+        }
+        let count = self.leases.len();
+        self.leases
+            .retain(|id, active| replaces != Some(id.as_str()) && !conflicts(id, active));
+        if self.leases.len() == count {
+            self.generation += 1;
+        } else {
+            self.invalidate();
+        }
+        lease.generation = self.generation;
+        self.leases.insert(lease.lease_id.clone(), lease);
+        None
+    }
+
+    fn apply(
+        &mut self,
+        request: LeaseRequest,
+        owner: bool,
+        now_ms: u64,
+    ) -> Result<Option<&'static str>, DaemonError> {
+        match request {
+            LeaseRequest::Get => Ok(None),
+            LeaseRequest::Grant { lease } => self.grant(lease, None, owner, now_ms),
+            LeaseRequest::Replace { lease, replaces } => {
+                if !identifier(&replaces) {
+                    return Err(lease_request("replaces must name the previous lease"));
+                }
+                self.grant(lease, Some(&replaces), owner, now_ms)
+            }
+            LeaseRequest::Renew {
+                lease_id,
+                epoch,
+                generation,
+                expires_ms,
+                basis,
+            } => {
+                validate_deadline(expires_ms, now_ms)?;
+                let next = evidence(&basis)?;
+                if epoch != self.epoch {
+                    return Ok(Some("stale_epoch"));
+                }
+                let Some(lease) = self.leases.get_mut(&lease_id) else {
+                    return Ok(Some("stale_lease"));
+                };
+                if generation != lease.generation {
+                    return Ok(Some("stale_generation"));
+                }
+                let previous = evidence(&lease.basis)?;
+                let supplied = previous
+                    .iter()
+                    .filter_map(|(source, seq)| next.get(source).map(|new| (*seq, *new)));
+                // An extra source alone is not proof that the old evidence advanced.
+                if expires_ms <= lease.expires_ms
+                    || supplied.clone().any(|(old, new)| new < old)
+                    || !supplied.clone().any(|(old, new)| new > old)
+                    || previous.keys().any(|source| !next.contains_key(source))
+                {
+                    return Ok(Some("stale_basis"));
+                }
+                self.generation += 1;
+                lease.generation = self.generation;
+                lease.expires_ms = expires_ms;
+                lease.basis = basis;
+                Ok(None)
+            }
+            LeaseRequest::Revoke {
+                lease_id,
+                track,
+                resource,
+                epoch,
+                all,
+            } => {
+                if epoch.is_some_and(|epoch| epoch != self.epoch) {
+                    return Ok(Some("stale_epoch"));
+                }
+                let selectors = [lease_id.as_deref(), track.as_deref(), resource.as_deref()];
+                if selectors
+                    .into_iter()
+                    .flatten()
+                    .any(|value| !identifier(value))
+                {
+                    return Err(lease_request(
+                        "revoke selectors must be nonempty identifiers",
+                    ));
+                }
+                if selectors.iter().all(Option::is_none) {
+                    if !all && epoch.is_none() {
+                        return Err(lease_request(
+                            "revoke requires a lease_id, track, resource, epoch, or all",
+                        ));
+                    }
+                    self.new_epoch();
+                } else {
+                    if all {
+                        return Err(lease_request(
+                            "all cannot be combined with a scoped selector",
+                        ));
+                    }
+                    self.leases.retain(|id, lease| {
+                        !(lease_id.as_ref().is_none_or(|wanted| id == wanted)
+                            && track.as_ref().is_none_or(|wanted| &lease.track == wanted)
+                            && resource
+                                .as_ref()
+                                .is_none_or(|wanted| &lease.resource == wanted))
+                    });
+                    self.invalidate();
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Opening an authenticated app session fences off every pre-reconnect lease.
+pub(crate) fn open_lease_session(state: &DaemonState, id: &str) {
+    let mut table = state
+        .compiled_leases
+        .inner
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    table.new_epoch();
+    table.session = Some(id.to_owned());
+    let snapshot = table.snapshot();
+    table.publish(state, &snapshot);
+    state.compiled_leases.changed.notify_one();
+}
+
+pub(crate) fn close_disconnected_lease_session(state: &DaemonState) {
+    let mut table = state
+        .compiled_leases
+        .inner
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if table
+        .session
+        .as_deref()
+        .is_some_and(|id| !state.has_live_session(id))
+    {
+        table.session = None;
+        table.new_epoch();
+        table.publish(state, &table.snapshot());
+        state.compiled_leases.changed.notify_one();
+    }
+}
+
+pub(crate) fn op_compiled_leases(
+    state: &DaemonState,
+    req: &Map<String, Value>,
+    owner: bool,
+) -> Result<Value, DaemonError> {
+    let mut request = req.clone();
+    request.entry("action").or_insert_with(|| json!("get"));
+    let request = LeaseRequest::deserialize(Value::Object(request))
+        .map_err(|error| lease_request(format!("invalid lease request: {error}")))?;
+    if state.owner_token().is_some() && !owner && !matches!(request, LeaseRequest::Get) {
+        return Err(DaemonError::Forbidden(
+            "Only the authorized local app can manage leases.".into(),
+        ));
+    }
+    // Hold one lock through expiry, commit and both publications so old snapshots
+    // cannot be published after the generation that supersedes them.
+    let mut table = state
+        .compiled_leases
+        .inner
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let now_ms = host_ms()?;
+    let before = table.generation;
+    table.expire(now_ms);
+    let result = table.apply(request, owner, now_ms);
+    let mut snapshot = table.snapshot();
+    if table.generation != before {
+        table.publish(state, &snapshot);
+        state.compiled_leases.changed.notify_one();
+    }
+    let rejection = result?;
+    snapshot["ok"] = json!(rejection.is_none());
+    snapshot["now_ms"] = json!(now_ms);
+    if let Some(reason) = rejection {
+        snapshot["rejected"] = json!(reason);
+    }
+    Ok(snapshot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,30 +824,39 @@ mod tests {
         )
     }
 
+    fn saved_binding() -> Value {
+        json!({
+            "id": "custom-point",
+            "label": "Custom point",
+            "enabled": true,
+            "sourceFeature": "custom.feature",
+            "targetAction": "custom.action",
+            "windowBundleFilter": "org.example.editor",
+            "capabilityLevel": "L1_operate",
+            "transfer": CompiledBindingTransfer::default(),
+        })
+    }
+
     #[test]
-    fn starter_round_trips_with_swift_wire_names() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../read-data/compiled-bindings.json")).unwrap();
-        assert_eq!(json!(starter()), fixture);
-        assert_eq!(starter().schema, SCHEMA);
-        assert_eq!(
-            fixture["bindings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|binding| binding["id"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            [
-                "hand-point-to-pointer",
-                "hand-pinch-to-click-drag",
-                "eye-double-blink-to-click"
-            ]
-        );
-        let mut binding = fixture["bindings"][0].clone();
-        assert!(binding.get("windowBundleFilter").is_none());
-        binding["windowBundleFilter"] = json!("org.example.editor");
-        let decoded: CompiledBinding = serde_json::from_value(binding.clone()).unwrap();
-        assert_eq!(json!(decoded), binding);
+    fn starter_is_empty_and_old_transfer_round_trips_with_swift_wire_names() {
+        assert_eq!(json!(starter()), json!({"schema": SCHEMA, "bindings": []}));
+        let expected = saved_binding();
+        let mut old = expected.clone();
+        let transfer = old["transfer"].as_object_mut().unwrap();
+        for key in [
+            "mappingMode",
+            "acceleration",
+            "stillnessRadiusPt",
+            "maxStepPt",
+        ] {
+            assert!(transfer.remove(key).is_some());
+        }
+        let decoded: CompiledBinding = serde_json::from_value(old).unwrap();
+        assert_eq!(json!(decoded), expected);
+        assert_eq!(expected["transfer"]["mappingMode"], "relative");
+        assert_eq!(expected["transfer"]["acceleration"], 2.2);
+        assert_eq!(expected["transfer"]["stillnessRadiusPt"], 3.5);
+        assert_eq!(expected["transfer"]["maxStepPt"], 140.0);
     }
 
     #[test]
@@ -314,17 +868,14 @@ mod tests {
         assert_eq!(initial["bindings"], json!(starter().bindings));
         assert!(!dir.path().exists());
 
-        let mut binding = initial["bindings"][0].clone();
-        binding["id"] = json!("custom-point");
-        binding["sourceFeature"] = json!("custom.feature");
-        binding["targetAction"] = json!("custom.action");
+        let mut binding = saved_binding();
         let upsert = dispatch(&state, json!({ "action": "upsert", "binding": binding })).unwrap();
         assert_eq!(upsert["changed"], true);
-        assert_eq!(upsert["bindings"][3], binding);
+        assert_eq!(upsert["bindings"][0], binding);
         binding["label"] = json!("Updated custom point");
         let replace = dispatch(&state, json!({ "action": "upsert", "binding": binding })).unwrap();
-        assert_eq!(replace["bindings"][3], binding);
-        assert_eq!(replace["bindings"].as_array().unwrap().len(), 4);
+        assert_eq!(replace["bindings"][0], binding);
+        assert_eq!(replace["bindings"].as_array().unwrap().len(), 1);
         let repeated = dispatch(&state, json!({ "action": "upsert", "binding": binding })).unwrap();
         assert_eq!(repeated["changed"], false);
 
@@ -332,8 +883,8 @@ mod tests {
         assert_eq!(dispatch(&state, toggle.clone()).unwrap()["changed"], true);
         assert_eq!(dispatch(&state, toggle).unwrap()["changed"], false);
         let saved = load(&dir.path()).unwrap();
-        assert!(!saved.bindings[3].enabled);
-        assert_eq!(saved.bindings[3].label, "Updated custom point");
+        assert!(!saved.bindings[0].enabled);
+        assert_eq!(saved.bindings[0].label, "Updated custom point");
 
         let remove = json!({ "action": "remove", "id": "custom-point" });
         assert_eq!(dispatch(&state, remove.clone()).unwrap()["changed"], true);
@@ -353,7 +904,7 @@ mod tests {
         let original = fs::read(dir.path()).unwrap();
         for invalid in [
             json!({ "action": "upsert", "binding": { "id": "incomplete" } }),
-            json!({ "action": "set_enabled", "id": "hand-point-to-pointer", "enabled": "false" }),
+            json!({ "action": "set_enabled", "id": "custom-point", "enabled": "false" }),
             json!({ "action": "remove", "id": " " }),
             json!({ "action": 3 }),
             json!({ "action": "replace" }),
@@ -374,11 +925,7 @@ mod tests {
                 dispatch(&state, json!({})),
                 Err(DaemonError::Internal(_))
             ));
-            assert!(dispatch(
-                &state,
-                json!({ "action": "remove", "id": "hand-point-to-pointer" })
-            )
-            .is_err());
+            assert!(dispatch(&state, json!({ "action": "remove", "id": "custom-point" })).is_err());
             assert_eq!(fs::read(dir.path()).unwrap(), invalid);
             dispatch(&state, json!({ "action": "reset" })).unwrap();
             assert_eq!(&load(&dir.path()).unwrap(), starter());
@@ -393,8 +940,8 @@ mod tests {
             for index in 0..8 {
                 let state = &state;
                 threads.spawn(move || {
-                    let mut binding = starter().bindings[0].clone();
-                    binding.id = format!("custom-{index}");
+                    let mut binding = saved_binding();
+                    binding["id"] = json!(format!("custom-{index}"));
                     dispatch(state, json!({ "action": "upsert", "binding": binding })).unwrap();
                 });
             }
@@ -420,11 +967,16 @@ mod tests {
     fn publishes_the_saved_document_on_both_transports() {
         let dir = TestDir::new();
         let state = dir.state();
+        dispatch(
+            &state,
+            json!({"action": "upsert", "binding": saved_binding()}),
+        )
+        .unwrap();
         let (_, ws) = state.subscribe_ws();
         let (tx, app) = mpsc::channel();
         state.computer_rpc().attach_session("test-app", tx);
         let toggle = json!({
-            "action": "set_enabled", "id": "hand-point-to-pointer", "enabled": false
+            "action": "set_enabled", "id": "custom-point", "enabled": false
         });
         dispatch(&state, toggle.clone()).unwrap();
         let expected = json!(load(&dir.path()).unwrap());
@@ -444,5 +996,304 @@ mod tests {
                 serde_json::from_str::<Value>(&message).unwrap()["type"] != UPDATED
             }));
         }
+    }
+
+    fn lease(epoch: u64, generation: u64, id: &str, track: &str, resource: &str) -> Value {
+        json!({
+            "lease_id": id,
+            "epoch": epoch,
+            "generation": generation,
+            "actor": "person-1",
+            "track": track,
+            "activity_ref": "activity-1",
+            "surface": "display@1",
+            "grant_revision": 12,
+            "resource": resource,
+            "expires_ms": 1750,
+            "source_feature": "input.position",
+            "target_action": "action.preview",
+            "phases": ["move"],
+            "basis": ["cam/48", "screen/11"],
+            "transfer": {},
+            "window_bundle_filter": "org.example.editor",
+        })
+    }
+
+    fn apply_leases(
+        table: &mut LeaseState,
+        request: Value,
+        owner: bool,
+        now_ms: u64,
+    ) -> Result<Option<&'static str>, DaemonError> {
+        table.expire(now_ms);
+        table.apply(serde_json::from_value(request).unwrap(), owner, now_ms)
+    }
+
+    #[test]
+    fn same_priority_abstains_on_track_and_resource_conflicts() {
+        for second in [("cam/2", "pointer"), ("cam/1", "ink")] {
+            let mut table = LeaseState::default();
+            let a = lease(table.epoch, 0, "a", "cam/1", "pointer");
+            let mut b = lease(table.epoch, 0, "b", second.0, second.1);
+            b["actor"] = json!("person-2");
+            assert_eq!(
+                apply_leases(
+                    &mut table,
+                    json!({"action": "grant", "lease": a}),
+                    false,
+                    1000
+                )
+                .unwrap(),
+                None
+            );
+            assert_eq!(
+                apply_leases(
+                    &mut table,
+                    json!({"action": "grant", "lease": b}),
+                    false,
+                    1000
+                )
+                .unwrap(),
+                Some("conflict")
+            );
+            assert_eq!(table.snapshot()["leases"], json!([]));
+            assert_eq!(table.generation, 2);
+        }
+    }
+
+    #[test]
+    fn explicit_control_preempts_both_owners_and_cannot_be_forged() {
+        let mut table = LeaseState::default();
+        let a = lease(table.epoch, 0, "a", "cam/1", "pointer");
+        let b = lease(table.epoch, 0, "b", "cam/2", "ink");
+        let mut explicit = lease(table.epoch, 0, "explicit", "cam/1", "ink");
+        explicit["explicit_user_control"] = json!(true);
+        for entry in [a, b] {
+            assert_eq!(
+                apply_leases(
+                    &mut table,
+                    json!({"action": "grant", "lease": entry}),
+                    false,
+                    1000
+                )
+                .unwrap(),
+                None
+            );
+        }
+        let grant = json!({"action": "grant", "lease": explicit});
+        assert_eq!(
+            apply_leases(&mut table, grant.clone(), false, 1000)
+                .unwrap_err()
+                .http_status(),
+            403
+        );
+        assert_eq!(table.leases.len(), 2);
+        assert_eq!(apply_leases(&mut table, grant, true, 1000).unwrap(), None);
+        let late = lease(table.epoch, table.generation, "b", "cam/2", "ink");
+        assert_eq!(
+            apply_leases(
+                &mut table,
+                json!({"action": "grant", "lease": late}),
+                false,
+                1000
+            )
+            .unwrap(),
+            Some("conflict")
+        );
+        assert!(table.leases.contains_key("explicit"));
+        assert_eq!(table.leases.len(), 1);
+    }
+
+    #[test]
+    fn replacement_fences_stale_renewals_and_requires_advancing_evidence() {
+        let mut table = LeaseState::default();
+        let previous = lease(table.epoch, 0, "a", "cam/1", "pointer");
+        apply_leases(
+            &mut table,
+            json!({"action": "grant", "lease": previous}),
+            false,
+            1000,
+        )
+        .unwrap();
+        let replacement = lease(table.epoch, 1, "b", "cam/1", "ink");
+        assert_eq!(
+            apply_leases(
+                &mut table,
+                json!({"action": "replace", "replaces": "a", "lease": replacement}),
+                false,
+                1000
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(table.leases.len(), 1);
+        let renew = |id, generation, basis| {
+            json!({
+                "action": "renew", "lease_id": id, "epoch": replacement["epoch"],
+                "generation": generation, "expires_ms": 1800, "basis": basis
+            })
+        };
+        assert_eq!(
+            apply_leases(&mut table, renew("a", 1, json!(["cam/49"])), false, 1050).unwrap(),
+            Some("stale_lease")
+        );
+        for basis in [
+            json!(["cam/48", "screen/11"]),
+            json!(["cam/49", "screen/10"]),
+            json!(["cam/48", "screen/11", "mic/99"]),
+            json!(["cam/49"]),
+        ] {
+            assert_eq!(
+                apply_leases(&mut table, renew("b", 2, basis), false, 1050).unwrap(),
+                Some("stale_basis")
+            );
+        }
+        assert!(apply_leases(&mut table, renew("b", 2, json!([])), false, 1050).is_err());
+        let fresh = renew("b", 2, json!(["cam/49", "screen/11"]));
+        assert_eq!(
+            apply_leases(&mut table, fresh.clone(), false, 1050).unwrap(),
+            None
+        );
+        assert_eq!(
+            apply_leases(&mut table, fresh, false, 1050).unwrap(),
+            Some("stale_generation")
+        );
+        table.expire(1800);
+        assert_eq!(table.snapshot()["leases"], json!([]));
+        assert_eq!(table.generation, 4);
+    }
+
+    #[test]
+    fn grants_fail_on_invalid_scope_basis_and_deadline() {
+        let mut table = LeaseState::default();
+        let original = lease(table.epoch, 0, "a", "cam/1", "pointer");
+        for (field, value) in [
+            ("lease_id", json!("")),
+            ("surface", json!(" ")),
+            ("phases", json!([])),
+            ("basis", json!(["cam/1", "cam/2"])),
+            ("basis", json!(["cam"])),
+            ("expires_ms", json!(1751)),
+            ("expires_ms", json!(1000)),
+        ] {
+            let mut invalid = original.clone();
+            invalid[field] = value;
+            assert!(
+                apply_leases(
+                    &mut table,
+                    json!({"action": "grant", "lease": invalid}),
+                    false,
+                    1000
+                )
+                .is_err(),
+                "{field}"
+            );
+        }
+        assert_eq!(table.generation, 0);
+        assert!(table.leases.is_empty());
+    }
+
+    #[test]
+    fn revoke_selectors_invalidate_immediately_and_fence_delayed_grants() {
+        for selector in ["lease_id", "track", "resource", "epoch", "all"] {
+            let mut table = LeaseState::default();
+            let a = lease(table.epoch, 0, "a", "cam/1", "pointer");
+            let delayed = lease(table.epoch, 1, "b", "cam/1", "pointer");
+            apply_leases(
+                &mut table,
+                json!({"action": "grant", "lease": a}),
+                false,
+                1000,
+            )
+            .unwrap();
+            let mut revoke = json!({"action": "revoke"});
+            revoke[selector] = if selector == "all" {
+                json!(true)
+            } else {
+                a[selector].clone()
+            };
+            assert_eq!(apply_leases(&mut table, revoke, false, 1001).unwrap(), None);
+            assert!(table.leases.is_empty());
+            assert_eq!(table.generation, 2);
+            let reason = if matches!(selector, "epoch" | "all") {
+                "stale_epoch"
+            } else {
+                "stale_generation"
+            };
+            assert_eq!(
+                apply_leases(
+                    &mut table,
+                    json!({"action": "grant", "lease": delayed}),
+                    false,
+                    1001
+                )
+                .unwrap(),
+                Some(reason)
+            );
+        }
+    }
+
+    #[test]
+    fn lease_session_reconnect_and_socket_updates_publish_identical_volatile_snapshots() {
+        let dir = TestDir::new();
+        let state = dir.state();
+        dispatch(&state, json!({"action": "reset"})).unwrap();
+        let original = fs::read(dir.path()).unwrap();
+        let (_, ws) = state.subscribe_ws();
+        let (first_tx, first_app) = mpsc::channel();
+        state
+            .computer_rpc()
+            .attach_session_owned("first", true, first_tx);
+        open_lease_session(&state, "first");
+
+        let call = |request: Value| {
+            crate::socket::dispatch_op(
+                &state,
+                "compiled_leases",
+                request.as_object().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let event = |receiver: &mpsc::Receiver<String>| {
+            let value: Value =
+                serde_json::from_str(&receiver.recv_timeout(Duration::from_secs(1)).unwrap())
+                    .unwrap();
+            assert_eq!(value["type"], LEASES_UPDATED);
+            value["data"].clone()
+        };
+        let initial = event(&ws);
+        assert_eq!(event(&first_app), initial);
+        let current = call(json!({"action": "get"}));
+        let mut entry = lease(
+            current["epoch"].as_u64().unwrap(),
+            current["generation"].as_u64().unwrap(),
+            "a",
+            "cam/1",
+            "pointer",
+        );
+        entry["expires_ms"] = json!(current["now_ms"].as_u64().unwrap() + 750);
+        let result = call(json!({"action": "grant", "lease": entry}));
+        assert_eq!(result["ok"], true);
+        let updated = event(&ws);
+        assert_eq!(event(&first_app), updated);
+        assert_eq!(updated["leases"], result["leases"]);
+
+        let (next_tx, next_app) = mpsc::channel();
+        state
+            .computer_rpc()
+            .attach_session_owned("next", true, next_tx);
+        open_lease_session(&state, "next");
+        let renewed = event(&ws);
+        assert_eq!(event(&next_app), renewed);
+        assert_eq!(renewed["leases"], json!([]));
+        assert_ne!(renewed["epoch"], updated["epoch"]);
+        assert_eq!(
+            call(json!({"action": "grant", "lease": entry}))["rejected"],
+            "stale_epoch"
+        );
+        assert!(first_app.try_recv().is_err());
+        assert_eq!(fs::read(dir.path()).unwrap(), original);
     }
 }

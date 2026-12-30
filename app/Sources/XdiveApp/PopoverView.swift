@@ -1813,6 +1813,9 @@ struct PopoverView: View {
                 aiList.search = nil
                 hoverPopoverGroup.dismissAll()
             }
+            ScreenLookMenuRow(label: "Add an AI or friend…", symbol: "plus") {
+                toggleAddPeer()
+            }
             OrganizedActorsView(
                 actors: visible,
                 list: aiList,

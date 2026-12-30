@@ -284,7 +284,15 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     let who = if owner_app && (op.starts_with("moment:") || op.starts_with("moments_")) {
         Some(crate::moments::APP.into())
     } else { who };
-    let answer = crate::computer_rpc::answering(&stream, || is_answered.map_or_else(|| dispatch_op(&state, &op, &req, who.as_deref(), kind.as_deref()), Ok));
+    let answer = crate::computer_rpc::answering(&stream, || {
+        if op == "compiled_leases" {
+            return crate::compiled_bindings::op_compiled_leases(&state, &req, owner_app);
+        }
+        if owner_app && matches!(op.as_str(), "mode" | "set_mode") {
+            return state.computer_rpc().op_mode(&req);
+        }
+        is_answered.map_or_else(|| dispatch_op(&state, &op, &req, who.as_deref(), kind.as_deref()), Ok)
+    });
     // Record `spoke` for the raw socket client only AFTER `say` passes validation (non-stale,
     // non-kicked, non-muted, non-dash) when `client` differs from `who`; when `client == who`,
     // `dispatch_op("say")` already recorded it right before publication.
@@ -300,6 +308,9 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     }
     let response = match answer {
         Ok(val) => json!({ "value": val }),
+        Err(err) if matches!(op.as_str(), "user_settings" | "compiled_leases" | "mode" | "set_mode") => {
+            json!({ "error": err.message(), "status": err.http_status() })
+        }
         Err(err) => json!({ "error": err.message() }),
     };
     write_json_line(&mut stream, &response);
@@ -1074,10 +1085,11 @@ fn dispatch_op_inner(
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
         "user_settings" => crate::user_settings::op_user_settings(state, req),
         "compiled_bindings" => crate::compiled_bindings::op_compiled_bindings(state, req),
+        "compiled_leases" => crate::compiled_bindings::op_compiled_leases(state, req, false),
         "window_policy" => crate::window_policy::op_window_policy(state, req),
         "activity_field" => crate::activity_field::op_activity_field(state, req),
         "capabilities" => crate::activity_field::op_capabilities(state, req),
-        "mode" | "set_mode" => state.computer_rpc().op_mode(req),
+        "mode" | "set_mode" => crate::user_settings::op_public_mode(state, req),
         "cancel" | "stop" => {
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));
