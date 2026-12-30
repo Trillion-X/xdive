@@ -762,6 +762,14 @@ import XdiveCore
 }
 
 @Suite(.serialized) @MainActor struct AutoSortAndUnsortedTests {
+    /// Not every AI can sort. Whoever lets each chat's own AI do it is told whose chats stay where they are.
+    @Test func settingsSaysWhichAIsCanSort() {
+        let catalog = HarnessCatalog.load()
+        #expect(Set(catalog.filter(\.canSortChats).map(\.id)) == ["claude-code", "codex"])
+        #expect(SettingsView.sortNote(.eachOwnProvider).hasSuffix("Only Claude and Codex can sort, so chats with other AIs stay where they are."))
+        #expect(!SettingsView.sortNote(.off).contains("Codex") && !SettingsView.sortNote(.onlyProgram("claude-code")).contains("Codex"))
+    }
+
     @Test func sortTogglePersistsAndRevertsOnRefusal() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-sort-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

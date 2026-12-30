@@ -594,6 +594,14 @@ struct SettingsGeneralPane: View {
         return words.isEmpty ? "Claude" : words.joined(separator: " ")
     }
 
+    /// Under the choice. When each chat's own AI sorts, whoever chose that also hears whose chats those are.
+    static func sortNote(_ mode: NewAISortMode, catalog: [HarnessDefinition] = HarnessCatalog.load()) -> String {
+        let note = "The AI you choose sees a new chat's title and your folders' names and descriptions. A chat that fits nowhere waits in “Not sorted yet”."
+        guard mode == .eachOwnProvider else { return note }
+        let able = catalog.filter(\.canSortChats).map { sortProgramDisplayName($0.id, catalog: catalog) }
+        return note + " Only \(ListFormatter.localizedString(byJoining: able)) can sort, so chats with other AIs stay where they are."
+    }
+
     private var sortOnlyOption: (NewAISortMode, String) {
         if case .onlyProgram(let named) = capabilities.newAISortMode,
            named != NewAISortMode.defaultOnlyProgram
@@ -758,7 +766,7 @@ struct SettingsGeneralPane: View {
                     .font(.system(size: CGFloat(rows.title.size), weight: rows.title.weight.value))
                     .foregroundStyle(look.colour(rows.title.colour, scheme: scheme))
                     .fixedSize(horizontal: false, vertical: true)
-                Text("The AI you choose sees a new chat's title and your folders' names and descriptions. A chat that fits nowhere waits in “Not sorted yet”.")
+                Text(Self.sortNote(capabilities.newAISortMode))
                     .font(.system(size: CGFloat(rows.subtitle.size), weight: rows.subtitle.weight.value))
                     .foregroundStyle(P.ink2)
                     .fixedSize(horizontal: false, vertical: true)

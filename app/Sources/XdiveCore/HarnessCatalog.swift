@@ -14,6 +14,8 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
     public var connectHint: String
     public var defaultSocketEnv: String?
     public var capabilities: [String]?
+    /// It can be asked one question without any of its tools, so it can sort new chats.
+    public private(set) var canSortChats = false
     /// Its AI can run commands.
     public var hasShell: Bool { capabilities?.contains("cli_exec") == true }
 
@@ -24,6 +26,8 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
         case connectHint = "connect_hint"
         case defaultSocketEnv = "default_socket_env"
     }
+
+    private enum OnlyWhetherItIsThere: String, CodingKey { case ask }
 
     public init(id: String, name: String, provider: String? = nil, category: String, binaries: [String] = [],
                 appBundles: [String] = [], protocols: [String] = ["mcp"],
@@ -55,6 +59,7 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
         connectHint = try c.decodeIfPresent(String.self, forKey: .connectHint) ?? ""
         defaultSocketEnv = try c.decodeIfPresent(String.self, forKey: .defaultSocketEnv)
         capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
+        canSortChats = try decoder.container(keyedBy: OnlyWhetherItIsThere.self).contains(.ask)
     }
 }
 
