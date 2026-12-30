@@ -902,4 +902,44 @@ import XdiveCore
         await list.settled()
         #expect(list.lastStep?.says == "xDive sorted 2 chats")
     }
+
+    @Test func anOlderWindowChangesOnlyTheSettingThatWasPressed() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-sort-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("capabilities-settings.json")
+        CapabilitiesSettingsStore(fileURL: file).setNewAISortMode(.eachOwnProvider)
+        let older = CapabilitiesSettingsStore(fileURL: file)
+        CapabilitiesSettingsStore(fileURL: file).setNewAISortMode(.off)
+
+        older.setLivestreamQuietMode(false)
+        let now = CapabilitiesSettingsStore(fileURL: file)
+        #expect(now.newAISortMode == .off, "the camera's switch in an older window doesn't switch sorting on again")
+        #expect(now.livestreamCameraQuietMode == false)
+    }
+
+    @Test func theKeysTakeBackWhatStandsUnderTheList() async {
+        let service = ListService()
+        let list = AIList(store: UserDefaults(suiteName: "ai.xdive.test.sort-keys.\(UUID().uuidString)")!, send: service.send)
+        service.hears.append(list)
+        list.open()
+        list.know(people("ann", "bo", "cy"))
+        await list.settled()
+        list.pin(["ai:cy"], true)
+        await list.settled()
+        service.change("group", ["room": "main", "rows": ["ai:ann", "ai:bo"], "name": "Films"], by: "xDive", says: "xDive sorted 2 chats")
+        await list.settled()
+
+        #expect(list.takeBack())
+        await list.settled()
+        #expect(list.lastStep == nil && list.arrangement.row("ai:cy")?.isPinned == true, "the sorting went back, the pin stays")
+        #expect(list.takeBack(again: true))
+        await list.settled()
+        #expect(list.lastStep?.says == "xDive sorted 2 chats")
+        #expect(list.takeBack())
+        await list.settled()
+        #expect(list.takeBack(), "then the person's own last step")
+        await list.settled()
+        #expect(list.arrangement.row("ai:cy")?.isPinned != true)
+    }
 }

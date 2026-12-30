@@ -661,10 +661,15 @@ enum WhoHears: Equatable {
         turn(again: false) { $0.done.removeAll { $0 == step }; return step }
     }
 
-    /// ⌘Z takes back what the person did last in this list, ⇧⌘Z does it again. False when there is nothing.
+    /// ⌘Z takes back what stands under the list, by whomever it was, as the button beside it does. Without such a line it takes
+    /// back what the person did last in this list. ⇧⌘Z does it again. False when there is nothing.
     @discardableResult func takeBack(again: Bool = false) -> Bool {
         let place = place
         let isHere = { (step: Step) in step.place == place }
+        if !again, let step = lastStep, !done.contains(step) {
+            undoLastStep()
+            return true
+        }
         guard (again ? undone : done).contains(where: isHere) || (!again && waiting.contains { $0.place == place }) else { return false }
         turn(again: again) { list in
             if again { return list.undone.lastIndex(where: isHere).map { list.undone.remove(at: $0) } }

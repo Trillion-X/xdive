@@ -33,12 +33,23 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// When no answer came: after the first time, and after each later one.
 const AGAIN: [Duration; 2] = [Duration::from_secs(60), Duration::from_secs(600)];
 const IN_ONE_QUESTION: usize = 20;
+/// How long a chat waits after each question that brought no answer about it. After the last one it isn't asked about again
+/// until the person chooses anew who sorts.
+const ASK_AGAIN_MS: [i64; 4] = [60_000, 600_000, 3_600_000, 6 * 3_600_000];
+const TRIES_FOR_A_CHAT: usize = ASK_AGAIN_MS.len() + 1;
+/// One program gets this many questions in a round. What is left waits `REST`.
+const QUESTIONS_IN_A_ROUND: usize = 3;
+const REST: Duration = Duration::from_secs(600);
+/// Longer than any answer about `IN_ONE_QUESTION` chats.
+const ANSWER_BYTES: usize = 64 * 1024;
 const TITLE_CHARS: usize = 200;
 /// How long the chat that started a helper has to be away until it counts as gone when its starter has no group yet.
 const GONE: Duration = Duration::from_secs(90);
 /// The questions that were answered (matched), as hashes, the newest last. No title is in it.
 const ANSWERED: &str = "lists-answered.json";
 const ANSWERED_KEPT: usize = 2000;
+const UNANSWERED: &str = "lists-unanswered.json";
+const UNANSWERED_KEPT: usize = 2000;
 /// Durable, deduplicated queue of unmatched/ambiguous domain gaps using canonical `1f:<hex>` BLAKE3 content identities. Zero plaintext chat titles.
 pub(crate) const GAPS: &str = "lists-gaps.json";
 const GAPS_KEPT: usize = 2000;
@@ -85,6 +96,8 @@ impl Group {
 
 #[derive(Debug, PartialEq)]
 enum MatchOutcome<'a> {
+    /// It said nothing about this chat, or named a folder that isn't there. That is no answer.
+    Unclear,
     Unique(&'a Group),
     Ambiguous(Vec<String>),
     None,
@@ -134,8 +147,8 @@ struct New {
     /// The groups it can go into.
     groups: Vec<Group>,
     group_tree_hash: String,
-    /// True when this item is currently sitting in the kept “Not sorted yet” folder and being redriven after a tree change.
-    from_unsorted: bool,
+    /// Its spot in the kept “Not sorted yet” folder, when it sits there and is redriven after a tree change.
+    from_unsorted: Option<String>,
 }
 
 /// An AI that goes into a group.
@@ -144,8 +157,8 @@ struct Goes {
     list: String,
     key: String,
     group: String,
-    /// True when moving out of the kept “Not sorted yet” folder into a newly matched folder.
-    from_unsorted: bool,
+    /// Its spot in the kept “Not sorted yet” folder when it was asked about, for one that moves out of there.
+    from_unsorted: Option<String>,
     /// Canonical key of the starter chat when this is a quiet helper follow.
     starter: Option<String>,
 }
@@ -156,11 +169,23 @@ struct PendingPlan {
     retry_at: Instant,
 }
 
+/// The chats a program was asked about without an answer: how often, and when to ask again. No titles, and kept over a restart.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Unanswered {
+    /// Whom the person let sort then. Another choice, or off and on again, begins anew.
+    by: String,
+    chats: BTreeMap<String, (usize, i64)>,
+}
+
 #[derive(Default)]
 struct Memory {
     answered: Vec<String>,
+    unanswered: Unanswered,
+    /// Programs that had their questions of a round, and until when they rest.
+    resting: HashMap<String, Instant>,
     gaps: Vec<GapRecord>,
-    /// How often no answer came, and when to ask again.
+    /// How often nobody could be asked, and when to look again.
     failed: HashMap<String, (usize, Instant)>,
     /// Answers already received whose save failed; retried with `AGAIN` backoff without re-asking the AI.
     pending: BTreeMap<String, PendingPlan>,
@@ -414,6 +439,7 @@ impl Memory {
         Memory {
             answered: read_json_or_keep(&dir.join(ANSWERED), "answered new-chat questions"),
             gaps: read_json_or_keep(&dir.join(GAPS), "unmatched chat gaps"),
+            unanswered: read_json_or_keep(&dir.join(UNANSWERED), "chats nothing was answered about"),
             ..Memory::default()
         }
     }
@@ -426,6 +452,9 @@ impl Memory {
             return false;
         }
         if self.failed.get(question).is_some_and(|(_, again)| *again > Instant::now()) {
+            return false;
+        }
+        if self.unanswered.chats.get(&in_unanswered(list, key_hash)).is_some_and(|(tries, again)| *tries >= TRIES_FOR_A_CHAT || *again > now_ms()) {
             return false;
         }
         // An open gap for this chat is skipped while neither its title nor the candidate folder tree changed.
@@ -584,10 +613,63 @@ impl Memory {
         }
     }
 
+    /// Another choice of who sorts gives every chat its tries again, and what the one before answered no longer counts.
+    fn sorted_by(&mut self, state: &ServiceState, who: &Sorts) {
+        let by = who.in_words();
+        if self.unanswered.by == by {
+            return;
+        }
+        let had_some = !self.unanswered.chats.is_empty();
+        self.unanswered = Unanswered { by, chats: BTreeMap::new() };
+        self.resting.clear();
+        self.pending.clear();
+        if had_some {
+            self.save_unanswered(state);
+        }
+    }
+
+    fn got_no_answer<'a>(&mut self, state: &ServiceState, about: impl IntoIterator<Item = &'a New>) {
+        let mut any = false;
+        for new in about {
+            let (tries, again) = self.unanswered.chats.entry(in_unanswered(&new.list, &new.key_hash)).or_default();
+            *again = now_ms() + ASK_AGAIN_MS[(*tries).min(ASK_AGAIN_MS.len() - 1)];
+            *tries += 1;
+            any = true;
+        }
+        if !any {
+            return;
+        }
+        while self.unanswered.chats.len() > UNANSWERED_KEPT {
+            let Some(oldest) = self.unanswered.chats.iter().min_by_key(|(_, (_, again))| *again).map(|(chat, _)| chat.clone()) else { break };
+            self.unanswered.chats.remove(&oldest);
+        }
+        self.save_unanswered(state);
+    }
+
+    fn got_an_answer<'a>(&mut self, state: &ServiceState, about: impl IntoIterator<Item = &'a New>) {
+        let before = self.unanswered.chats.len();
+        for new in about {
+            self.unanswered.chats.remove(&in_unanswered(&new.list, &new.key_hash));
+        }
+        if self.unanswered.chats.len() < before {
+            self.save_unanswered(state);
+        }
+    }
+
+    fn save_unanswered(&self, state: &ServiceState) {
+        if let Err(err) = write_json_atomic(&state.data_dir_resolved().join(UNANSWERED), &self.unanswered) {
+            eprintln!("xdive-service: which chats got no answer couldn't be saved: {err}");
+        }
+    }
+
     fn has_failed(&mut self, question: String) {
         let times = self.failed.get(&question).map_or(0, |(times, _)| *times);
         self.failed.insert(question, (times + 1, Instant::now() + AGAIN[times.min(AGAIN.len() - 1)]));
     }
+}
+
+fn in_unanswered(list: &str, key_hash: &str) -> String {
+    format!("{list}|{key_hash}")
 }
 
 /// Decouples headless background sorting from `ws_subscriber_count() == 0` when the person has opted in.
@@ -748,7 +830,7 @@ fn without_a_place(
                     .filter(|id| all_groups.iter().any(|g| g.id == *id));
                 if let Some(group) = starter_group {
                     let starter_here = present.contains(&starter);
-                    let target = Goes { list: list.to_string(), key: key.clone(), group: group.to_string(), from_unsorted: false, starter: Some(starter) };
+                    let target = Goes { list: list.to_string(), key: key.clone(), group: group.to_string(), from_unsorted: None, starter: Some(starter) };
                     if starter_here {
                         immediate_helpers.push(target);
                     } else {
@@ -786,12 +868,17 @@ fn without_a_place(
                     model_provider: text("model_provider"),
                     groups: candidate_groups,
                     group_tree_hash,
-                    from_unsorted: in_unsorted,
+                    from_unsorted: in_unsorted.then(|| spot(existing_row)),
                 });
             }
         }
     }
     (immediate_helpers, delayed_helpers, new, user_resolved_gaps)
+}
+
+/// Where a row stands among the others.
+fn spot(row: Option<&Value>) -> String {
+    row.and_then(|row| row["order"].as_str()).unwrap_or("").to_string()
 }
 
 fn in_words(groups: &[Group]) -> String {
@@ -813,13 +900,16 @@ fn question(groups: &str, titles: &[&str]) -> String {
 
 /// The answers by number. Nothing when it isn't one.
 fn answers(said: &str) -> Option<Value> {
+    if said.len() > ANSWER_BYTES {
+        return None;
+    }
     serde_json::from_str::<Value>(said.get(said.find('{')?..=said.rfind('}')?)?).ok().filter(Value::is_object)
 }
 
 /// Resolves the model's folder answer against candidate groups, distinguishing unique matches from ambiguity and no-match.
 fn meant<'a>(said: &str, groups: &'a [Group]) -> MatchOutcome<'a> {
     let said = said.trim().to_lowercase();
-    if said.is_empty() || said == "none" {
+    if said.trim_matches(['.', '"']) == "none" {
         return MatchOutcome::None;
     }
     let line = |group: &Group| format!("{}: {}", group.called(), group.says).to_lowercase();
@@ -851,14 +941,25 @@ fn meant<'a>(said: &str, groups: &'a [Group]) -> MatchOutcome<'a> {
             group.name.to_lowercase() == said || (!group.says.is_empty() && leaf_line(group) == said)
         })
         .collect();
-    resolve(by_leaf).unwrap_or(MatchOutcome::None)
+    resolve(by_leaf).unwrap_or(MatchOutcome::Unclear)
 }
 
 /// Who may be asked about new chats.
+#[derive(PartialEq)]
 enum Sorts {
     Nobody,
     EachItsOwn,
     Only(String),
+}
+
+impl Sorts {
+    fn in_words(&self) -> String {
+        match self {
+            Sorts::Nobody => "nobody".to_string(),
+            Sorts::EachItsOwn => "each its own".to_string(),
+            Sorts::Only(named) => format!("only {named}"),
+        }
+    }
 }
 
 /// Whom the person lets sort new chats. None when the settings can't be read just now, while another program writes them:
@@ -892,11 +993,17 @@ fn who_answers<'a>(programs: &'a [Value], named: &str, New { program, provider, 
         .or_else(|| programs.iter().filter(can).find(|row| !provider.is_empty() && row["provider"] == provider.as_str()))
 }
 
+/// The exact arguments, empty ones too: `--tools ""` is how a program is started without any tool. A title can say anything,
+/// so only programs that have no tool for this question have an `ask` in the catalog.
+fn asked_with(program: &Value) -> Vec<String> {
+    program["ask"]["cmd"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
+}
+
 fn ask(program: &Value, question: &str) -> Result<String, String> {
     let (rules, _) = wake::load_runtime_rules_and_catalog(None);
     let path = wake::search_path(None, &rules);
-    let mut argv = wake::string_list(program["ask"].get("cmd"), false);
-    let name = argv.first().cloned().unwrap_or_default();
+    let mut argv = asked_with(program);
+    let name = argv.first().cloned().ok_or_else(|| "It can't be asked.".to_string())?;
     argv[0] = wake::which_program(&name, &path, None).ok_or_else(|| format!("{name} isn't on this computer."))?;
     // In a folder of nobody's project, so that no project's instructions come along.
     let done = wake::run_subprocess_once(&argv, Some(question), PATIENCE, Some(&path), Some(&std::env::temp_dir()));
@@ -1002,6 +1109,10 @@ fn round(state: &ServiceState, here: &[There], came: &dyn Fn(&str) -> Option<i64
         let_in_quiet(state, here, &ready_delayed);
     }
 
+    let who = who_sorts(state);
+    if let Some(who) = &who {
+        memory.sorted_by(state, who);
+    }
     let asks = |new: &New| content_identity(format!("{}\n{}\n{}\n{}", new.list, new.key, new.title, in_words(&new.groups)).as_bytes());
     let dedupe_of = |new: &New| content_identity(format!("{}|{}|{}|{}", new.list, new.key_hash, new.title_hash, new.group_tree_hash).as_bytes());
     let due: Vec<New> = new
@@ -1011,10 +1122,10 @@ fn round(state: &ServiceState, here: &[There], came: &dyn Fn(&str) -> Option<i64
     if due.is_empty() && memory.pending.is_empty() {
         return;
     }
-    let named = match who_sorts(state) {
+    let named = match &who {
         Some(Sorts::Nobody) => return,
         Some(Sorts::EachItsOwn) => String::new(),
-        Some(Sorts::Only(named)) => named,
+        Some(Sorts::Only(named)) => named.clone(),
         None => return due.iter().for_each(|new| memory.has_failed(asks(new))),
     };
     // Retry saving any answers we already have whose waiting time elapsed — never re-ask the AI for them.
@@ -1047,35 +1158,64 @@ fn round(state: &ServiceState, here: &[There], came: &dyn Fn(&str) -> Option<i64
             memory.has_failed(asks(&new));
             continue;
         };
-        let which = (new.list.clone(), program["id"].as_str().unwrap_or("").to_string(), in_words(&new.groups));
+        let id = program["id"].as_str().unwrap_or("");
+        if memory.resting.get(id).is_some_and(|until| *until > Instant::now()) {
+            continue;
+        }
+        let which = (new.list.clone(), id.to_string(), in_words(&new.groups));
         questions.entry(which).or_insert_with(|| (program, Vec::new())).1.push(new);
     }
     let mut plans: BTreeMap<String, RoundPlan> = BTreeMap::new();
-    for ((list, _, groups_text), (program, all)) in questions {
+    let mut asked: HashMap<String, usize> = HashMap::new();
+    let mut silent: BTreeSet<String> = BTreeSet::new();
+    'questions: for ((list, id, groups_text), (program, all)) in questions {
         for some in all.chunks(IN_ONE_QUESTION) {
+            // One that just didn't answer isn't asked about the others either. It would have been their turn: it counts for them.
+            if silent.contains(&id) {
+                memory.got_no_answer(state, some);
+                continue;
+            }
+            let times = asked.entry(id.clone()).or_default();
+            if *times == QUESTIONS_IN_A_ROUND {
+                memory.resting.insert(id.clone(), Instant::now() + REST);
+                break;
+            }
+            // Titles go out only while the person still wants that.
+            if who_sorts(state) != who {
+                break 'questions;
+            }
+            *times += 1;
             let titles: Vec<&str> = some.iter().map(|new| new.title.as_str()).collect();
             // The lists are free meanwhile: whoever got a place by then keeps it.
             let said = ask(program, &question(&groups_text, &titles))
                 .and_then(|said| answers(&said).ok_or_else(|| "It didn't answer the question.".to_string()));
             if let Err(why) = &said {
                 eprintln!("xdive-service: {} didn't say where {} new belong: {why}", program["name"].as_str().unwrap_or("The model"), some.len());
-                for new in some {
-                    memory.has_failed(asks(new));
-                }
+                silent.insert(id.clone());
+                memory.got_no_answer(state, some);
                 continue;
             }
             let Ok(said) = said else { continue };
+            let meant: Vec<(&New, MatchOutcome)> = some
+                .iter()
+                .enumerate()
+                .map(|(n, new)| (new, said[(n + 1).to_string()].as_str().map_or(MatchOutcome::Unclear, |said| meant(said, &new.groups))))
+                .collect();
+            let is_unclear = |outcome: &MatchOutcome| matches!(outcome, MatchOutcome::Unclear);
+            memory.got_no_answer(state, meant.iter().filter(|(_, outcome)| is_unclear(outcome)).map(|(new, _)| *new));
+            memory.got_an_answer(state, meant.iter().filter(|(_, outcome)| !is_unclear(outcome)).map(|(new, _)| *new));
             let plan = plans.entry(list.clone()).or_default();
-            for (n, new) in some.iter().enumerate() {
-                let raw_answer = said[(n + 1).to_string()].as_str().unwrap_or("");
-                match meant(raw_answer, &new.groups) {
+            for (new, outcome) in meant {
+                match outcome {
+                    // It stays where it is, and isn't filed as one that fits nowhere.
+                    MatchOutcome::Unclear => {}
                     MatchOutcome::Unique(group) => {
                         plan.matched.push(PlannedMatch {
                             goes: Goes {
                                 list: list.clone(),
                                 key: new.key.clone(),
                                 group: group.id.clone(),
-                                from_unsorted: new.from_unsorted,
+                                from_unsorted: new.from_unsorted.clone(),
                                 starter: None,
                             },
                             ask_hash: asks(new),
@@ -1105,7 +1245,17 @@ fn round(state: &ServiceState, here: &[There], came: &dyn Fn(&str) -> Option<i64
             }
         }
     }
+    let now = who_sorts(state);
+    if now.is_some() && now != who {
+        // Switched off, or somebody else sorts now: nothing moves any more.
+        return;
+    }
     for (list, plan) in plans {
+        // While the settings can't be read, nobody knows whether it's still wanted. The answer is kept.
+        if now.is_none() {
+            memory.keep_pending(list, plan, 0);
+            continue;
+        }
         if let Err(plan) = apply_round_plan(state, here, &list, plan, memory) {
             memory.keep_pending(list, plan, 0);
         }
@@ -1117,7 +1267,6 @@ fn apply_round_plan(state: &ServiceState, here: &[There], list: &str, plan: Roun
     let unsorted_ids = read_unsorted_folders(state);
     let present = keys(here, list);
     let same = same_ai(state);
-    let mut created_unsorted: Option<String> = None;
     let mut effective_unsorted: Option<String> = None;
     let mut placed_matches: Vec<usize> = Vec::new();
     let mut answered_hashes: Vec<String> = Vec::new();
@@ -1157,6 +1306,7 @@ fn apply_round_plan(state: &ServiceState, here: &[There], list: &str, plan: Roun
                         .is_some_and(|r| r["parent"].as_str() == Some(uid) && r["pinned"] != true);
                     in_folder && !is_also
                 };
+                let stands_at = |key: &str| spot(rows.iter().find(|r| row_matches_key(r, key) && r["also"] != true));
 
                 for (idx, item) in plan.matched.iter().enumerate() {
                     let goes = &item.goes;
@@ -1169,8 +1319,9 @@ fn apply_round_plan(state: &ServiceState, here: &[There], list: &str, plan: Roun
                         answered_hashes.push(item.ask_hash.clone());
                         continue;
                     }
-                    if goes.from_unsorted {
-                        if !still_in_unsorted_folder(&goes.key) || !is_group_present(&goes.group) {
+                    if let Some(stood) = &goes.from_unsorted {
+                        // One the person put to another spot meanwhile, in that folder too, stays where they put it.
+                        if !still_in_unsorted_folder(&goes.key) || stands_at(&goes.key) != *stood || !is_group_present(&goes.group) {
                             answered_hashes.push(item.ask_hash.clone());
                             continue;
                         }
@@ -1209,7 +1360,7 @@ fn apply_round_plan(state: &ServiceState, here: &[There], list: &str, plan: Roun
                     if is_left_alone(&item.new.key) {
                         continue;
                     }
-                    if item.new.from_unsorted {
+                    if item.new.from_unsorted.is_some() {
                         // Only keep/update an open gap while the chat is still in “Not sorted yet”.
                         if still_in_unsorted_folder(&item.new.key) {
                             recorded_unmatched.push(idx);
@@ -1234,7 +1385,8 @@ fn apply_round_plan(state: &ServiceState, here: &[There], list: &str, plan: Roun
                         let made = step.run("add", &args)?.1;
                         if let Some(uid) = made.first().cloned() {
                             step.keep_if_nonempty(&uid);
-                            created_unsorted = Some(uid.clone());
+                            // Before the step is kept: a stop in between must not lead to a second folder.
+                            save_unsorted_folder_id(state, list, &uid);
                             open_unsorted_id = Some(uid);
                         }
                     }
@@ -1270,11 +1422,6 @@ fn apply_round_plan(state: &ServiceState, here: &[There], list: &str, plan: Roun
             return Err(plan);
         }
         // `together` reverted the empty edit, so no holding folder was created.
-        created_unsorted = None;
-    }
-
-    if let Some(uid) = created_unsorted.as_deref() {
-        save_unsorted_folder_id(state, list, uid);
     }
 
     for idx in placed_matches {
@@ -1613,7 +1760,7 @@ mod tests {
             names.map(|name| Group { id: name.into(), name: name.into(), ancestors: Vec::new(), says: String::new(), made_ms: None, closed: false })
         };
         assert!(matches!(meant("Films", &groups(["Films", "films"])), MatchOutcome::Ambiguous(_)));
-        assert_eq!(meant("Books", &groups(["Films", "Live"])), MatchOutcome::None);
+        assert_eq!(meant("Books", &groups(["Films", "Live"])), MatchOutcome::Unclear);
         assert_eq!(meant("none", &groups(["Films", "Live"])), MatchOutcome::None);
         assert!(matches!(meant(" live ", &groups(["Films", "Live"])), MatchOutcome::Unique(g) if g.id == "Live"));
         let says = [Group { says: "Food".into(), ..groups(["Kitchen", ""])[0].clone() }];
@@ -1860,6 +2007,11 @@ mod tests {
         world.come(&[chat("a", "Cut the trailer"), chat("b", "A film")]);
         world.round(NOW, films);
         assert_eq!(world.asked(), 2);
+        // It named the closed one, which wasn't offered: that is no answer, and nothing moves.
+        assert_eq!(world.places(), ["a Films", "b -"]);
+        world.memory.unanswered.chats.values_mut().for_each(|(_, again)| *again = 0);
+        world.round(NOW, Ok("{\"1\": \"none\"}"));
+        assert_eq!(world.asked(), 3);
         let places = world.places();
         assert!(places.contains(&"a Films".to_string()), "{places:?}");
         assert!(places.contains(&"b Not sorted yet".to_string()), "{places:?}");
@@ -1869,7 +2021,7 @@ mod tests {
         world.close("Live", true);
         world.come(&[chat("b", "Another film")]);
         world.round(NOW, films);
-        assert_eq!(world.asked(), 2);
+        assert_eq!(world.asked(), 3);
         // A helper belongs to the AI that started it, even into a closed group.
         let helper = json!({ "id": "h", "canonical_key": "h", "room_id": "main", "session_title": "Look for faults", "parent": "a", "provider": "claude" });
         world.come(&[helper, chat("b", "Another film")]);
@@ -1889,7 +2041,7 @@ mod tests {
         world.round(NOW, films);
         world.close("Films", false);
         world.round(NOW, films);
-        assert_eq!(world.asked(), 3);
+        assert_eq!(world.asked(), 4);
     }
 
     #[test]
@@ -1978,9 +2130,9 @@ mod tests {
         for answer in [Err("Not signed in"), Ok("I can't tell")] {
             world.round(NOW, answer);
             world.round(NOW, answer);
-            let (_, again) = world.memory.failed.values_mut().next().unwrap();
-            assert!(*again > Instant::now());
-            *again = Instant::now();
+            let (_, again) = world.memory.unanswered.chats.values_mut().next().unwrap();
+            assert!(*again > now_ms());
+            *again = 0;
         }
         assert_eq!((world.asked(), world.places()), (2, vec!["a -".to_string()]));
         world.round(NOW, Ok("{\"1\": \"Films\"}"));
@@ -2003,18 +2155,143 @@ mod tests {
                 model_provider: text(model_provider),
                 groups: Vec::new(),
                 group_tree_hash: text(""),
-                from_unsorted: false,
+                from_unsorted: None,
             };
             who_answers(&programs, "", &new).map(|row| row["id"].as_str().unwrap().to_string())
         };
         assert_eq!(who("codex", "openai", "openai").as_deref(), Some("codex"));
         assert_eq!(who("claude-desktop", "claude", "").as_deref(), Some("claude-code"));
-        assert_eq!(who("antigravity", "google", "google").as_deref(), Some("antigravity"));
-        assert_eq!(who("gemini-cli", "google", "google").as_deref(), Some("gemini-cli"));
+        // These two can't be asked without their tools, and a title could make them read a file.
+        assert_eq!((who("antigravity", "google", "google"), who("gemini-cli", "google", "google")), (None, None));
         // Multi-provider CLIs enforce strict same-provider `only_for` boundaries.
         assert_eq!((who("codex", "openai", "somebody-else"), who("codex", "openai", "")), (None, None));
-        assert_eq!((who("antigravity", "google", "openai"), who("antigravity", "google", "")), (None, None));
         assert_eq!((who("cursor", "cursor", ""), who("", "", "")), (None, None));
+    }
+
+    fn chats(count: usize) -> Vec<Value> {
+        (0..count).map(|n| chat(&format!("n{n}"), &format!("Film {n}"))).collect()
+    }
+
+    fn all_films() -> String {
+        json!((1..=IN_ONE_QUESTION).map(|n| (n.to_string(), "Films")).collect::<BTreeMap<_, _>>()).to_string()
+    }
+
+    #[test]
+    fn switched_off_or_given_to_somebody_else_in_the_middle_sends_and_moves_nothing_more() {
+        for (n, by_then) in [json!(false), json!("codex")].into_iter().enumerate() {
+            let mut world = World::new(&format!("arrive-off-midway-{n}"));
+            world.come(&chats(50));
+            let asked = RefCell::new(0);
+            let ask = |_: &Value, _: &str| {
+                *asked.borrow_mut() += 1;
+                call(&world.state, "capabilities_set_preferences", json!({ (SORTED_BY): by_then }));
+                Ok(all_films())
+            };
+            round(&world.state, &world.here, &|_| Some(NOW), &ask, &mut world.memory);
+            assert_eq!(*asked.borrow(), 1, "no title goes out after {by_then}");
+            assert!(world.places().iter().all(|place| place.ends_with(" -")), "nothing moves after {by_then}: {:?}", world.places());
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_none_says_that_a_chat_fits_nowhere() {
+        let too_long = format!("{{\"1\": \"none\", \"2\": \"{}\"}}", "x".repeat(ANSWER_BYTES));
+        for (n, answer) in ["{}", "{\"1\": 5}", "{\"1\": \"\"}", "{\"1\": null}", "{\"1\": \"Fillms\"}", too_long.as_str()].into_iter().enumerate() {
+            let mut world = World::new(&format!("arrive-unanswered-{n}"));
+            world.come(&[chat("a", "Taxes")]);
+            world.round(NOW, Ok(answer));
+            assert_eq!((world.places(), world.memory.open_count("ais-main")), (vec!["a -".to_string()], 0), "answer {n}");
+            world.round(NOW, Ok(answer));
+            assert_eq!(world.asked(), 1, "it waits before it is asked about again");
+            world.memory.unanswered.chats.values_mut().for_each(|(_, again)| *again = 0);
+            world.round(NOW, Ok("{\"1\": \"None.\"}"));
+            assert_eq!((world.places(), world.memory.open_count("ais-main")), (vec!["a Not sorted yet".to_string()], 1), "answer {n}");
+        }
+    }
+
+    #[test]
+    fn one_the_person_moved_inside_not_sorted_yet_stays_there() {
+        let mut world = World::new("arrive-moved-inside");
+        world.come(&[chat("a", "Taxes"), chat("b", "More taxes"), chat("c", "Even more taxes")]);
+        world.round(NOW, Ok("{\"1\": \"none\", \"2\": \"none\", \"3\": \"none\"}"));
+        assert!(world.places().iter().all(|place| place.ends_with(" Not sorted yet")), "{:?}", world.places());
+        call(&world.state, "lists_add", json!({ "name": "Money" }));
+        let ask = |_: &Value, _: &str| {
+            call(&world.state, "lists_move", json!({ "rows": ["ai:a"], "after": "ai:c", "present": ["ai:a", "ai:b", "ai:c"] }));
+            Ok("{\"1\": \"Money\", \"2\": \"Money\", \"3\": \"Money\"}".to_string())
+        };
+        round(&world.state, &world.here, &|_| Some(NOW), &ask, &mut world.memory);
+        let places = world.places();
+        for place in ["a Not sorted yet", "b Money", "c Money"] {
+            assert!(places.contains(&place.to_string()), "{place}: {places:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_is_asked_without_tools_and_gets_its_empty_word() {
+        let (_, programs) = wake::load_runtime_rules_and_catalog(None);
+        let can_be_asked: BTreeSet<&str> = programs.iter().filter(|row| row["ask"]["cmd"].is_array()).filter_map(|row| row["id"].as_str()).collect();
+        assert_eq!(can_be_asked, BTreeSet::from(["claude-code", "codex"]), "another one only with proof that it has no tool for this question");
+        let claude = asked_with(programs.iter().find(|row| row["id"] == "claude-code").unwrap());
+        let at = claude.iter().position(|word| word == "--tools").unwrap();
+        assert_eq!(claude[at + 1..at + 3], ["", "--model"], "{claude:?}");
+        let codex = asked_with(programs.iter().find(|row| row["id"] == "codex").unwrap());
+        assert!(codex.windows(2).any(|words| words == ["--disable", "shell_tool"]), "{codex:?}");
+    }
+
+    #[test]
+    fn a_program_that_keeps_failing_is_left_alone_until_the_person_chooses_anew() {
+        let mut world = World::new("arrive-gives-up");
+        world.come(&chats(70));
+        world.round(NOW, Err("Not signed in"));
+        assert_eq!(world.asked(), 1, "one failure is enough for a round");
+        for _ in 0..30 {
+            world.memory.unanswered.chats.values_mut().for_each(|(_, again)| *again = 0);
+            world.round(NOW, Err("Not signed in"));
+        }
+        assert_eq!(world.asked(), TRIES_FOR_A_CHAT);
+        // It is still so after a restart.
+        world.memory = Memory::read(&world.state);
+        world.memory.unanswered.chats.values_mut().for_each(|(_, again)| *again = 0);
+        world.round(NOW, Err("Not signed in"));
+        assert_eq!(world.asked(), TRIES_FOR_A_CHAT);
+        let kept = std::fs::read_to_string(world.state.data_dir_resolved().join(UNANSWERED)).unwrap();
+        assert!(!kept.contains("Film"), "no title is kept");
+        // Off and on again: every chat has its tries again.
+        world.sorted_by(json!(false));
+        world.round(NOW, Err("nobody may be asked"));
+        assert_eq!(world.asked(), TRIES_FOR_A_CHAT);
+        world.sorted_by(json!(true));
+        world.round(NOW, Ok(&all_films()));
+        assert!(world.places().iter().any(|place| place.ends_with(" Films")));
+    }
+
+    #[test]
+    fn an_answer_that_couldnt_be_saved_goes_when_the_person_chooses_somebody_else() {
+        let mut world = World::new("arrive-kept-answer");
+        let lists = world.state.data_dir_resolved().join(FILE);
+        exec_sql_for_test(&lists, "CREATE TRIGGER fail_steps BEFORE INSERT ON steps BEGIN SELECT RAISE(FAIL, 'blocked for test'); END;");
+        world.come(&[chat("a", "Film A")]);
+        world.round(NOW, Ok("{\"1\": \"Films\"}"));
+        exec_sql_for_test(&lists, "DROP TRIGGER fail_steps;");
+        world.memory.pending.values_mut().for_each(|kept| kept.retry_at = Instant::now());
+        world.sorted_by(json!("codex"));
+        world.round(NOW, Ok("{\"1\": \"Films / Live\"}"));
+        assert_eq!((world.asked(), world.places()), (2, vec!["a Live".to_string()]));
+    }
+
+    #[test]
+    fn switching_on_with_many_old_chats_asks_only_so_much_in_a_round() {
+        let mut world = World::new("arrive-many");
+        world.come(&chats(100));
+        for _ in 0..5 {
+            world.round(NOW, Ok(&all_films()));
+        }
+        assert_eq!(world.asked(), QUESTIONS_IN_A_ROUND);
+        assert_eq!(world.places().iter().filter(|place| place.ends_with(" Films")).count(), QUESTIONS_IN_A_ROUND * IN_ONE_QUESTION);
+        world.memory.resting.clear();
+        world.round(NOW, Ok(&all_films()));
+        assert_eq!((world.asked(), world.places().iter().filter(|place| place.ends_with(" Films")).count()), (5, 100));
     }
 
     #[test]
@@ -2290,7 +2567,7 @@ mod tests {
                         list: "ais-main".to_string(),
                         key: new.key.clone(),
                         group: films.clone(),
-                        from_unsorted: false,
+                        from_unsorted: None,
                         starter: None,
                     },
                     ask_hash: asks(new),
@@ -2382,7 +2659,7 @@ mod tests {
             without_a_place(&open.lists, &world.here, &|_| Some(NOW), &same_ai(&world.state), &world.memory, &unsorted_ids, &BTreeMap::new())
         };
         assert_eq!(new_chats.len(), 1);
-        assert!(new_chats[0].from_unsorted, "u2 must be queued from the unsorted folder");
+        assert!(new_chats[0].from_unsorted.is_some(), "u2 must be queued from the unsorted folder");
         let plan = RoundPlan {
             matched: Vec::new(),
             unmatched: vec![RoundUnmatched {

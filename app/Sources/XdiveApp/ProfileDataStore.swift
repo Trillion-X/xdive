@@ -933,7 +933,7 @@ final class CapabilitiesSettingsStore: ObservableObject {
         let before = livestreamCameraQuietMode
         livestreamCameraQuietMode = enabled
         problem = nil
-        guard write() else { return putBackLivestream(before) }
+        guard write(Self.quietMode, enabled) else { return putBackLivestream(before) }
         guard let transport else { return }
         saves.save(back: { [weak self] in self?.putBackLivestream(before) }) { [weak self] in
             guard let self else { return true }
@@ -946,7 +946,7 @@ final class CapabilitiesSettingsStore: ObservableObject {
         let before = newAISortMode
         newAISortMode = mode
         problem = nil
-        guard write() else { return putBackSortMode(before) }
+        guard write(Self.sortMode, mode.jsonValue) else { return putBackSortMode(before) }
         guard let transport else { return }
         saves.save(back: { [weak self] in self?.putBackSortMode(before) }) { [weak self] in
             guard let self else { return true }
@@ -957,27 +957,24 @@ final class CapabilitiesSettingsStore: ObservableObject {
 
     private func putBackLivestream(_ before: Bool) {
         livestreamCameraQuietMode = before
-        _ = write()
+        _ = write(Self.quietMode, before)
         problem = AppState.notSaved
     }
 
     private func putBackSortMode(_ before: NewAISortMode) {
         newAISortMode = before
-        _ = write()
+        _ = write(Self.sortMode, before.jsonValue)
         problem = AppState.notSaved
     }
 
-    private var settings: [String: Any] {
-        [
-            "livestream_camera_quiet_mode": livestreamCameraQuietMode,
-            "new_ais_are_sorted_by": newAISortMode.jsonValue,
-        ]
-    }
+    private static let quietMode = "livestream_camera_quiet_mode"
+    private static let sortMode = "new_ais_are_sorted_by"
 
-    private func write() -> Bool {
+    /// Only the one that was changed: what this window remembers of the others can be old.
+    private func write(_ key: String, _ value: Any) -> Bool {
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONSerialization.data(withJSONObject: Self.saved(at: fileURL).merging(settings) { _, new in new }, options: [.prettyPrinted, .sortedKeys])
+            try JSONSerialization.data(withJSONObject: Self.saved(at: fileURL).merging([key: value]) { _, new in new }, options: [.prettyPrinted, .sortedKeys])
                 .write(to: fileURL, options: .atomic)
             return true
         } catch {

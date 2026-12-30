@@ -870,10 +870,6 @@
         "--output-format",
         "json"
       ],
-      "ask": {
-        "cmd": ["agy", "--print", "--mode", "plan", "--sandbox", "--disable-slash-commands", "--input-format", "text", "--output-format", "text"],
-        "only_for": ["google"]
-      },
       "steer_cmd": null,
       "supports_wait_flag": false,
       "wait_args": [],
@@ -2640,10 +2636,6 @@
         "--prompt",
         "-"
       ],
-      "ask": {
-        "cmd": ["gemini", "--approval-mode", "plan", "--output-format", "text", "--prompt", "Return only the requested classification."],
-        "only_for": ["google"]
-      },
       "steer_cmd": null,
       "supports_wait_flag": false,
       "wait_args": [],
