@@ -993,16 +993,18 @@ public final class DirectPlaneMapper: @unchecked Sendable {
             motor.velocity.x += derivative * (rawDX / dt - motor.velocity.x)
             motor.velocity.y += derivative * (rawDY / dt - motor.velocity.y)
             let speed = hypot(motor.velocity.x, motor.velocity.y)
-            let a = alpha(transfer.minCutoffHz + max(0, transfer.beta) * speed * 100)
+            let cutoff: Double = transfer.minCutoffHz + max(0, transfer.beta) * Double(speed) * 100
+            let a = alpha(cutoff)
             let delta = CGPoint(x: a * (raw.x - motor.filtered.x), y: a * (raw.y - motor.filtered.y))
             motor.filtered.x += delta.x
             motor.filtered.y += delta.y
             let next: CGPoint
             if relative {
-                let ramp = min(1, max(0, (speed - 0.12) / 0.65))
+                let ramp: Double = min(1, max(0, (Double(speed) - 0.12) / 0.65))
                 let acceleration = binding.targetAction == "overlay.ink_stroke"
                     ? min(0.10, max(0, transfer.acceleration)) : max(0, transfer.acceleration)
-                let gain = precision * (1 + 6 * acceleration * ramp * ramp * (3 - 2 * ramp))
+                let eased: Double = ramp * ramp * (3 - 2 * ramp)
+                let gain: Double = precision * (1 + 6 * acceleration * eased)
                 let scale = gain * min(8, transfer.gain) / span
                 next = CGPoint(x: previous.x + scale * delta.x, y: previous.y + scale * delta.y)
             } else if mode == "absolute" {
