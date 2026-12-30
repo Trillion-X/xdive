@@ -2743,45 +2743,10 @@ impl ServiceState {
         if fname != "xdive-local-session" && !fname.starts_with("xdive-local-session-") {
             return false;
         }
-        let resolved_canon = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
-        let Ok(exe) = std::env::current_exe() else {
-            return false;
-        };
-        let exe_canon = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
-        let Some(exe_dir) = exe_canon.parent() else {
-            return false;
-        };
-        let is_cargo_test_runner = exe_dir.file_name().and_then(|n| n.to_str()) == Some("deps");
-        let dir_matches = |dir: &Path| {
-            if dir == exe_dir {
-                return true;
-            }
-            if !is_cargo_test_runner {
-                return false;
-            }
-            if exe_dir.parent().is_some_and(|parent| dir == parent) {
-                return true;
-            }
-            // Support Cargo `--build-dir` / `CARGO_BUILD_BUILD_DIR` split during `cargo test`,
-            // where test runners live in `<build-dir>/<profile>/deps/` while package binaries
-            // live in `<CARGO_MANIFEST_DIR>/target/<profile>/`. Never active in production!
-            #[cfg(test)]
-            {
-                let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-                return ["debug", "release"].iter().any(|profile| {
-                    let expected = manifest_target.join(profile);
-                    let expected_canon = std::fs::canonicalize(&expected).unwrap_or(expected);
-                    dir == expected_canon
-                });
-            }
-            #[cfg(not(test))]
-            {
-                let _ = dir;
-                false
-            }
-        };
-        resolved_canon.parent().is_some_and(dir_matches)
-            || resolved.parent().is_some_and(dir_matches)
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let own: Vec<PathBuf> = crate::wake::own_program_dirs().iter().map(|dir| real(dir)).collect();
+        let is_own = |program: &Path| program.parent().is_some_and(|dir| own.iter().any(|one| *one == real(dir)));
+        is_own(&real(&resolved)) || is_own(&resolved)
     }
 
     /// Strict gate for injecting scoped `thinks_with` LLM env vars (`XDIVE_LOCAL_LLM_API_KEY`, etc.):
@@ -5438,26 +5403,8 @@ impl ServiceState {
         if direct.is_absolute() && direct.is_file() {
             return Some(direct);
         }
-        let mut search_dirs: Vec<PathBuf> = Vec::new();
-        // Check the service executable's own directory first (plus parent when running inside
-        // `target/<profile>/deps` under `cargo test`) so bundled sibling binaries like
-        // `xdive-local-session` resolve deterministically even on a clean PATH.
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                search_dirs.push(dir.to_path_buf());
-                if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
-                    if let Some(parent) = dir.parent() {
-                        search_dirs.push(parent.to_path_buf());
-                    }
-                    #[cfg(test)]
-                    {
-                        let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-                        search_dirs.push(manifest_target.join("debug"));
-                        search_dirs.push(manifest_target.join("release"));
-                    }
-                }
-            }
-        }
+        // The service's own programs come first, so they are found even on a clean PATH.
+        let mut search_dirs = crate::wake::own_program_dirs();
         if let Some(ep) = extra_path {
             if !ep.is_empty() {
                 search_dirs.extend(std::env::split_paths(ep));

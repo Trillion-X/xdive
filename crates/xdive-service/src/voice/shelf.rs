@@ -270,13 +270,18 @@ fn rows(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
+/// A computer sold with 16 GB tells its programs about 15.6 GiB. That is still enough for what needs 16 GB.
+fn enough_ram(needs_gb: f64, has_gib: f64) -> bool {
+    needs_gb * 1e9 <= has_gib * 1073741824.0
+}
+
 pub(super) fn free_local(row: &Value) -> bool {
     row["commercial_safe"] == true
         && row["billing_tier"] == "free_local"
         && row["enabled"] != false
         && row["requires_explicit_user_pick"] != true
         && row["is_own"] != true
-        && row["min_ram_gb"].as_f64().unwrap_or_default() <= physical_ram_gib()
+        && enough_ram(row["min_ram_gb"].as_f64().unwrap_or_default(), physical_ram_gib())
 }
 
 pub(super) fn servers(job: &str) -> impl Iterator<Item = Value> {
@@ -449,6 +454,12 @@ pub(super) fn inspect() -> Value {
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn a_computer_sold_with_16_gb_has_enough_for_what_needs_16() {
+        assert!(enough_ram(16.0, 15.6) && enough_ram(16.0, 16.0) && enough_ram(0.0, 0.0));
+        assert!(!enough_ram(16.0, 11.7) && !enough_ram(24.0, 15.6) && !enough_ram(32.0, 24.0));
+    }
 
     #[test]
     fn tier_rules_rank_by_platform_and_ram_with_data_supplied_ids() {

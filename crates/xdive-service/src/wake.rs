@@ -937,6 +937,28 @@ pub fn where_for_actor(
     Map::new()
 }
 
+/// Where the programs that come with the service are: beside it. A test runs from a folder of its own, further inside.
+pub(crate) fn own_program_dirs() -> Vec<PathBuf> {
+    let Ok(exe) = env::current_exe() else { return Vec::new() };
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+    let mut dirs: Vec<PathBuf> = exe.parent().map(PathBuf::from).into_iter().collect();
+    if let Some(built) = built_beside(&exe) {
+        dirs.push(built.to_path_buf());
+        // The build folder can be set apart from the one the finished programs go to.
+        #[cfg(test)]
+        dirs.extend(["debug", "release"].map(|profile| Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(profile)));
+    }
+    dirs
+}
+
+/// The folder of the finished programs for a test at `exe`: `<it>/deps/test`, and with newer build tools `<it>/build/<package>/<hash>/out/test`.
+fn built_beside(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    if dir.ends_with("deps") { return dir.parent(); }
+    let build = dir.ends_with("out").then(|| dir.ancestors().nth(3))??;
+    build.ends_with("build").then(|| build.parent())?
+}
+
 pub fn search_path(path_env: Option<&str>, rules: &Value) -> String {
     let base_path = path_env
         .map(String::from)
@@ -949,22 +971,7 @@ pub fn search_path(path_env: Option<&str>, rules: &Value) -> String {
             }
         }
     }
-    // Include the service's own executable directory (and its parent for `target/{debug,release}/deps`
-    // test runners) so bundled sibling binaries like `xdive-local-session` resolve automatically.
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            raw_entries.push(dir.to_string_lossy().into_owned());
-            if let Some(parent) = dir.parent() {
-                raw_entries.push(parent.to_string_lossy().into_owned());
-            }
-            #[cfg(test)]
-            if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
-                let manifest_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-                raw_entries.push(manifest_target.join("debug").to_string_lossy().into_owned());
-                raw_entries.push(manifest_target.join("release").to_string_lossy().into_owned());
-            }
-        }
-    }
+    raw_entries.extend(own_program_dirs().iter().map(|dir| dir.to_string_lossy().into_owned()));
     // Always include standard user & Homebrew binary locations so Finder/LaunchServices
     // launches (PATH=/usr/bin:/bin:/usr/sbin:/sbin) still find agy, t3, claude, codex, etc.
     for fallback in ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
@@ -3219,6 +3226,16 @@ mod tests {
             assert_eq!(argv[3], scratch.to_string_lossy());
         } else {
             assert_eq!(argv[3], ".");
+        }
+    }
+
+    #[test]
+    fn a_test_finds_the_finished_programs_wherever_the_build_puts_it() {
+        let beside = |exe| built_beside(Path::new(exe)).and_then(Path::to_str);
+        assert_eq!(beside("/t/debug/deps/service-1a2b"), Some("/t/debug"));
+        assert_eq!(beside("/t/debug/build/xdive-service/1a2b/out/service-1a2b"), Some("/t/debug"));
+        for finished in ["/Applications/xdive.app/Contents/MacOS/xdive-service", "/t/debug/xdive-service", "/home/out/xdive-service"] {
+            assert_eq!(beside(finished), None, "{finished}");
         }
     }
 }
