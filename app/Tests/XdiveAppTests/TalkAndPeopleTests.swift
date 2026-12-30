@@ -172,8 +172,12 @@ extension EveryScreenPictures {
                     !old.contains(ObjectIdentifier($0)) && !$0.ordersFront && $0.triggerScreenRect.intersects(origin.frame)
                 }
             }
-            // A crowded Mac takes longer than the eight turns above.
-            for _ in 0..<100 where itsPanel() == nil { try await settle(origin, 1) }
+            // A row that isn't drawn yet has no panel to open, so the pointer comes again until it is.
+            for _ in 0..<100 where itsPanel() == nil {
+                level.dismissAll()
+                level.beginHover(id: id)
+                try await settle(origin, 2)
+            }
             let panel = try #require(itsPanel(), "No hidden panel for \(id)")
             #expect(!panel.isVisible && bounds.contains(panel.frame))
             try await settle(panel)
