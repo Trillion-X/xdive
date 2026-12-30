@@ -439,6 +439,7 @@ struct PopoverView: View {
     @ViewState private var smoothScrollTask: Task<Void, Never>? = nil
     @ViewState private var stepsExpanded: Bool
     @ViewState private var coordinatorChatExpanded: Bool
+    @ViewState private var composerOpen: Bool
     @ViewState private var inlineChatDraft: String
     @ViewState private var resizeGripHovered = false
     @ViewState private var focusedActorID: String?
@@ -474,6 +475,7 @@ struct PopoverView: View {
         initialSelectedCatalogItemID: String? = nil,
         initialMentionPickerOpen: Bool = false,
         initialInlineChatDraft: String = "",
+        initialComposerOpen: Bool = false,
         preferredWidth: CGFloat? = nil,
         preferredHeight: CGFloat? = nil,
         showArrow: Bool = true,
@@ -522,6 +524,7 @@ struct PopoverView: View {
         self.onOpenSurfaceViewer = onOpenSurfaceViewer
         _stepsExpanded = ViewState(initialValue: initialStepsExpanded)
         _coordinatorChatExpanded = ViewState(initialValue: initialRoomChatExpanded)
+        _composerOpen = ViewState(initialValue: initialComposerOpen || initialRoomChatExpanded || initialMentionPickerOpen || !initialInlineChatDraft.isEmpty)
         _showAddPeerLauncher = ViewState(initialValue: initialAddPeerExpanded || state.addPeerLauncherOpen)
         _inlineChatDraft = ViewState(initialValue: initialInlineChatDraft)
     }
@@ -685,6 +688,7 @@ struct PopoverView: View {
     private func focusChatHere(for actor: ActorSeen) {
         hoverPopoverGroup.dismissAll(recordWarmTimestamp: false)
         withAnimation(Theme.Motion.snappy) {
+            composerOpen = true
             aiList.hears([AIList.key(of: actor)])
             targetedActorIDs = [actor.id]
             focusedActorID = actor.id
@@ -761,8 +765,17 @@ struct PopoverView: View {
             if isCutOff {
                 ScreenOpener.open("screen:xdive/connection-notice") { brainProblem }
             } else {
-                LiveCapabilitiesStripView(state: state)
-                equalPeerRoomMiddleContent
+                LiveCapabilitiesStripView(
+                    state: state,
+                    composerOpen: $composerOpen,
+                    peopleOpen: $choosing,
+                    showMoreMenu: !showsExpandedChrome,
+                    onOpenScreens: AIDesktops.areOn ? { openSurfaceViewer(state.liveAgents) } : nil,
+                    onOpenSettings: openSettings
+                )
+                if showsExpandedChrome {
+                    equalPeerRoomMiddleContent
+                }
             }
 
             if let decision = state.pendingDecisions.first(where: { !choosing || showsConversation || asker(of: $0) == nil }) {
@@ -816,9 +829,19 @@ struct PopoverView: View {
         }
     }
 
+    /// True only when the person explicitly unfolded Typing, People/Rooms, or has an active draft/dictation.
+    /// At rest, the popover stays one serene borderless icon bar with zero chatbox or avatar shoved in their face.
+    private var showsComposerTray: Bool {
+        composerOpen || !inlineChatDraft.isEmpty || state.voiceCaptureMode == .turnDictate || state.waitsForWords
+    }
+
+    private var showsExpandedChrome: Bool {
+        showsComposerTray || choosing || showsConversation || showAddPeerLauncher || showRoomSwitcherCard
+    }
+
     var body: some View {
         let _ = state.screenLookRevision
-        let width: CGFloat? = connectionAlone ? nil : activeWidth
+        let width: CGFloat? = (connectionAlone || !showsExpandedChrome) ? nil : activeWidth
         let customHeight = connectionAlone ? nil : activeCustomHeight
         let activeArrowHeight: CGFloat = showArrow ? Self.arrowHeight : 0
         let bubbleShape = PopoverBubbleShape(
@@ -830,7 +853,7 @@ struct PopoverView: View {
 
         let cardBody = VStack(spacing: 0) {
             VStack(spacing: 10) {
-                if !connectionAlone { header }
+                if !connectionAlone && showsExpandedChrome { header }
 
                 if state.moments.makerOpen {
                     ScreenOpener.open("screen:xdive/moment-maker") { MakerInMenu(maker: state.moments.maker, moments: state.moments, songs: state.moments.songs, width: width ?? activeWidth, most: effectiveMaxHeight) }
@@ -839,7 +862,7 @@ struct PopoverView: View {
                 }
             }
 
-            if !state.moments.makerOpen {
+            if !state.moments.makerOpen && showsComposerTray {
                 VStack(spacing: 0) {
                     Group {
                         if state.showsAIs {
@@ -853,11 +876,14 @@ struct PopoverView: View {
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { belowHeight = $0 }
             }
         }
-        .padding(.top, activeArrowHeight + 16)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 16)
+        .padding(.top, activeArrowHeight + (showsExpandedChrome ? 16 : 10))
+        .padding(.horizontal, 14)
+        .padding(.bottom, showsExpandedChrome ? 16 : 10)
         .frame(width: width, alignment: .top)
         .frame(height: customHeight, alignment: .top)
+        .onChange(of: composerOpen) { _, open in
+            if open { inlineComposerFocused = true }
+        }
 
         let decoratedCard = Group {
             if customHeight != nil {
@@ -924,7 +950,7 @@ struct PopoverView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !connectionAlone, onResizeChanged != nil || customHeight != nil || width != Self.fixedWidth {
+            if !connectionAlone, showsExpandedChrome, onResizeChanged != nil || customHeight != nil || width != Self.fixedWidth {
                 PopoverResizeCornerGlyph(
                     hovered: resizeGripHovered,
                     restingColor: P.ink3.opacity(0.45),

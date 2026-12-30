@@ -1209,6 +1209,46 @@ struct EveryScreenPictures {
         try await shot("fun-game-needs-friend", friendState)
     }
 
+    /// Ultra-minimal 1-row calm popover Brand Gate shots (idle collapsed, live tracking, unfolded Type tray) — Light + Dark.
+    @Test func calmPopoverBarShots() async throws {
+        let dp = DirectPlaneRuntime.shared
+        func setFixtureCapabilities(hands: CapabilityTelemetryState, eyes: CapabilityTelemetryState, voice: CapabilityTelemetryState = .available) {
+            dp.registerCapabilityProvider(id: "local.mac.senses-and-outputs") {
+                [
+                    CapabilityDescriptor(id: "cap:camera_hands:main", freedom: "expression", kind: "camera_hands", label: "Hands", symbol: "hand.raised.fill", tone: "cobalt", signalsOut: ["point", "pinch"], telemetryState: hands, activeSourceLabel: "MacBook Pro Camera", supportsBindingsInspector: true),
+                    CapabilityDescriptor(id: "cap:camera_face_eyes:main", freedom: "expression", kind: "camera_face_eyes", label: "Eyes & face", symbol: "faceid", tone: "emerald", inactiveSymbolTone: "red", signalsOut: ["gaze", "blink"], telemetryState: eyes, activeSourceLabel: "MacBook Pro Camera", supportsBindingsInspector: true),
+                    CapabilityDescriptor(id: "cap:mic_voice:main", freedom: "expression", kind: "mic_voice", label: "Voice", symbol: "waveform", tone: "emerald", signalsOut: ["utterance"], telemetryState: voice),
+                    CapabilityDescriptor(id: "cap:silent_speech:main", freedom: "expression", kind: "silent_speech", label: "Silent", symbol: "mouth.fill", tone: "teal", signalsOut: ["utterance"], telemetryState: .available),
+                    CapabilityDescriptor(id: "cap:audio_output:default", freedom: "perception", kind: "audio_output", label: "Speakers", symbol: "speaker.wave.2.fill", tone: "amber", signalsIn: ["audio_stream"], telemetryState: .enabled),
+                ]
+            }
+        }
+
+        // 1. Default collapsed 1-row calm bar (idle — zero header text, zero chatbox, zero Linda avatar, red Face ID when off)
+        let idleState = try state([Self.ada, Self.theo, Self.mina])
+        setFixtureCapabilities(hands: .available, eyes: .available)
+        try await draw("calm-popover-default-idle", .none) {
+            PopoverView(state: idleState, maximumHeight: 900, showArrow: true, isFloating: false, onToggleDock: {})
+                .padding(28).background(Color(nsColor: .underPageBackgroundColor))
+        }
+
+        // 2. Active live tracking state (honest live green ONLY on tracking Hands, calm standby ink on Eyes)
+        let trackingState = try state([Self.ada, Self.theo, Self.mina])
+        setFixtureCapabilities(hands: .tracking, eyes: .enabled)
+        try await draw("calm-popover-live-tracking", .none) {
+            PopoverView(state: trackingState, maximumHeight: 900, showArrow: true, isFloating: false, onToggleDock: {})
+                .padding(28).background(Color(nsColor: .underPageBackgroundColor))
+        }
+
+        // 3. Unfolded Type tray (full intact composer + compact recipient bar revealed ONLY on click of Typing icon)
+        let typingState = try state([Self.ada, Self.theo, Self.mina])
+        setFixtureCapabilities(hands: .available, eyes: .available)
+        try await draw("calm-popover-type-unfolded", .none) {
+            PopoverView(state: typingState, maximumHeight: 900, initialComposerOpen: true, showArrow: true, isFloating: false, onToggleDock: {})
+                .padding(28).background(Color(nsColor: .underPageBackgroundColor))
+        }
+    }
+
     /// What the service would say, for the pages that ask it.
     nonisolated static func service(_ line: String) -> (Int, String) {
         if line.hasSuffix("app-notes") { return (200, #"{"ok":true,"apps":{"Mail":["Keep replies short."]},"enabled":true}"#) }

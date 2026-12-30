@@ -20,6 +20,24 @@
       "capabilityLevel": "L1_operate"
     },
     {
+      "id": "hand-index-to-overlay-ink",
+      "label": "Draw live strokes in the air with index finger",
+      "enabled": true,
+      "sourceFeature": "hand.index_tip",
+      "targetAction": "overlay.ink_stroke",
+      "transfer": {
+        "gain": 1.0,
+        "deadzone": 0.0015,
+        "marginInset": 0.14,
+        "mirrorX": true,
+        "minCutoffHz": 1.5,
+        "beta": 0.03,
+        "fidelity": "assisted",
+        "anticipateAbortSafe": true
+      },
+      "capabilityLevel": "L2_augment"
+    },
+    {
       "id": "hand-pinch-to-click-drag",
       "label": "Pinch to click and drag",
       "enabled": true,

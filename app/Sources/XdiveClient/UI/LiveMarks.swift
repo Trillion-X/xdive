@@ -23,6 +23,15 @@ public struct MarkSpot: Sendable {
     var app: pid_t?
 }
 
+public extension MarkSpot {
+    init(rect: CGRect, look: (@Sendable () -> MarkPlace)? = nil) {
+        self.rect = rect
+        self.look = look
+        self.now = nil
+        self.app = nil
+    }
+}
+
 /// A mark an AI asked for, with its spots found. `at` may be empty: a note, or an arrow that only points to `to`.
 public struct NewMark {
     public var id: String
@@ -40,6 +49,35 @@ public struct NewMark {
     public var says: String
     /// What it covers is black for everybody who watches this screen, as long as the mark is there.
     var cover: SecureFieldMask.Cover?
+}
+
+public extension NewMark {
+    init(
+        id: String,
+        by: String,
+        kind: MarkKind,
+        at: [MarkSpot] = [],
+        to: MarkSpot? = nil,
+        text: String? = nil,
+        number: Int? = nil,
+        path: String? = nil,
+        view: CGSize? = nil,
+        seconds: Double? = nil,
+        says: String
+    ) {
+        self.id = id
+        self.by = by
+        self.kind = kind
+        self.at = at
+        self.to = to
+        self.text = text
+        self.number = number
+        self.path = path
+        self.view = view
+        self.seconds = seconds
+        self.says = says
+        self.cover = nil
+    }
 }
 
 /// What a look found for one mark: a place for each of its spots, in order. Nil: that spot stands still.

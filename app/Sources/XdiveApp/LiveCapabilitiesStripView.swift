@@ -4,14 +4,24 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
-/// Pure Open-DATA Live Capabilities Strip (`capabilities.v1`) for the Mac menu-bar surface.
+/// Ultra-minimal, pure open-DATA 1-row borderless capability bar (`capabilities.v1`) for the Mac menu-bar popover.
 ///
-/// Zero hardcoded capability IDs, zero hardcoded labels, zero `switch cap.kind`:
-/// renders 100% dynamically from `DirectPlaneRuntime.shared.capabilities` across all 4 Freedoms
-/// (`expression`, `perception`, `action`, `participation`) with 7 honest live telemetry states
-/// (zero fake decorative motion when `.enabled` and idle) and plain `Turn all on` / `Turn all off`.
+/// - Zero header/status text clutter ("Senses & outputs", "Ready · sensing on", "Turn all off" live in the inspector/More menu).
+/// - Zero dark square boxes behind icons (`icon-in-a-box` eliminated; calm 36×36 borderless tap targets with hover highlight + tooltip).
+/// - 100% honest live telemetry colors:
+///   - `.tracking` / `.recognizing` / `.acting` (actually perceiving/acting live) -> `.systemGreen`
+///   - `.enabled` (armed standby, not currently seeing hand/face/voice) -> calm `P.ink` (never lying green)
+///   - `.interrupted` (camera denied or capture unavailable while enabled) -> `.systemRed` (click opens Camera Settings)
+///   - `.available` / `.unavailable` (off) -> `inactiveSymbolTone` (e.g. `.systemRed` on `faceid`) or muted `P.ink3`
+/// - Progressive disclosure: Typing (`keyboard`), People (`person.2`), and More (`slider.horizontal.3`) unfold full intact panels on demand.
 struct LiveCapabilitiesStripView: View {
     @ObservedObject var state: AppState
+    @Binding var composerOpen: Bool
+    @Binding var peopleOpen: Bool
+    var showMoreMenu: Bool = true
+    var onOpenScreens: (() -> Void)? = nil
+    var onOpenSettings: (() -> Void)? = nil
+
     @ObservedObject private var gazeStore = MultimodalGazeGesturesStore.shared
     @ObservedObject private var directPlane = DirectPlaneRuntime.shared
     @ObservedObject private var vision = VisionMultimodalTracker.shared
@@ -22,73 +32,95 @@ struct LiveCapabilitiesStripView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var inspectedCapabilityID: String?
+    @State private var hoveredID: String?
 
-    private var liveStatusText: String? {
-        if let reason = directPlane.interruptReason, !reason.isEmpty {
-            return reason
-        }
-        if directPlane.capabilities.contains(where: { $0.telemetryState == .acting }) {
-            let ms = max(1, Int(directPlane.lastLatencyMs.rounded()))
-            return "Direct control · \(ms) ms · Esc×2 to stop"
-        }
-        if let tracking = directPlane.capabilities.first(where: { $0.telemetryState == .tracking }) {
-            if let src = tracking.activeSourceLabel, !src.isEmpty {
-                return "Tracking · \(src)"
-            }
-            return "Tracking live"
-        }
-        if directPlane.anyToggleableExpressionOn {
-            return "Ready · sensing on"
-        }
-        return nil
+    private var expressionCapabilities: [CapabilityDescriptor] {
+        directPlane.capabilities.filter { $0.freedom == "expression" }
+    }
+
+    private var outputCapabilities: [CapabilityDescriptor] {
+        directPlane.capabilities.filter { $0.freedom != "expression" }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Senses & outputs")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(P.ink3)
-
-                if let status = liveStatusText {
-                    Text(status)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(directPlane.interruptReason != nil ? P.cutaway : P.ink3)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                Spacer(minLength: 4)
-
-                Button {
-                    directPlane.setAllExpressionCapabilitiesEnabled(!directPlane.anyToggleableExpressionOn)
-                } label: {
-                    let anyOn = directPlane.anyToggleableExpressionOn
-                    Text(anyOn ? "Turn all off" : "Turn all on")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(anyOn ? P.ink : P.canopy)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule().fill(anyOn ? P.hairline.opacity(0.65) : P.canopy.opacity(0.14))
-                        )
-                }
-                .buttonStyle(.plain)
+        HStack(spacing: 4) {
+            ForEach(expressionCapabilities) { cap in
+                capabilityIconButton(cap)
+                    .popover(isPresented: Binding(
+                        get: { inspectedCapabilityID == cap.id },
+                        set: { if !$0 { inspectedCapabilityID = nil } }
+                    ), arrowEdge: .bottom) {
+                        capabilityBindingsPopover(for: cap)
+                    }
             }
 
-            HStack(spacing: 6) {
-                ForEach(directPlane.capabilities) { cap in
-                    capabilityTile(cap)
-                        .popover(isPresented: Binding(
-                            get: { inspectedCapabilityID == cap.id },
-                            set: { if !$0 { inspectedCapabilityID = nil } }
-                        ), arrowEdge: .bottom) {
-                            capabilityBindingsPopover(for: cap)
+            utilityIconButton(
+                id: "ui:type",
+                symbol: "keyboard",
+                active: composerOpen,
+                help: composerOpen ? "Hide typing" : "Type a message"
+            ) {
+                withAnimation(Theme.Motion.snappy) { composerOpen.toggle() }
+            }
+
+            if showMoreMenu {
+                Spacer().frame(width: 14)
+            } else {
+                Spacer(minLength: 12)
+            }
+
+            utilityIconButton(
+                id: "ui:people",
+                symbol: "person.2",
+                active: peopleOpen,
+                help: peopleOpen ? "Hide people & rooms" : "People, AIs & rooms"
+            ) {
+                withAnimation(Theme.Motion.snappy) { peopleOpen.toggle() }
+            }
+
+            ForEach(outputCapabilities) { cap in
+                capabilityIconButton(cap)
+                    .popover(isPresented: Binding(
+                        get: { inspectedCapabilityID == cap.id },
+                        set: { if !$0 { inspectedCapabilityID = nil } }
+                    ), arrowEdge: .bottom) {
+                        capabilityBindingsPopover(for: cap)
+                    }
+            }
+
+            if showMoreMenu {
+                Menu {
+                    if directPlane.interruptReason != nil {
+                        Button("Allow Camera in System Settings…") {
+                            gazeStore.openCameraPrivacySettings()
                         }
+                        Divider()
+                    }
+                    Button(directPlane.anyToggleableExpressionOn ? "Turn all sensing off" : "Turn all sensing on") {
+                        directPlane.setAllExpressionCapabilitiesEnabled(!directPlane.anyToggleableExpressionOn)
+                    }
+                    if let onOpenScreens {
+                        Button("Screens & computers") { onOpenScreens() }
+                    }
+                    Divider()
+                    if let onOpenSettings {
+                        Button("Settings…") { onOpenSettings() }
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(hoveredID == "ui:more" ? P.ink : P.ink2)
+                        .frame(width: 34, height: 34)
+                        .background(hoverHalo(active: hoveredID == "ui:more"))
+                        .contentShape(Rectangle())
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .onHover { hoveredID = $0 ? "ui:more" : (hoveredID == "ui:more" ? nil : hoveredID) }
+                .help("More controls & settings")
             }
         }
-        .padding(.vertical, 4)
         .onAppear {
             Task { await gazeStore.refreshCameras() }
             syncAll()
@@ -104,48 +136,85 @@ struct LiveCapabilitiesStripView: View {
     }
 
     @ViewBuilder
-    private func capabilityTile(_ cap: CapabilityDescriptor) -> some View {
-        let isOn = cap.telemetryState.isOn
+    private func capabilityIconButton(_ cap: CapabilityDescriptor) -> some View {
+        let isHovered = hoveredID == cap.id
         let allowsMotion = cap.telemetryState.allowsLiveMotion && !reduceMotion
         let dx: CGFloat = allowsMotion ? CGFloat((cap.liveOffsetX ?? 0) * 2.2) : 0
         let dy: CGFloat = allowsMotion ? CGFloat((cap.liveOffsetY ?? 0) * 2.2) : 0
-        let glyphColor: Color = isOn ? Color(nsColor: .systemGreen) : inactiveGlyphColor(cap)
 
         Button {
-            directPlane.toggleCapability(id: cap.id)
-        } label: {
-            VStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
-                    .frame(width: 32, height: 32)
-                    .overlay {
-                        Image(systemName: cap.symbol)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(glyphColor)
-                            .offset(x: dx, y: dy)
-                            .animation(allowsMotion ? .easeOut(duration: 0.08) : nil, value: dx)
-                            .animation(allowsMotion ? .easeOut(duration: 0.08) : nil, value: dy)
-                    }
-                    .frame(width: 36, height: 36)
-
-                Text(cap.label)
-                    .font(.system(size: 10, weight: isOn ? .semibold : .regular))
-                    .foregroundStyle(isOn ? P.ink : P.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            if cap.telemetryState == .interrupted && cap.supportsBindingsInspector {
+                gazeStore.openCameraPrivacySettings()
+            } else {
+                directPlane.toggleCapability(id: cap.id)
             }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+        } label: {
+            Image(systemName: cap.symbol)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(honestGlyphColor(cap))
+                .offset(x: dx, y: dy)
+                .animation(allowsMotion ? .easeOut(duration: 0.08) : nil, value: dx)
+                .animation(allowsMotion ? .easeOut(duration: 0.08) : nil, value: dy)
+                .frame(width: 36, height: 36)
+                .background(hoverHalo(active: isHovered))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredID = $0 ? cap.id : (hoveredID == cap.id ? nil : hoveredID) }
+        .accessibilityLabel("\(cap.label), \(cap.telemetryState.label)")
         .help(tileHelp(cap))
         .contextMenu {
-            Button(isOn ? "Turn off" : "Turn on") { directPlane.toggleCapability(id: cap.id) }
-            Button("Bindings & source...") { inspectedCapabilityID = cap.id }
+            Button(cap.telemetryState.isOn ? "Turn off" : "Turn on") { directPlane.toggleCapability(id: cap.id) }
+            Button("Bindings & source…") { inspectedCapabilityID = cap.id }
             if cap.supportsBindingsInspector {
                 Divider()
-                Button("Open Camera Settings...") { gazeStore.openCameraPrivacySettings() }
+                Button("Open Camera Settings…") { gazeStore.openCameraPrivacySettings() }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func utilityIconButton(
+        id: String,
+        symbol: String,
+        active: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHovered = hoveredID == id
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Color(nsColor: .systemGreen) : (isHovered ? P.ink : P.ink2))
+                .frame(width: 36, height: 36)
+                .background(hoverHalo(active: isHovered))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredID = $0 ? id : (hoveredID == id ? nil : hoveredID) }
+        .accessibilityLabel(help)
+        .help(help)
+    }
+
+    @ViewBuilder
+    private func hoverHalo(active: Bool) -> some View {
+        if active {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+        }
+    }
+
+    /// 100% honest telemetry colors — NEVER lies bright green when armed/idle without real live perception!
+    private func honestGlyphColor(_ cap: CapabilityDescriptor) -> Color {
+        switch cap.telemetryState {
+        case .tracking, .recognizing, .acting:
+            return Color(nsColor: .systemGreen)
+        case .enabled:
+            return P.ink
+        case .interrupted:
+            return Color(nsColor: .systemRed)
+        case .available, .unavailable:
+            return inactiveGlyphColor(cap)
         }
     }
 
@@ -159,7 +228,13 @@ struct LiveCapabilitiesStripView: View {
                 Spacer()
                 Text(cap.telemetryState.label)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(P.ink3)
+                    .foregroundStyle(cap.telemetryState == .interrupted ? Color(nsColor: .systemRed) : P.ink3)
+            }
+
+            if let reason = cap.telemetryReason, !reason.isEmpty {
+                Text(reason)
+                    .font(.system(size: 11))
+                    .foregroundStyle(cap.telemetryState == .interrupted ? Color(nsColor: .systemRed) : P.ink3)
             }
 
             if let source = cap.activeSourceLabel, !source.isEmpty {
@@ -170,7 +245,7 @@ struct LiveCapabilitiesStripView: View {
 
             if cap.supportsBindingsInspector {
                 Divider()
-                Text("Live direct bindings (hardware speed)")
+                Text("Live direct bindings")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(P.ink3)
 
@@ -185,7 +260,7 @@ struct LiveCapabilitiesStripView: View {
 
                 if !gazeStore.discoveredCameras.isEmpty {
                     Divider()
-                    Text("Visual source (camera-bus.json)")
+                    Text("Camera")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(P.ink3)
                     ForEach(gazeStore.discoveredCameras.filter { !$0.excluded }, id: \.device.uniqueID) { entry in
@@ -230,19 +305,6 @@ struct LiveCapabilitiesStripView: View {
             }
         }
         return cap.telemetryState == .unavailable ? P.ink3.opacity(0.45) : P.ink3
-    }
-
-    private func badgeTone(_ raw: String) -> TactileIconBadge.Tone {
-        switch raw {
-        case "cobalt": return .cobalt
-        case "indigo": return .indigo
-        case "emerald": return .emerald
-        case "teal": return .teal
-        case "amber": return .amber
-        case "crimson": return .crimson
-        case "slate": return .slate
-        default: return .graphite
-        }
     }
 
     private func tileHelp(_ cap: CapabilityDescriptor) -> String {

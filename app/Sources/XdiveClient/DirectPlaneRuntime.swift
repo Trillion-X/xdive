@@ -57,6 +57,8 @@ public final class DirectPlaneRuntime: ObservableObject {
     private var capabilityProviders: [(id: String, provide: CapabilityProvider)] = []
     private var remoteCapabilities: [CapabilityDescriptor] = []
     private var toggleHandlers: [String: CapabilityToggleHandler] = [:]
+    private var lastPublishedCapabilityFingerprint: String = ""
+    private var lastPublishedFramesBucket: Int = -1
     private var bindingObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
     private var escMonitor: Any?
@@ -192,10 +194,12 @@ public final class DirectPlaneRuntime: ObservableObject {
     }
 
     public func refreshCapabilities() {
+        var local: [CapabilityDescriptor] = []
         var merged: [CapabilityDescriptor] = []
         var seen = Set<String>()
         for entry in capabilityProviders {
             for cap in entry.provide() where seen.insert(cap.id).inserted {
+                local.append(cap)
                 merged.append(cap)
             }
         }
@@ -203,6 +207,56 @@ public final class DirectPlaneRuntime: ObservableObject {
             merged.append(cap)
         }
         capabilities = merged
+        publishLocalCapabilitiesToDaemonIfChanged(local)
+    }
+
+    private func publishLocalCapabilitiesToDaemonIfChanged(_ local: [CapabilityDescriptor]) {
+        guard !local.isEmpty else { return }
+        let frames = VisionMultimodalTracker.shared.framesProcessed
+        let framesBucket = Int(frames == 0 ? 0 : (frames < 10 ? 1 : (frames / 30) + 2))
+        let fp = local.map { "\($0.id)|\($0.telemetryState.rawValue)|\($0.telemetryReason ?? "")|\($0.activeSourceLabel ?? "")" }.joined(separator: ";")
+        guard fp != lastPublishedCapabilityFingerprint || framesBucket != lastPublishedFramesBucket else { return }
+        lastPublishedCapabilityFingerprint = fp
+        lastPublishedFramesBucket = framesBucket
+        let snapshot = local
+        let frameCount = frames
+        Task.detached(priority: .utility) {
+            guard let url = URL(string: "http://127.0.0.1:8765/v1/capabilities") else { return }
+            for cap in snapshot {
+                var descriptor: [String: Any] = [
+                    "schema": "capabilities.v1",
+                    "capability_id": cap.id,
+                    "freedom": cap.freedom,
+                    "kind": cap.kind,
+                    "label": cap.label,
+                    "device_id": cap.deviceID,
+                    "signals_out": cap.signalsOut,
+                    "signals_in": cap.signalsIn,
+                    "telemetry_state": cap.telemetryState.rawValue,
+                    "latency_class": cap.latencyClass,
+                    "symbol": cap.symbol,
+                    "tone": cap.tone,
+                    "frames_processed": frameCount,
+                ]
+                if let reason = cap.telemetryReason, !reason.isEmpty {
+                    descriptor["telemetry_reason"] = reason
+                }
+                if let src = cap.activeSourceLabel, !src.isEmpty {
+                    descriptor["active_source_label"] = src
+                }
+                let payload: [String: Any] = [
+                    "action": "upsert",
+                    "capability_id": cap.id,
+                    "descriptor": descriptor,
+                ]
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.timeoutInterval = 1.5
+                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                _ = try? await URLSession.shared.data(for: req)
+            }
+        }
     }
 
     public func toggleCapability(id: String) {
@@ -241,6 +295,7 @@ public final class DirectPlaneRuntime: ObservableObject {
         tracker.onDynamicsFrame = { [weak self] frame in
             self?.handleDynamicsOnVisionQueue(frame)
         }
+        refreshBindingsFromDaemon()
         refreshRemoteCapabilitiesFromDaemon()
 
         // Hardware-level Esc×2 emergency stop across any active app.
@@ -292,9 +347,16 @@ public final class DirectPlaneRuntime: ObservableObject {
             handTelemetry = handsEnabled ? .interrupted : .available
             faceEyesTelemetry = faceEyesEnabled ? .interrupted : .available
         case .idle:
-            interruptReason = nil
-            handTelemetry = handsEnabled ? .enabled : .available
-            faceEyesTelemetry = faceEyesEnabled ? .enabled : .available
+            let cameraAuth = AVCaptureDevice.authorizationStatus(for: .video)
+            if (handsEnabled || faceEyesEnabled) && cameraAuth != .authorized {
+                interruptReason = "Allow Camera in System Settings"
+                handTelemetry = handsEnabled ? .interrupted : .available
+                faceEyesTelemetry = faceEyesEnabled ? .interrupted : .available
+            } else {
+                interruptReason = nil
+                handTelemetry = .available
+                faceEyesTelemetry = .available
+            }
             handOffset = .zero
             headOffset = .zero
         case .running:
@@ -541,6 +603,27 @@ public final class DirectPlaneRuntime: ObservableObject {
             self.handOffset = nextHandOffset
             self.headOffset = nextHeadOffset
             self.refreshCapabilities()
+        }
+    }
+
+    /// Hydrates starter or user-saved `compiled-binding.v1` bindings from the live daemon (`GET /v1/settings/compiled-bindings`)
+    /// when local bundle/disk bindings are empty, so Direct Plane is never silently unbound at startup.
+    public func refreshBindingsFromDaemon() {
+        Task.detached(priority: .utility) { [weak self] in
+            guard let url = URL(string: "http://127.0.0.1:8765/v1/settings/compiled-bindings") else { return }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 2.0
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let doc = try? JSONDecoder().decode(CompiledBindingsDocument.self, from: data),
+                  !doc.bindings.isEmpty else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if self.bindings.isEmpty {
+                    CompiledBindingStore.shared.applyRemote(doc)
+                    self.reloadBindings()
+                }
+            }
         }
     }
 

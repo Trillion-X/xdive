@@ -5821,7 +5821,37 @@ final class AppState: ObservableObject {
             self.handleSilentSpeechMatch(match)
         }
         MultimodalGazeGesturesStore.shared.goOn()
+        syncMultimodalFlagsToDirectPlane()
+        watchMultimodalDirectPlane()
         watchUserSettings()
+    }
+
+    private var multimodalWatch: AnyCancellable?
+
+    @MainActor
+    private func syncMultimodalFlagsToDirectPlane() {
+        let gazeStore = MultimodalGazeGesturesStore.shared
+        DirectPlaneRuntime.shared.syncPerceptionFlags(
+            handsEnabled: gazeStore.handGesturesEnabled,
+            faceEyesEnabled: gazeStore.gazeState.gazeEnabled,
+            trackerStatus: VisionMultimodalTracker.shared.status,
+            sourceLabel: gazeStore.selectedCameraName
+        )
+    }
+
+    @MainActor
+    private func watchMultimodalDirectPlane() {
+        let gazeStore = MultimodalGazeGesturesStore.shared
+        let vision = VisionMultimodalTracker.shared
+        multimodalWatch = Publishers.MergeMany([
+            gazeStore.$handGesturesEnabled.map { _ in () }.eraseToAnyPublisher(),
+            gazeStore.gazeState.$gazeEnabled.map { _ in () }.eraseToAnyPublisher(),
+            vision.$status.map { _ in () }.eraseToAnyPublisher(),
+        ])
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] in
+            MainActor.assumeIsolated { self?.syncMultimodalFlagsToDirectPlane() }
+        }
     }
 
     private var userSettingsRevision: Double?
@@ -6030,7 +6060,7 @@ final class AppState: ObservableObject {
             }()
             let displays = DirectPlaneRuntime.connectedDisplaysSummary()
 
-            return [
+            var list: [CapabilityDescriptor] = [
                 CapabilityDescriptor(
                     id: "cap:camera_hands:main", freedom: "expression", kind: "camera_hands",
                     label: "Hands", symbol: "hand.raised.fill", tone: "cobalt",
@@ -6066,15 +6096,20 @@ final class AppState: ObservableObject {
                     telemetryReason: self.voiceMuted ? "Voice output muted" : nil,
                     activeSourceLabel: audioOutName
                 ),
-                CapabilityDescriptor(
-                    id: "cap:display_output:all", freedom: "perception", kind: "display_output",
-                    label: displays.count > 1 ? "\(displays.count) screens" : "Screen",
-                    symbol: displays.count > 1 ? "display.2" : "macwindow", tone: "slate",
-                    signalsIn: ["visual_layer", "cursor", "ink"],
-                    telemetryState: displays.count > 0 ? .enabled : .unavailable,
-                    activeSourceLabel: displays.label
-                ),
             ]
+            if displays.count > 1 {
+                list.append(
+                    CapabilityDescriptor(
+                        id: "cap:display_output:all", freedom: "perception", kind: "display_output",
+                        label: "\(displays.count) screens",
+                        symbol: "display.2", tone: "slate",
+                        signalsIn: ["visual_layer", "cursor", "ink"],
+                        telemetryState: .enabled,
+                        activeSourceLabel: displays.label
+                    )
+                )
+            }
+            return list
         }
 
         dp.registerToggleHandler(capabilityID: "cap:camera_hands:main") { _, wantOn in
@@ -6135,6 +6170,63 @@ final class AppState: ObservableObject {
             Task { @MainActor [weak self] in self?.clickAtGaze(.right, count: 1) }
             return true
         }
+        // Register open-DATA on-screen ink actuator so ANY binding targeting `overlay.ink_stroke` draws live visible strokes on screen.
+        dp.registerActuator(actionID: "overlay.ink_stroke") { [weak self] action in
+            guard case .vec2(let pt) = action.payload else { return false }
+            let phase = action.phase ?? "move"
+            let bindingID = action.bindingID.isEmpty ? "direct-ink" : action.bindingID
+            Task { @MainActor [weak self] in
+                self?.ingestDirectOverlayInk(point: pt, phase: phase, strokeKey: bindingID)
+            }
+            return true
+        }
+    }
+
+    private var activeDirectInkPoints: [String: [CGPoint]] = [:]
+    private var activeDirectInkLastAt: [String: Double] = [:]
+
+    @MainActor
+    private func ingestDirectOverlayInk(point: CGPoint, phase: String, strokeKey: String) {
+        let now = BuddyModel.now
+        if phase == "cancel" {
+            activeDirectInkPoints.removeValue(forKey: strokeKey)
+            activeDirectInkLastAt.removeValue(forKey: strokeKey)
+            return
+        }
+        let stale = (activeDirectInkLastAt[strokeKey].map { now - $0 > 0.45 }) ?? false
+        var pts = (phase == "down" || stale) ? [] : (activeDirectInkPoints[strokeKey] ?? [])
+        if let last = pts.last, hypot(point.x - last.x, point.y - last.y) < 3.0, phase != "up" {
+            activeDirectInkLastAt[strokeKey] = now
+            return
+        }
+        pts.append(point)
+        if pts.count > 160 { pts.removeFirst(pts.count - 160) }
+        activeDirectInkLastAt[strokeKey] = now
+        activeDirectInkPoints[strokeKey] = (phase == "up") ? nil : pts
+        guard pts.count >= 2 else { return }
+        let minX = pts.map(\.x).min() ?? point.x
+        let maxX = pts.map(\.x).max() ?? point.x
+        let minY = pts.map(\.y).min() ?? point.y
+        let maxY = pts.map(\.y).max() ?? point.y
+        let w = max(8.0, maxX - minX)
+        let h = max(8.0, maxY - minY)
+        let bbox = CGRect(x: minX, y: minY, width: w, height: h)
+        let svg = pts.enumerated().map { idx, p in
+            let lx = String(format: "%.1f", p.x - minX)
+            let ly = String(format: "%.1f", p.y - minY)
+            return idx == 0 ? "M \(lx) \(ly)" : "L \(lx) \(ly)"
+        }.joined(separator: " ")
+        let mark = NewMark(
+            id: "direct-ink:\(strokeKey)",
+            by: "actor:person",
+            kind: .draw,
+            at: [MarkSpot(rect: bbox)],
+            path: svg,
+            view: bbox.size,
+            seconds: phase == "up" ? 5.0 : 8.0,
+            says: "Live stroke"
+        )
+        overlay.marks.show([mark], now: now)
     }
 
     /// Does the part of a trigger that happens in the app. The service has already done its own part.

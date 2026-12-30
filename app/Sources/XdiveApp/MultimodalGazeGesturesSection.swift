@@ -108,10 +108,26 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         loadSaved()
     }
 
-    /// xdive has started: a switch that was left on does its work again. It never brings up macOS's question by itself.
+    /// xdive has started: a switch that was left on starts capturing immediately (and asks once if camera access is notDetermined).
     func goOn() {
-        guard gazeState.gazeEnabled || handGesturesEnabled, visionTracker.permission() == .authorized else { return }
-        syncCamera()
+        guard gazeState.gazeEnabled || handGesturesEnabled else { return }
+        switch visionTracker.permission() {
+        case .authorized:
+            syncCamera()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { granted in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.refreshCameras()
+                    if granted { self.syncCamera() }
+                    DirectPlaneRuntime.shared.refreshCapabilities()
+                }
+            }
+        case .denied, .restricted:
+            break
+        @unknown default:
+            syncCamera()
+        }
     }
 
     private func syncCamera() {

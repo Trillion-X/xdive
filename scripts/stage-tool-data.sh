@@ -63,6 +63,8 @@ do
 done
 # Dereference the room viewer's link to the app's source before packaging it.
 cp -L share-live-screens-and-surfaces/show/xdive-mark.png "$DEST/share-live-screens-and-surfaces/show/xdive-mark.png"
+# Stage starter Direct Plane compiled-bindings DATA so offline/first-run apps never start with zero bindings.
+cp "$ROOT/crates/xdive-daemon/read-data/compiled-bindings.json" "${1}/Contents/Resources/compiled-bindings.json"
 
 # Compiled libraries ship in Contents/Frameworks, so build outputs are left out here.
 named() {
