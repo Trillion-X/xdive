@@ -84,7 +84,7 @@
           "id": "invite",
           "title": "Send it to a friend.",
           "body": "They open it in their browser. From then on they see your screen.",
-          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Invite anyone to this room" },
+          "target_ref": { "from": "words", "in": "screen:xdive/controls-popover", "query": "Invite" },
           "act": { "do": "press" },
           "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "link_handed_out", "required_answer_values": [true] } }
         },
@@ -121,7 +121,7 @@
           "id": "add",
           "title": "Pick one and add it.",
           "body": "Do that until three are here. Each one gets its own cursor.",
-          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Add an AI" },
+          "target_ref": { "from": "words", "in": "screen:xdive/controls-popover", "query": "Add an AI" },
           "act": { "do": "press" },
           "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "ais_here", "at_least": 3 } }
         },

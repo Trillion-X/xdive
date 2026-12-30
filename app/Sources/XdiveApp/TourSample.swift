@@ -43,7 +43,8 @@ import XdiveCore
         did.append(isOpen ? "open the room" : "close the room")
         isVisit = isOpen || flies
     }
-    func open(_ screen: String) {
+    func open(_ target: Tour.Target) {
+        guard let screen = target.screen else { return }
         did.append("open \(screen)")
         onOpen(screen)
     }
@@ -106,7 +107,7 @@ import XdiveCore
         (places, shapes, windows) = (open.places, open.shapes, open.windows)
     }
 
-    private static let hanging = "screen:xdive/menu-bar-popover", inviting = "screen:xdive/invite-popover"
+    private static let hanging = "screen:xdive/menu-bar-popover", inviting = "screen:xdive/invite-popover", controls = "screen:xdive/controls-popover"
 
     /// Lays a window out where nobody sees it, until everything in it has its place. `whole`: the screen that is to stand at `corner`.
     private static func lay(_ window: NSWindow, _ view: AnyView, whole: String, at corner: (CGSize) -> CGPoint, finding target: Tour.Target?) async -> Open? {
@@ -140,12 +141,26 @@ import XdiveCore
     /// The popover under the icon. `isAdding`: with the box that brings an AI in. `draft`: what is written in it. A still picture has
     /// nothing to blur, so it gets a ground.
     private static func popover(under icon: CGRect, _ state: AppState, isAdding: Bool = false, draft: String = "", isDark: Bool, finding target: Tour.Target?) async -> Open? {
-        let popover = PopoverView(state: state, initialAddPeerExpanded: isAdding, initialInlineChatDraft: draft).fixedSize()
+        let popover = PopoverView(state: state, initialAddPeerExpanded: isAdding, initialInlineChatDraft: draft, initialComposerOpen: target.flatMap(TourWords.behind) == "Write to anyone").fixedSize()
         let ground = PopoverBubbleShape(cornerRadius: PopoverView.cornerRadius, arrowWidth: PopoverBubbleShape.defaultArrowWidth, arrowHeight: PopoverView.arrowHeight, arrowOffsetX: nil)
             .fill(Color(white: isDark ? 0.13 : 0.95)).shadow(color: .black.opacity(0.3), radius: 18, y: 8)
         var open = await lay(NSWindow(contentViewController: AppWindows.host(hanging) { popover }), AnyView(popover.environment(\.popoverShotStatic, true).background { ground }), whole: hanging, at: { CGPoint(x: icon.midX - $0.width / 2, y: 34) }, finding: target)
         let itself = open?.places[hanging]
         open?.popover = itself
+        return open
+    }
+
+    /// The card that "Controls and settings" opens, beside the popover it hangs on.
+    private static func card(beside icon: CGRect, _ state: AppState, isDark: Bool, finding target: Tour.Target?) async -> Open? {
+        guard let popover = await popover(under: icon, state, isDark: isDark, finding: nil), let whole = popover.popover else { return nil }
+        let card = PopoverView(state: state).controlsHoverPopoverView.frame(width: 300).fixedSize()
+        let ground = RoundedRectangle(cornerRadius: PopoverBubbleShape.defaultCornerRadius, style: .continuous).fill(Color(white: isDark ? 0.15 : 0.97)).shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+        guard var open = await lay(NSWindow(contentViewController: AppWindows.host(controls) { card }), AnyView(card.background { ground }), whole: controls,
+                                   at: { CGPoint(x: whole.minX - $0.width - 8, y: whole.minY + 40) }, finding: target) else { return nil }
+        let own = open.view
+        open.view = AnyView(ZStack(alignment: .topLeading) { popover.view; own })
+        open.popover = whole
+        open.screens.append(hanging)
         return open
     }
 
@@ -197,8 +212,11 @@ import XdiveCore
             guard let open = await popover(under: icon, state, isDark: isDark, finding: target) else { return nil }
             before = open
             if does == .type { after = await popover(under: icon, state, draft: row.act?.text ?? "", isDark: isDark, finding: target) }
-            if does == .press, name == "Add an AI" { after = await popover(under: icon, state, isAdding: true, isDark: isDark, finding: target) }
-            if does == .press, name.hasPrefix("Invite") { after = invite(state, in: open, under: name, isDark: isDark) }
+        case controls?:
+            guard let open = await card(beside: icon, state, isDark: isDark, finding: target) else { return nil }
+            before = open
+            if does == .press, name == "Add an AI" { after = await popover(under: icon, state, isAdding: true, isDark: isDark, finding: nil) }
+            if does == .press, name == "Invite" { after = invite(state, in: open, under: name, isDark: isDark) }
         case "menu-bar"? where does == .press: after = await popover(under: icon, state, isDark: isDark, finding: nil)
         default: break
         }

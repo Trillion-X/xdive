@@ -804,10 +804,14 @@ import Testing
             #expect(kept.text.contains("say \"Hi\"") && controls.find("Copied", on: Self.popover) != nil, "\(kept.text)")
             state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: nil, speaking: false, provider: "claude-code", on_call: true)]
             try await settle(window, 8)
-            // Type opens the composer after an AI has arrived. The tour still targets its field on the pill.
-            if controls.find("Message ", isField: true, on: Self.popover) == nil {
-                try #require(controls.find("Write to anyone", on: Self.popover)).press()
-                try await settle(window, 8)
+            // The step after that is about the field, which is behind "Write to anyone": the tour opens it, and leaves it open.
+            let ask: Tour.Step = try #require(Tour.read(try #require(steps.first { $0["id"] as? String == "ask" }))), field = try #require(ask.target)
+            let world = TourInApp(state: state, icon: { nil }, click: {}, popover: { window }, room: { nil }) {}
+            #expect(world.place(of: field) == nil)
+            for _ in 0..<2 {
+                world.open(field)
+                for _ in 0..<40 where world.place(of: field) == nil { try await settle(window, 1) }
+                #expect(world.place(of: field) != nil)
             }
             #expect(controls.find("Copied", on: Self.popover) == nil && controls.find("Message ", isField: true, on: Self.popover) != nil, "once somebody is here, one writes to them")
         }

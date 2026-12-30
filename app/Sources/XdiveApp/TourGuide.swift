@@ -82,7 +82,7 @@ enum TourFact: Equatable, Sendable {
     /// Whose cursor a step is about.
     func name(of target: Tour.Target?) -> String?
     /// The screen a step needs opens.
-    func open(_ screen: String)
+    func open(_ target: Tour.Target)
     func press(_ target: Tour.Target)
     func write(_ text: String, into target: Tour.Target) async
     /// Something with a name on the screen, to go round. Nil: there is nothing, or nobody may look.
@@ -287,9 +287,9 @@ enum TourFact: Equatable, Sendable {
         } else if came == nil { tell(facts, about: step) }
         thing = step.target.flatMap(world.place)
         shape = brought.flatMap(shown) ?? step.target.flatMap(shown)
-        if shape != nil || step.target == nil { seen = now } else if !hasOpened, let screen = step.target?.screen {
+        if shape != nil || step.target == nil { seen = now } else if !hasOpened, let target = step.target, target.screen != nil {
             hasOpened = true
-            world.open(screen)
+            world.open(target)
         }
         // They are quicker than its example, or it is their turn now.
         if let example, example.at != .done, !down.isEmpty { forget() } else if isTheirTurn { clear() } else if let example { goOn(example, step) }

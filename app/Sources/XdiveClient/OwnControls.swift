@@ -34,7 +34,7 @@ public struct ScreenMark: ViewModifier {
 /// Something of xdive's own that somebody can be shown: a tour points at it, and so does an AI that talks a person through. `tour-words.json`
 /// names them all, the same file the service checks a tour against.
 public struct OwnThing: Decodable, Equatable, Sendable {
-    public var `in`: String, query, `is`, says, cursor_may: String?
+    public var `in`: String, query, `is`, says, cursor_may, behind: String?
     public var isField: Bool { `is` == "field" }
     var key: String { "\(`in`) \(query ?? "")" }
 

@@ -133,7 +133,7 @@ struct ToursSection: View {
     private var before = (wrote: 0, drew: 0, circled: 0, rooms: 0, says: [String: String]())
     private var circled = 0, hadRings = false, rooms = 0, wasInRoom = false, front: pid_t?
 
-    /// `click`: on the icon. `opens`: opens the popover, which holds every screen a tour may point at.
+    /// `click`: on the icon. `opens`: opens the popover, which holds every screen a tour may point at, some behind one more press.
     init(state: AppState, icon: @escaping () -> CGRect?, click: @escaping () -> Void, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?,
          held flags: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }, opens: @escaping () -> Void) {
         (self.state, self.click, self.room, self.flags, self.opens) = (state, click, room, flags, opens)
@@ -243,7 +243,18 @@ struct ToursSection: View {
         return one
     }
 
-    func open(_ screen: String) { opens() }
+    /// Opens the popover, and in it what the thing stands behind: the field to write in is only there once "Write to anyone" was pressed.
+    func open(_ target: Tour.Target) {
+        opens()
+        guard let behind = TourWords.behind(target) else { return }
+        Task { [weak self] in
+            for _ in 0..<60 {  // a popover that has just opened needs a moment
+                guard let self, self.place(of: target) == nil else { return }
+                if let opener = self.controls.find(behind, on: TourWords.popover) { return opener.press() }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
 
     /// Only what `tour-words.json` lets xdive's cursor do. The service has checked that too, when the tour was saved.
     func press(_ target: Tour.Target) {
@@ -287,6 +298,9 @@ struct ToursSection: View {
 /// What a tour may point at and press: `tour-words.json`, the same file the service checks a tour against.
 enum TourWords {
     static func isField(_ name: String, on screen: String) -> Bool { OwnThing.all.contains { $0.in == screen && $0.query == name && $0.isField } }
+    static let popover = "screen:xdive/menu-bar-popover"
+    /// What in the popover has to be pressed before this is there.
+    static func behind(_ target: Tour.Target) -> String? { OwnThing.all.first { $0.in == target.screen && $0.query == target.query }?.behind }
     static func cursorMay(_ target: Tour.Target) -> Tour.Act.Does? {
         OwnThing.all.first { $0.in == target.screen && $0.query == target.query }?.cursor_may.flatMap(Tour.Act.Does.init)
     }
