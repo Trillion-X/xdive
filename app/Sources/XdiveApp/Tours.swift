@@ -122,6 +122,7 @@ struct ToursSection: View {
     private let room: () -> StepBack?
     private let flags: () -> NSEvent.ModifierFlags
     private let controls = OwnControls()
+    private var opening: Task<Void, Never>?
     private let allowed: LivePermissions
     private let cursorLook: CursorLook = MacLook.current.rows()
     private var found: (target: Tour.Target, control: OwnControls.Control)?
@@ -144,6 +145,7 @@ struct ToursSection: View {
 
     deinit {
         let controls = controls, cursors = state.overlay.cursors
+        opening?.cancel()
         Task { @MainActor in
             controls.read(false)
             cursors.keep(nil)
@@ -246,14 +248,9 @@ struct ToursSection: View {
     /// Opens the popover, and in it what the thing stands behind: the field to write in is only there once "Write to anyone" was pressed.
     func open(_ target: Tour.Target) {
         opens()
-        guard let behind = TourWords.behind(target) else { return }
-        Task { [weak self] in
-            for _ in 0..<60 {  // a popover that has just opened needs a moment
-                guard let self, self.place(of: target) == nil else { return }
-                if let opener = self.controls.find(behind, on: TourWords.popover) { return opener.press() }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-        }
+        opening?.cancel()
+        guard TourWords.opener(target) != nil else { return }
+        opening = Task { [controls] in _ = await controls.reaches(target) }
     }
 
     /// Only what `tour-words.json` lets xdive's cursor do. The service has checked that too, when the tour was saved.
@@ -297,11 +294,41 @@ struct ToursSection: View {
 
 /// What a tour may point at and press: `tour-words.json`, the same file the service checks a tour against.
 enum TourWords {
+    static func thing(_ target: Tour.Target) -> OwnThing? { OwnThing.all.first { $0.in == target.screen && $0.query == target.query } }
     static func isField(_ name: String, on screen: String) -> Bool { OwnThing.all.contains { $0.in == screen && $0.query == name && $0.isField } }
     static let popover = "screen:xdive/menu-bar-popover"
-    /// What in the popover has to be pressed before this is there.
-    static func behind(_ target: Tour.Target) -> String? { OwnThing.all.first { $0.in == target.screen && $0.query == target.query }?.behind }
-    static func cursorMay(_ target: Tour.Target) -> Tour.Act.Does? {
-        OwnThing.all.first { $0.in == target.screen && $0.query == target.query }?.cursor_may.flatMap(Tour.Act.Does.init)
+    /// What has to be pressed before this is there. A whole card is behind what its lines are behind.
+    static func opener(_ target: Tour.Target) -> OwnThing? {
+        func opens(_ thing: OwnThing) -> OwnThing? { thing.behind.flatMap { behind in OwnThing.all.first { $0.query == behind } } }
+        if let thing = thing(target) { return opens(thing) }
+        guard target.query == nil else { return nil }
+        return OwnThing.all.filter { $0.in == target.screen }.compactMap(opens).first { $0.in != target.screen }
+    }
+    static func cursorMay(_ target: Tour.Target) -> Tour.Act.Does? { thing(target)?.cursor_may.flatMap(Tour.Act.Does.init) }
+}
+
+extension OwnControls {
+    /// Where this is, once it is there. What it stands behind is pressed on the way, each only once, because a second press closes it
+    /// again. The thing itself never is.
+    func reaches(_ target: Tour.Target, looks: Int = 60) async -> CGRect? {
+        guard let screen = target.screen else { return nil }
+        var pressed: [OwnThing] = []
+        for _ in 0..<looks {  // a popover that has just opened needs a moment
+            guard !Task.isCancelled else { return nil }
+            let there = if let name = target.query { find(name, isField: TourWords.isField(name, on: screen), on: screen)?.frame } else { Self.frame(of: screen) }
+            if let there { return there }
+            var inside = screen, next = TourWords.opener(target)
+            // A card that is open only needs a moment more until its lines are there.
+            while let opener = next, let name = opener.query, !pressed.contains(opener), opener.in == inside || !Self.open.contains(inside) {
+                if let control = find(name, on: opener.in) {
+                    control.press()
+                    pressed.append(opener)
+                    break
+                }
+                (inside, next) = (opener.in, TourWords.opener(Tour.Target(from: .words, screen: opener.in, query: name)))
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
     }
 }

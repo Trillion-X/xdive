@@ -165,6 +165,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var firstMinute: (guide: FirstMinuteGuide, window: GuideWindow, looks: Looks)?
     private var firstAI: Task<Void, Never>?
     private var theatre: ShowTheatre?
+    /// The addresses that opened xdive. They wait until it is there.
+    private var openedBy: [URL]?
+    private var link: Task<Void, Never>?
     /// The first minute asks for this itself, in a step of its own.
     @MainActor private lazy var askToSee = AskToSee(state: state, isOnStage: { [weak self] in self?.firstMinute != nil }, comes: { [weak self] in self?.closePopover() })
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
@@ -450,7 +453,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard ProcessInfo.processInfo.environment["XDIVE_STARTS_QUIETLY"] == nil else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))  // the icon has its place in the menu bar by then
-            self?.openCommandBoxAction()
+            guard let self else { return }
+            if let openedBy { application(NSApp, open: openedBy) } else { openCommandBoxAction() }
         }
     }
 
@@ -527,11 +531,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// `xdive://pane-voice/Speed`: a page or a program on this Mac shows somebody that part of xdive (`OwnLinks`).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard statusItem != nil else {
+            openedBy = urls
+            return
+        }
+        guard let target = urls.lazy.compactMap(OwnLinks.target).first else { return }
+        MainActor.assumeIsolated { shows(target) }
+    }
+
+    /// Any web page can hold such an address, so it only shows, and ends nothing: not a tour, not what somebody dictates into the popover,
+    /// not what is open over a page of Settings.
+    @MainActor private func shows(_ target: Tour.Target) {
+        guard firstMinute == nil, state.tours.running == nil, state.voiceCaptureMode != .turnDictate, settingsWindow?.attachedSheet == nil else { return }
+        link?.cancel()
+        let pane = OwnLinks.pane(target)
+        if pane != nil || target.screen == OwnLinks.settings { showSettings(pane: pane) } else { openCommandBox(listens: false) }
+        guard target.screen != OwnLinks.settings else { return }
+        link = Task { [marks = state.overlay.marks] in await OwnLinks.points(at: target, on: marks) }
+    }
+
     /// The command box: the popover under the menu-bar icon when the icon is
     /// on screen and clear of the notch, else a floating window (CommandBox).
-    func openCommandBox() {
+    /// `listens`: hands-free may open the microphone with it.
+    func openCommandBox(listens: Bool = true) {
         NSApp.activate(ignoringOtherApps: true)
-        showCommandBox()
+        showCommandBox(listens: listens)
     }
 
     /// The menu-bar click and the open shortcut both come here. Opens the unified
@@ -539,7 +565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// status button so the gradient-filled triangle tip touches under the icon,
     /// clamped horizontally inside the active screen's `visibleFrame`. Falls back
     /// to the floating window when the menu-bar icon is hidden or behind a notch.
-    func showCommandBox() {
+    func showCommandBox(listens: Bool = true) {
         guard !isPopoverShown else { return }
         if let p = commandPanel, p.isVisible {  // already open, maybe because the popover did not fit
             p.makeKeyAndOrderFront(nil)
@@ -695,7 +721,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !startFloating {
             keepPopoverOnScreen()
         }
-        state.ensureHandsFreeMicActive()
+        if listens { state.ensureHandsFreeMicActive() }
         Task { @MainActor [weak self] in
             await self?.state.refreshPendingDecisions()
         }

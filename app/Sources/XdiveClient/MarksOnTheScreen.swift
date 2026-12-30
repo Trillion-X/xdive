@@ -195,10 +195,9 @@ extension ClientSession {
         case .none:
             thingless = true
         case .own(let thing, let listed):
-            // Only xdive itself knows where that is, and only main can ask it.
             let share = MarkSight.share(of: source.rect, in: listed)
             let look: @Sendable () -> MarkPlace = {
-                let place = AsksItself.onMain(within: AsksItself.longest, otherwise: MarkPlace.hidden) { MainActor.assumeIsolated { OwnControls.place(of: thing) } }
+                let place = thing.place()
                 return if case .at(let frame) = place { .at(MarkSight.rect(share, in: frame)) } else { place }
             }
             switch look() {

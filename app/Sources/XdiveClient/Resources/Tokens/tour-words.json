@@ -45,9 +45,9 @@
     { "in": "screen:xdive/pane-safety", "query": "Stop everything", "says": "What stops every AI at once." },
     { "in": "screen:xdive/pane-privacy", "query": "What they see", "says": "The whole screen, one app, or nothing." },
     { "in": "screen:xdive/pane-privacy", "query": "App they see", "says": "The one app AIs see, when it is only one." },
-    { "in": "screen:xdive/invite-popover", "query": "Send link and share your screen", "says": "Hands out the link. From then on friends can see the screen." },
-    { "in": "screen:xdive/invite-popover", "query": "Copy link and share your screen", "says": "Copies the link. From then on friends can see the screen." },
-    { "in": "screen:xdive/add-peer", "says": "The whole box where the person picks an AI." },
+    { "in": "screen:xdive/invite-popover", "query": "Send link and share your screen", "says": "Hands out the link. From then on friends can see the screen.", "behind": "Invite" },
+    { "in": "screen:xdive/invite-popover", "query": "Copy link and share your screen", "says": "Copies the link. From then on friends can see the screen.", "behind": "Invite" },
+    { "in": "screen:xdive/add-peer", "says": "The whole box where the person picks an AI.", "behind": "Add an AI" },
     { "in": "screen:xdive/menu-bar-popover", "query": "Copy the line", "says": "Copies the line that calls an AI here. It is there while no AI is. Only the person presses it: what they had copied before is gone then." },
     { "in": "drawing-bar", "query": "Drawing", "says": "The bar with the pens, while they are out." },
     { "in": "drawing-bar", "query": "Done", "says": "Puts the pens away." }

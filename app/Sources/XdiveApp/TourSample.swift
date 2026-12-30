@@ -141,7 +141,7 @@ import XdiveCore
     /// The popover under the icon. `isAdding`: with the box that brings an AI in. `draft`: what is written in it. A still picture has
     /// nothing to blur, so it gets a ground.
     private static func popover(under icon: CGRect, _ state: AppState, isAdding: Bool = false, draft: String = "", isDark: Bool, finding target: Tour.Target?) async -> Open? {
-        let popover = PopoverView(state: state, initialAddPeerExpanded: isAdding, initialInlineChatDraft: draft, initialComposerOpen: target.flatMap(TourWords.behind) == "Write to anyone").fixedSize()
+        let popover = PopoverView(state: state, initialAddPeerExpanded: isAdding, initialInlineChatDraft: draft, initialComposerOpen: target.flatMap(TourWords.opener)?.query == "Write to anyone").fixedSize()
         let ground = PopoverBubbleShape(cornerRadius: PopoverView.cornerRadius, arrowWidth: PopoverBubbleShape.defaultArrowWidth, arrowHeight: PopoverView.arrowHeight, arrowOffsetX: nil)
             .fill(Color(white: isDark ? 0.13 : 0.95)).shadow(color: .black.opacity(0.3), radius: 18, y: 8)
         var open = await lay(NSWindow(contentViewController: AppWindows.host(hanging) { popover }), AnyView(popover.environment(\.popoverShotStatic, true).background { ground }), whole: hanging, at: { CGPoint(x: icon.midX - $0.width / 2, y: 34) }, finding: target)

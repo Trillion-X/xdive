@@ -44,6 +44,11 @@ public struct OwnThing: Decodable, Equatable, Sendable {
         struct File: Decodable { var things: [OwnThing] }
         return Bundle.xdiveClient.file("tour-words.json", in: "Tokens").flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(File.self, from: $0) }?.things ?? []
     }()
+
+    /// Where it is now, whichever thread asks. Only xdive itself knows that, and only main can ask it.
+    public func place() -> MarkPlace {
+        AsksItself.onMain(within: AsksItself.longest, otherwise: .hidden) { MainActor.assumeIsolated { OwnControls.place(of: self) } }
+    }
 }
 
 /// xdive's own controls, found by the names a screen reader would say. xdive asks its own windows, so macOS needs no permission for it,
@@ -104,6 +109,27 @@ public struct OwnThing: Decodable, Equatable, Sendable {
 
     /// From AppKit's corner to the one all screens share here.
     public static func shared(_ frame: CGRect) -> CGRect { CGRect(x: frame.minX, y: Displays.main.heightPt - frame.maxY, width: frame.width, height: frame.height) }
+
+    /// A page of Settings builds its rows only once they come near. Goes on by most of what one sees of it, or back to its top. False: it
+    /// was there already.
+    @discardableResult public static func scrolls(_ screen: String, toTop: Bool = false) -> Bool {
+        guard let mark = mark(screen), let sight = place(mark) else { return false }
+        func pages(in view: NSView?) -> [NSScrollView] {
+            guard let view, !view.isHidden else { return [] }
+            return [view as? NSScrollView].compactMap { $0 } + view.subviews.flatMap { pages(in: $0) }
+        }
+        func much(_ view: NSView) -> CGFloat { view.bounds.width * view.bounds.height }
+        let there = pages(in: mark.window?.contentView).filter { place($0).map { sight.contains(CGPoint(x: $0.midX, y: $0.midY)) } == true }
+        guard let page = there.max(by: { much($0) < much($1) }), let whole = page.documentView else { return false }
+        let clip = page.contentView
+        var next = clip.bounds
+        next.origin.y = toTop ? whole.frame.minY - next.height : next.minY + next.height * 0.7
+        next = clip.constrainBoundsRect(next)
+        guard abs(next.minY - clip.bounds.minY) > 1 else { return false }
+        clip.scroll(to: next.origin)
+        page.reflectScrolledClipView(clip)
+        return true
+    }
 
     // MARK: Controls
 
