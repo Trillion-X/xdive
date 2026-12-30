@@ -1553,6 +1553,58 @@ mod tests {
         assert_eq!(who("nobody"), None);
     }
 
+    /// The app asks for the list all day long, also when nobody uses the computer.
+    #[test]
+    fn a_list_of_fifty_asks_the_identities_as_often_as_one_of_ten() {
+        t3_is_installed();
+        let state = state_in(&folder("fifty"));
+        let (store, engine) = (state.identities(), state.voice_runtime().speaker().engine().unwrap().to_string());
+        let voices = (0..300).map(|n| json!({ "id": format!("v{n}"), "sex": (["female", "male"][n % 2]) })).collect();
+        held(&state.chats().voices).insert(engine.clone(), (Some(Instant::now()), Arc::new(voices)));
+        for n in 0..300 {
+            let key = format!("t3:thread-{n}");
+            store.resolve_or_assign(ResolveIdentityReq { canonical_key: key.clone(), explicit_name: Some(format!("Ai{n}")), ..Default::default() }).unwrap();
+            store.register_alias(&key, &format!("session:s{n}"), "same_chat").unwrap();
+            store.set_character(&key, &format!("emoji/{n}"), true).unwrap();
+            if n % 2 == 0 {
+                store.choose_voice(&key, &engine, &format!("v{n}"), false).unwrap();
+            }
+        }
+        state.add_custom_adapter(&json!({ "id": "custom-test", "harness_kind": "turn", "name": "Test", "command": "/bin/true" })).unwrap();
+        // Half of them connect and are pinned, and the person added the others.
+        let come = |some: std::ops::Range<usize>| {
+            for n in some {
+                connect(&state, &format!("mcp_rust_{:x}_{}", n + 16, 901_000 + n), t3(&format!("thread-{n}"), &format!("s{n}")));
+                organize(&state, "lists_pin", json!({ "row": format!("ai:t3:thread-{n}") }));
+                state.spawn_peer(json!({ "adapter_id": "custom-test", "harness_kind": "turn", "name": format!("Added{n}") }).as_object().unwrap()).unwrap();
+            }
+            list(&state);
+            let before = store.times_asked();
+            let rows = list(&state);
+            (rows.len(), store.times_asked() - before)
+        };
+        let ((ten, asked), (fifty, again)) = (come(0..5), come(5..25));
+        assert_eq!((ten, fifty), (10, 50));
+        assert!(asked == again && again < 20, "{asked} times for ten, {again} for fifty");
+
+        // What another program writes there is in the very next list.
+        let row = |key: &str| row_of_key(&state, key).unwrap();
+        for n in [4, 5] {
+            let row = row(&format!("t3:thread-{n}"));
+            assert_eq!((&row["name"], &row["character"]), (&json!(format!("Ai{n}")), &json!(format!("emoji/{n}"))));
+        }
+        assert_eq!(row("t3:thread-4")["voice"], "v4");
+        let added = list(&state).iter().find(|row| row["name"] == "Added7").unwrap()["canonical_key"].as_str().unwrap().to_string();
+        let other = crate::identities::IdentityStore::open(store.db_path().unwrap().parent().unwrap()).unwrap();
+        for key in ["t3:thread-4", &added] {
+            other.choose_voice(key, &engine, "v299", false).unwrap();
+            other.set_character(key, "emoji/new", true).unwrap();
+            assert_eq!((&row(key)["voice"], &row(key)["character"]), (&json!("v299"), &json!("emoji/new")), "{key}");
+        }
+        other.rename_identity(&added, Some("Renamed"), Some(true), None, true).unwrap();
+        assert_eq!((&row(&added)["name"], &row(&added)["pinned"]), (&json!("Renamed"), &json!(true)));
+    }
+
     #[test]
     fn an_added_program_connects_as_itself_before_it_reports_its_chat() {
         let state = state("added");

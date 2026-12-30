@@ -4562,6 +4562,7 @@ impl ServiceState {
 
         // Append all spawned equal peers (zero hardcoded harness_kind/vendor filtering).
         let stream_ids: HashSet<String> = self.peer_stream_ids().into_iter().collect();
+        let mut who = self.identities.who_are(spawned_snapshot.iter().map(|peer| &peer.id));
         for peer in spawned_snapshot {
             if seen_ids.contains(&peer.id) {
                 continue;
@@ -4569,7 +4570,7 @@ impl ServiceState {
             seen_ids.insert(peer.id.clone());
             let has_stream_slot = stream_ids.contains(&peer.id);
             let mut row = peer.to_actor_row(has_stream_slot);
-            if let Some(who) = self.identities.get_identity(&peer.id) {
+            if let Some(who) = who.remove(&peer.id) {
                 crate::chats::is_who(&mut row, who);
             }
             actors.push(row);
@@ -4600,8 +4601,9 @@ impl ServiceState {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             guard.picked.iter().chain(guard.chosen_before.iter().flat_map(|(_, chosen)| chosen)).cloned().collect()
         };
+        let who = self.identities.who_are(known.iter().map(|one| &one.key));
         let changed: Vec<(CountedOn, CountedOn)> =
-            known.into_iter().filter_map(|one| Some((self.row_of(&one, actors).map(|row| one.now(row))?, one))).filter(|(is, was)| is != was).collect();
+            known.into_iter().filter_map(|one| Some((self.row_of(&one, who.get(&one.key), actors).map(|row| one.now(row))?, one))).filter(|(is, was)| is != was).collect();
         if !changed.is_empty() {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let InnerState { picked, chosen_before, .. } = &mut *guard;
@@ -4628,12 +4630,13 @@ impl ServiceState {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             (guard.picked.iter().filter(|one| !one.in_a_group).chain(&guard.pinned).cloned().collect::<Vec<_>>(), guard.kicked_actors.clone())
         };
+        let who = self.identities.who_are(counted_on.iter().map(|one| &one.key));
         let mut how = None;
         for one in counted_on {
             if actors.iter().any(|row| row["canonical_key"] == one.key.as_str()) {
                 continue;
             }
-            let Some(mut row) = one.row_without_one(self.identities.get_identity(&one.key), || self.identities.names_of(&one.key)) else { continue };
+            let Some(mut row) = one.row_without_one(who.get(&one.key).cloned(), || self.identities.names_of(&one.key)) else { continue };
             // Its app says that it works again a moment before its program is here.
             let is_woken = self.title_resolver().at_work(&one.key) == Some(true);
             let (rules, catalog) = how.get_or_insert_with(|| crate::wake::load_runtime_rules_and_catalog(None));
@@ -4651,10 +4654,11 @@ impl ServiceState {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             (guard.pinned.clone(), guard.picked.clone())
         };
+        let who = self.identities.who_are(&keys);
         let mut pinned: Vec<CountedOn> = Vec::new();
         for key in keys {
             let was = before.iter().chain(&picked).find(|one| one.key == key).map(|one| CountedOn { in_a_group: false, ..one.clone() }).unwrap_or(CountedOn { key, row: Value::Null, in_a_group: false });
-            let is = self.row_of(&was, rows).map_or_else(|| was.clone(), CountedOn::of);
+            let is = self.row_of(&was, who.get(&was.key), rows).map_or_else(|| was.clone(), CountedOn::of);
             if is.key != was.key {
                 self.lists_follow(&was.key, &is.key);
             }
@@ -4670,19 +4674,18 @@ impl ServiceState {
     /// The row that somebody they count on has now. While they rest it is that of the newest chat that took their name or was given it.
     /// A name that was only handed out says nothing about who it is, nor does that of a chat that began before theirs, or of a helper,
     /// which reads the same instructions as the chat that started it.
-    fn row_of<'a>(&self, one: &CountedOn, rows: &'a [Value]) -> Option<&'a Value> {
+    fn row_of<'a>(&self, one: &CountedOn, who: Option<&crate::identities::PeerIdentity>, rows: &'a [Value]) -> Option<&'a Value> {
         if one.key == crate::hub_ops::NOBODY {
             return None;
         }
-        let who = self.identities.get_identity(&one.key);
-        let key = who.as_ref().map_or(one.key.as_str(), |who| who.canonical_key.as_str());
+        let key = who.map_or(one.key.as_str(), |who| who.canonical_key.as_str());
         let by_key = || rows.iter().find(|row| row["canonical_key"] == key);
         let id = one.row["id"].as_str().unwrap_or(&one.key);
         let by_connection = || rows.iter().find(|row| row["id"] == id || row["connections"].as_array().is_some_and(|all| all.iter().any(|one| one == id)));
         // Who only had a seat gets a lasting key later, on the same connection, and somebody else sits there next.
         let same = if key.starts_with("seat:") { by_connection().or_else(by_key) } else { by_key().or_else(|| by_connection().filter(|_| one.row.is_null())) };
         same.or_else(|| {
-            let who = who.as_ref().filter(|who| !one.in_a_group && !who.call_name.is_empty())?;
+            let who = who.filter(|who| !one.in_a_group && !who.call_name.is_empty())?;
             let has_the_name = |row: &&Value| row["only_seen"] != true && row["parent"].is_null() && row["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&who.call_name));
             let began = |row: &Value| self.identities.get_identity(row["canonical_key"].as_str()?).filter(|new| matches!(new.name_source.as_str(), "agent_claimed" | "user_renamed")).map(|new| new.created_at_ms);
             let later = rows.iter().filter(has_the_name).filter_map(|row| Some((began(row)?, row))).filter(|(at_ms, _)| *at_ms > who.created_at_ms);

@@ -135,8 +135,9 @@ impl ServiceState {
             return Some(Vec::new());
         }
         let open = opened(self, &mut held).ok()?;
-        let keys = open.lists.pinned().into_iter().filter_map(|key| key.strip_prefix("ai:"));
-        Some(keys.map(|key| self.identities().resolve_alias(key).unwrap_or_else(|| key.to_string())).collect())
+        let keys: Vec<&str> = open.lists.pinned().into_iter().filter_map(|key| key.strip_prefix("ai:")).collect();
+        let now = self.identities().keys_of(&keys);
+        Some(keys.into_iter().map(|key| now.get(key).map_or(key, String::as_str).to_string()).collect())
     }
 
     /// Whoever the person takes out is no longer pinned in any list. Says whether anybody was. Nobody who holds `inner` may ask.
