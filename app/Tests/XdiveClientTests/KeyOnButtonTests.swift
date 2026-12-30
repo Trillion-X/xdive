@@ -128,4 +128,36 @@ import XdiveCore
         let command = try JSONDecoder().decode(WireCommand.self, from: Data(#"{"cmd_id":"c2","line":"press return","judged":"c1"}"#.utf8))
         #expect(command.judged == "c1")
     }
+
+    /// A part of a page, as Safari's and Chrome's engines tell it.
+    private final class Part: PagePart {
+        let role: String, subrole: String, name: String, enabled: Bool, children: [Part]
+        weak var parent: Part?
+        var isText: Bool { role == "AXTextField" }
+        init(_ role: String = "AXGroup", _ name: String = "", subrole: String = "", enabled: Bool = true, of children: [Part] = []) {
+            (self.role, self.name, self.subrole, self.enabled, self.children) = (role, name, subrole, enabled, children)
+            for child in children { child.parent = self }
+        }
+        static func button(_ name: String, enabled: Bool = true) -> Part { Part("AXButton", name, enabled: enabled) }
+        static func form(_ children: [Part]) -> Part { Part(subrole: "AXLandmarkForm", of: children) }
+    }
+
+    private func pressed(_ field: Part, on page: Part) -> [String] { withExtendedLifetime(page) { KeyOnButton.formButtons(around: field).map(\.name) } }
+
+    /// "Clear" stands beside the field and "Delete account" at the end of the form. Only "Clear" was judged.
+    @Test func everyButtonOfTheFormIsJudgedHoweverFarAway() {
+        let field = Part("AXTextField")
+        let deep = (0..<12).reduce(Part(of: [field, .button("Clear")])) { part, _ in Part(of: [part]) }
+        let page = Part("AXWebArea", of: [.button("Delete elsewhere"), .form([deep, Part(of: [.button("Not now", enabled: false)]), Part(of: [Part(of: [.button("Delete account")])])]), .button("Pay elsewhere")])
+        #expect(pressed(field, on: page) == ["Clear", "Delete account"])
+    }
+
+    @Test func aFieldWithoutAFormAndAFormAsLargeAsThePageTakeTheNearest() {
+        let alone = Part("AXTextField")
+        #expect(pressed(alone, on: Part("AXWebArea", of: [Part(of: [Part(of: [alone]), .button("Go")]), .button("Delete elsewhere")])) == ["Go"])
+        let field = Part("AXTextField"), many = (0..<30).map { Part.button("Delete \($0)") }
+        #expect(pressed(field, on: Part("AXWebArea", of: [.form([Part(of: [field, .button("Search")])] + many)])) == ["Search"])
+        let outside = Part("AXTextField")
+        #expect(pressed(outside, on: Part("AXWebArea", of: [Part(of: [.form([outside]), .button("Send off")])])) == ["Send off"], "a button that stands beside its form")
+    }
 }

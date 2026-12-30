@@ -32,20 +32,30 @@ struct KeyOnButton {
         return form.isEmpty ? nil : KeyOnButton(form, ["in_a_field": "true"])
     }
 
-    /// A page doesn't say which button its form sends itself off with. So: those of the nearest part around the field that has any.
-    private static func formButtons(around field: AXNode) -> [AXNode] {
-        var part = field.parent
-        for _ in 0..<8 {
-            guard let here = part, !["AXWebArea", "AXWindow", "AXApplication"].contains(here.role) else { return [] }
-            var found: [AXNode] = [], stack = [here], seen = 0
-            while let node = stack.popLast(), seen < 120, found.count < 8 {
-                seen += 1
-                if node.role == "AXButton" { if node.enabled { found.append(node) } } else if !node.isText { stack += node.children.reversed() }
+    /// Return in a field sends off its form, and any button of that form can be the one it stands for, however far away it is.
+    /// Pages say where a form begins and ends, but not which of its buttons it is. One with too many buttons is a whole page, and
+    /// some fields have no form: then those of the nearest part around the field that has any.
+    static func formButtons<Part: PagePart>(around field: Part) -> [Part] {
+        var nearest: [Part] = [], part = field.parent
+        for step in 0..<40 {
+            guard let here = part, !["AXWebArea", "AXWindow", "AXApplication"].contains(here.role) else { break }
+            if here.subrole == "AXLandmarkForm" {
+                let (found, isAll) = buttons(in: here, most: 24, parts: 600)
+                if !found.isEmpty { return isAll || nearest.isEmpty ? found : nearest }
             }
-            if !found.isEmpty { return found }
+            if nearest.isEmpty, step < 8 { nearest = buttons(in: here, most: 8, parts: 120).found }
             part = here.parent
         }
-        return []
+        return nearest
+    }
+
+    private static func buttons<Part: PagePart>(in part: Part, most: Int, parts: Int) -> (found: [Part], isAll: Bool) {
+        var found: [Part] = [], stack = [part], seen = 0
+        while seen < parts, found.count < most, let node = stack.popLast() {
+            seen += 1
+            if node.role == "AXButton" { if node.enabled { found.append(node) } } else if !node.isText { stack += node.children.reversed() }
+        }
+        return (found, stack.isEmpty)
     }
 
     init(_ buttons: [AXNode] = [], _ more: [String: String] = [:]) {
@@ -58,3 +68,15 @@ struct KeyOnButton {
         window = first.node(kAXWindowAttribute)?.title
     }
 }
+
+/// What a page says about one of its parts.
+protocol PagePart {
+    var role: String { get }
+    var subrole: String { get }
+    var enabled: Bool { get }
+    var isText: Bool { get }
+    var parent: Self? { get }
+    var children: [Self] { get }
+}
+
+extension AXNode: PagePart {}
