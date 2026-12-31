@@ -39,7 +39,7 @@ import XdiveCore
 
     @Test func onlyTheOwnPreviewRequestsFeedbackExclusion() {
         #expect(ActorSurfaceOutput.own { _ in }.isOwnPreview)
-        #expect(!ActorSurfaceOutput.buffers { _ in }.isOwnPreview)
+        #expect(!ActorSurfaceOutput.buffers { _, _ in }.isOwnPreview)
         #expect(!ActorSurfaceOutput.images { _ in }.isOwnPreview)
     }
 
