@@ -29,7 +29,7 @@ struct LiveCapabilitiesStripView<Composer: View, People: View, Mixer: View, Cont
                 let telemetry = directPlane.capabilities.first { $0.id == sense.id }?.telemetryState ?? .unavailable
                 icon(sense.id, sense.symbol, "\(sense.rawValue), \(telemetry.label)",
                      active: telemetry.isOn, interrupted: telemetry == .interrupted) {
-                    sense.toggle(using: directPlane, camera: gazeStore)
+                    hoverPopoverGroup.toggleClickPin(id: sense.id)
                 } panel: {
                     SenseCard(state: state, sense: sense, hearer: hearer, openSettings: openSettings)
                 }
@@ -91,7 +91,7 @@ struct LiveCapabilitiesStripView<Composer: View, People: View, Mixer: View, Cont
         case hands = "Hands"
         case eyes = "Eyes & face"
         case voice = "Voice"
-        case silent = "Silent speech"
+        case silent = "Silent shortcuts"
 
         var id: String {
             switch self {
@@ -171,6 +171,7 @@ struct LiveCapabilitiesStripView<Composer: View, People: View, Mixer: View, Cont
                         voiceControls
                     case .silent:
                         note(capability?.activeSourceLabel ?? "Headphones / Camera")
+                        MotionReadiness(openSettings: openSettings)
                     }
                 }
             }
@@ -245,5 +246,14 @@ struct SensingMenuRow: View {
             }
             directPlane.setAllExpressionCapabilitiesEnabled(!isOn)
         }
+    }
+}
+
+struct MotionReadiness: View {
+    @ObservedObject private var motion = HeadphoneSilentSpeechBridge.shared
+    let openSettings: () -> Void
+
+    var body: some View {
+        ScreenLookTactileButton(title: "AirPods · \(motion.shortcutStatus)", variant: .subtle, action: openSettings)
     }
 }

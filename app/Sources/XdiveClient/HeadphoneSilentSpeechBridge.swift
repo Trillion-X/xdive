@@ -85,10 +85,12 @@ public enum HeadphoneMotionStatus: Equatable, Sendable {
 // MARK: - Pure IMU Feature Extraction & Template Matching
 
 public enum SilentSpeechMatcher {
+    public static let minimumSamples = 4
+
     /// Fixed-length 6-axis motion signature (mean, RMS, peak-to-peak, and resampled energy envelope).
     /// Returns empty if there are too few samples.
     public static func extractFeatures(from samples: [HeadphoneIMUSample], envelopeBins: Int = 8) -> [Double] {
-        guard samples.count >= 4 else { return [] }
+        guard samples.count >= minimumSamples else { return [] }
         let n = Double(samples.count)
 
         func channel(_ idx: Int, isRotation: Bool) -> [Double] {
@@ -283,6 +285,26 @@ public final class HeadphoneSilentSpeechBridge: ObservableObject {
         return mgr.isDeviceMotionAvailable
     }
 
+    public var shortcutStatus: String {
+        switch status {
+        case .denied, .restricted: return "Motion blocked"
+        case .notDetermined: return "Allow motion"
+        case .waitingForAirPods, .unavailable: return "Waiting for AirPods"
+        case .error: return "Check connection"
+        case .enrolling: return "Recording"
+        case .listening: return templates.isEmpty ? "No shortcuts" : "Listening"
+        case .idle:
+            guard isHardwareAvailable else { return "No motion detected" }
+            return templates.isEmpty ? "Set up" : "Off"
+        }
+    }
+
+    public var canSaveShortcut: Bool {
+        motionBox.lock.lock()
+        defer { motionBox.lock.unlock() }
+        return motionBox.enrollmentBuffer.count >= SilentSpeechMatcher.minimumSamples
+    }
+
     public var authorizationState: String {
         guard Self.hasMotionUsageDescription() else { return "missing-usage-description" }
         switch CMHeadphoneMotionManager.authorizationStatus() {
@@ -375,7 +397,7 @@ public final class HeadphoneSilentSpeechBridge: ObservableObject {
         let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if !isListening { start() }
-        guard manager?.isDeviceMotionAvailable == true else { return }
+        guard isListening, manager?.isDeviceMotionAvailable == true else { return }
         motionBox.lock.lock()
         motionBox.enrollingWord = trimmed
         motionBox.enrollmentBuffer.removeAll()

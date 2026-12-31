@@ -315,7 +315,7 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
                 #expect(!status.summary.localizedCaseInsensitiveContains("mic"))
             }
         }
-        #expect(ProfileSetupKind.allCases.map(\.title) == ["Voice", "Face", "Speak without sound", "Your own gestures"])
+        #expect(ProfileSetupKind.allCases.map(\.title) == ["Voice", "Face", "AirPods shortcuts", "Your own gestures"])
         #expect(!ProfileSetupController.enrollmentPromptSentence.localizedCaseInsensitiveContains("this mic"))
 
         // Even if an older backend sends raw sample counts in summary, parse sanitizes to Ready / Not set up

@@ -36,7 +36,7 @@ enum ProfileSetupKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .voiceSignature: return "Voice"
         case .faceRecognition: return "Face"
-        case .silentSpeech: return "Speak without sound"
+        case .silentSpeech: return "AirPods shortcuts"
         case .customGestures: return "Your own gestures"
         }
     }
@@ -2565,7 +2565,7 @@ struct SilentSpeechSetupSheet: View {
 
     var body: some View {
         VStack(spacing: Theme.Space.s16) {
-            SetupSheetHeading(title: "Speak without sound") { dismiss() }
+            SetupSheetHeading(title: "AirPods shortcuts") { dismiss() }
 
             Image(systemName: "airpodspro")
                 .font(.system(size: 88, weight: .light))
@@ -2573,6 +2573,9 @@ struct SilentSpeechSetupSheet: View {
                 .frame(height: 128)
                 .accessibilityHidden(true)
 
+            Text("Save a short phrase and mouth it once. When your AirPods detect the same movement, xdive uses the saved phrase.")
+                .font(T.callout)
+                .multilineTextAlignment(.center)
             Text(headline)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(P.ink)
@@ -2602,20 +2605,21 @@ struct SilentSpeechSetupSheet: View {
         if isShutOut { return "xdive can't feel your AirPods move" }
         if !motionBridge.isHardwareAvailable { return "Put in your AirPods" }
         if isLearning { return "Say “\(word)” without a sound" }
-        if wasMissed { return "That was too short. Teach it again." }
+        if wasMissed { return "Your AirPods didn’t send enough motion data. Check their connection and try again." }
         if motionBridge.isListening, let heard = motionBridge.lastMatch { return "“\(heard.word)”" }
-        return words.isEmpty ? "Teach it a word" : "It knows these"
+        return words.isEmpty ? "Choose a shortcut" : "Saved shortcuts"
     }
 
     @ViewBuilder private var action: some View {
         if isShutOut {
             ScreenLookTactileButton(title: "Open Settings", variant: .primary) { PermissionsModel.open("Privacy_Motion") }
         } else if isLearning {
-            ScreenLookTactileButton(title: "Got it", variant: .primary, action: keep)
+            ScreenLookTactileButton(title: motionBridge.canSaveShortcut ? "Save shortcut" : "Waiting for motion…", variant: .primary, action: keep)
+                .disabledWhen(!motionBridge.canSaveShortcut)
         } else if motionBridge.isHardwareAvailable {
             HStack(spacing: ScreenLookControlMetrics.gap) {
                 ScreenLookTextField(placeholder: "Yes, stop, next…", text: $word) { learn() }
-                ScreenLookTactileButton(title: "Teach", variant: .primary, action: learn)
+                ScreenLookTactileButton(title: "Record", variant: .primary, action: learn)
                     .disabledWhen(word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if !words.isEmpty {
                     ScreenLookTactileButton(title: motionBridge.isListening ? "Stop" : "Try it", variant: .secondary, isActive: motionBridge.isListening) {
@@ -2629,7 +2633,7 @@ struct SilentSpeechSetupSheet: View {
     private func learn() {
         wasMissed = false
         motionBridge.beginEnrollment(word: word)
-        isLearning = motionBridge.isHardwareAvailable
+        if case .enrolling = motionBridge.status { isLearning = true }
     }
 
     /// Each word is saved as soon as it is learned.

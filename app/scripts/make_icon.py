@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the checked-in macOS, iOS and watchOS icons from the approved painting, xDive's three cursors in the clouds.
-
-The small mark in the menu bar and inside the app is another picture (xdive-mark.png).
+"""Use the menu mark on the Mac. Keep the approved mobile painting at its original resolution.
 
 Run on macOS. An optional output path builds only a macOS icon for packaging.
 """
@@ -13,7 +11,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "app/Resources/app-icon.png"
+MARK = ROOT / "app/Sources/XdiveRoomKit/Resources/xdive-mark.png"
+PAINTING = ROOT / "app/Resources/app-icon.png"
 MAC_ICON = ROOT / "app/Resources/AppIcon.icns"
 MOBILE_ICON = ROOT / "mobile/Shared/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 
@@ -29,7 +28,7 @@ def main():
 
     renderer = ["xcrun", "--sdk", "macosx", "swift", Path(__file__).with_name("draw-the-icon.swift")]
     if args.mobile:
-        subprocess.run([*renderer, SOURCE, "-", MOBILE_ICON], check=True)
+        shutil.copyfile(PAINTING, MOBILE_ICON)
         return
 
     with tempfile.TemporaryDirectory(prefix="xdive-icons-") as directory:
@@ -37,8 +36,7 @@ def main():
         iconset = temp / "AppIcon.iconset"
         iconset.mkdir()
         mac = temp / "AppIcon.icns"
-        mobile = temp / "AppIcon.png"
-        subprocess.run([*renderer, SOURCE, iconset, "-" if args.output else mobile], check=True)
+        subprocess.run([*renderer, MARK, iconset], check=True)
         subprocess.run(["iconutil", "-c", "icns", iconset, "-o", mac], check=True)
 
         if args.check:
@@ -49,12 +47,12 @@ def main():
             subprocess.run(["iconutil", "-c", "iconset", mac, "-o", decoded], check=True)
             subprocess.run(["iconutil", "-c", "iconset", MAC_ICON, "-o", checked], check=True)
             pairs = [(decoded / path.name, checked / path.name) for path in iconset.glob("*.png")]
-            pairs.append((mobile, MOBILE_ICON))
+            pairs.append((PAINTING, MOBILE_ICON))
             subprocess.run([*renderer, "--compare", *(file for pair in pairs for file in pair)], check=True)
         else:
             shutil.copyfile(mac, args.output or MAC_ICON)
             if args.output is None:
-                shutil.copyfile(mobile, MOBILE_ICON)
+                shutil.copyfile(PAINTING, MOBILE_ICON)
 
 
 if __name__ == "__main__":

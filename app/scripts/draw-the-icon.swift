@@ -43,40 +43,41 @@ func color(_ hex: UInt32, alpha: CGFloat = 1) -> CGColor {
             blue: CGFloat(hex & 255) / 255, alpha: alpha)
 }
 
-func icon(pixels: Int, mobile: Bool) -> Data {
-    let alpha: CGImageAlphaInfo = mobile ? .noneSkipLast : .premultipliedLast
+func icon(pixels: Int) -> Data {
+    let alpha: CGImageAlphaInfo = .premultipliedLast
     let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
                             bytesPerRow: 0, space: sRGB, bitmapInfo: alpha.rawValue)!
     context.interpolationQuality = .high
     let scale = CGFloat(pixels) / 1024
     context.scaleBy(x: scale, y: scale)
     let canvas = CGRect(x: 0, y: 0, width: 1024, height: 1024)
-    let tile = mobile ? canvas : canvas.insetBy(dx: 100, dy: 100)
-    let shape = CGPath(roundedRect: tile, cornerWidth: mobile ? 0 : 185,
-                       cornerHeight: mobile ? 0 : 185, transform: nil)
-    if !mobile {
+    let tile = canvas.insetBy(dx: 100, dy: 100)
+    let shape = CGPath(roundedRect: tile, cornerWidth: 185,
+                       cornerHeight: 185, transform: nil)
+    do {
         context.saveGState()
         context.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 22 * scale,
                           color: color(0x0e122a, alpha: 0.30))
         context.addPath(shape)
-        context.setFillColor(color(0x4f9be8))
+        context.setFillColor(color(0xfbf7ec))
         context.fillPath()
         context.restoreGState()
     }
     context.addPath(shape)
     context.clip()
-    // The painting fills the tile. Nothing is painted over it.
-    context.draw(artwork, in: tile)
+    let paper = CGGradient(colorsSpace: sRGB, colors: [color(0xfffdf6), color(0xf6eed9)] as CFArray,
+                           locations: [0, 1])!
+    context.drawLinearGradient(paper, start: CGPoint(x: tile.midX, y: tile.maxY),
+                               end: CGPoint(x: tile.midX, y: tile.minY), options: [])
+    let inset = tile.width * 0.10
+    context.draw(artwork, in: tile.insetBy(dx: inset, dy: inset))
     return NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!
 }
 
 if args[1] != "-" {
     let output = URL(fileURLWithPath: args[1], isDirectory: true)
     for size in [16, 32, 128, 256, 512] {
-        try icon(pixels: size, mobile: false).write(to: output.appendingPathComponent("icon_\(size)x\(size).png"))
-        try icon(pixels: size * 2, mobile: false).write(to: output.appendingPathComponent("icon_\(size)x\(size)@2x.png"))
+        try icon(pixels: size).write(to: output.appendingPathComponent("icon_\(size)x\(size).png"))
+        try icon(pixels: size * 2).write(to: output.appendingPathComponent("icon_\(size)x\(size)@2x.png"))
     }
-}
-if args[2] != "-" {
-    try icon(pixels: 1024, mobile: true).write(to: URL(fileURLWithPath: args[2]), options: .atomic)
 }

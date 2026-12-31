@@ -766,6 +766,20 @@ struct PopoverView: View {
     @ViewBuilder
     private var middleContent: some View {
         VStack(spacing: 10) {
+            HStack(spacing: Theme.Space.s8) {
+                Text(state.isMicOff ? "Mic off" : state.isHeard || state.isHeardInRoom ? "Listening" : "Mic idle")
+                    .font(Theme.Typography.callout)
+                    .foregroundStyle(P.ink2)
+                Spacer(minLength: 4)
+                MotionReadiness {
+                    hoverPopoverGroup.dismissAll()
+                    state.openSettings(.profiles)
+                }
+                ScreenLookTactileButton(title: "Settings", variant: .subtle) {
+                    hoverPopoverGroup.dismissAll()
+                    openSettings()
+                }
+            }
             if isCutOff {
                 ScreenOpener.open("screen:xdive/connection-notice") { brainProblem }
             } else {
@@ -1365,10 +1379,6 @@ struct PopoverView: View {
                         hoverPopoverGroup.dismissAll()
                         onToggleDock()
                     }
-                }
-                ScreenLookMenuRow(label: "Settings…", symbol: "gearshape", trailingText: "⌘,") {
-                    hoverPopoverGroup.dismissAll()
-                    openSettings()
                 }
             }.padding(.top, Theme.Space.s8)
         }

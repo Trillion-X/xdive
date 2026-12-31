@@ -191,7 +191,7 @@ struct GesturePoolTemplate: Identifiable, Equatable, Codable, Sendable {
         case "eye": return "Eyes"
         case "head": return "Head"
         case "face": return "Face"
-        case "silent_speech": return "Silent speech"
+        case "silent_speech": return "Silent shortcuts"
         case "watch": return "Watch"
         case "stem": return "AirPods"
         default:

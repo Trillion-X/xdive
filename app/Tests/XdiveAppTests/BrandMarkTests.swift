@@ -38,7 +38,7 @@ private let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         "app/Sources/XdiveRoomKit/CursorHandoffOverlay.swift": "XdiveBrandMark.draw(",
         "mobile/Shared/Assets.xcassets/AppIcon.appiconset/Contents.json": "AppIcon.png",
         "mobile/project.yml": "make_icon.py\" --mobile",
-        "app/scripts/make_icon.py": "app/Resources/app-icon.png",
+        "app/scripts/make_icon.py": "Resources/xdive-mark.png",
         "app/scripts/bundle.sh": "make_icon.py",
         "tools/share-live-screens-and-surfaces/show/viewer.html": "/assets/xdive-mark.png",
         "tools/share-live-screens-and-surfaces/do-work/signal_server.mjs": "show/xdive-mark.png",
@@ -66,8 +66,8 @@ private let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     }
 }
 
-/// The icon in the Dock, in Finder and on the disk image is the painting itself, edge to edge. It was a small mark on paper before.
-@Test func theAppIconIsTheApprovedPainting() throws {
+/// The Mac tile holds the menu mark with a 10% inset. The mobile painting stays edge to edge.
+@Test func desktopUsesMenuMarkAndMobileKeepsPainting() throws {
     func picture(_ image: NSImage) throws -> NSBitmapImageRep {
         let side = 256
         let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
@@ -85,8 +85,9 @@ private let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     let painting = try open("app/Resources/app-icon.png"), dock = try open("app/Resources/AppIcon.icns")
     let phone = try open("mobile/Shared/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
     // On a Mac the tile is 824 of 1024 wide, in the middle, with round corners.
-    let inset = 100.0 / 1024, wide = 824.0 / 1024
-    var far = 0.0, farOnPhone = 0.0, seen = 0.0
+    let mark = try open("app/Sources/XdiveRoomKit/Resources/xdive-mark.png")
+    let wide = 824.0 / 1024 * 0.8, inset = (1 - wide) / 2
+    var far = 0.0, farOnPhone = 0.0, seen = 0.0, opaque = 0.0
     for across in stride(from: 0.1, through: 0.9, by: 0.05) {
         for down in stride(from: 0.1, through: 0.9, by: 0.05) {
             func colour(_ from: NSBitmapImageRep, _ x: Double, _ y: Double) throws -> NSColor {
@@ -96,11 +97,16 @@ private let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 (abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)) / 3
             }
             let wanted = try colour(painting, across, down)
-            far += apart(wanted, try colour(dock, inset + across * wide, inset + down * wide))
+            let cursor = try colour(mark, across, down)
+            if cursor.alphaComponent > 0.98 {
+                far += apart(cursor, try colour(dock, inset + across * wide, inset + down * wide))
+                opaque += 1
+            }
             farOnPhone += apart(wanted, try colour(phone, across, down))
             seen += 1
         }
     }
-    #expect(far / seen < 0.06, "the Mac's icon is \(far / seen) away from the painting")
+    #expect(opaque > 40)
+    #expect(far / opaque < 0.06)
     #expect(farOnPhone / seen < 0.03, "the phone's icon is \(farOnPhone / seen) away from the painting")
 }
