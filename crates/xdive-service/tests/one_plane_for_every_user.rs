@@ -1,8 +1,7 @@
 //! Hostile acceptance proofs for One Plane of Reality (`OP-W1a`):
 //!
 //! - Proof 1: Brand-new mock Realtime WS model (`unseen-realtime-model-2030`) registered purely via
-//!   DATA receives ALL shared tools (`xdive_mark`, `xdive_act`, `xdive_observe`, `xdive_cursor`,
-//!   `xdive_leave_call`, etc.) in `session.update`, coerces stringified XML/scalar args, runs
+//!   DATA receives observe and act in `session.update`, coerces stringified XML/scalar args, runs
 //!   through `Within::run_outcome` -> `socket::dispatch_op`, enforces `drive_consent`, refuses
 //!   kicked actors, and refuses answering decisions on behalf of the owner.
 //! - Proof 2: Brand-new mock OpenAI-compatible HTTP model (`unseen-local-llm-2030`) invoked via
@@ -265,7 +264,7 @@ fn walk_schema_assert_openai_strict(node: &Value) {
 }
 
 /// Proof 1: A brand-new mock Realtime WS model registered purely via DATA receives ALL shared
-/// tools (`xdive_mark`, `xdive_act`, `xdive_observe`, `xdive_cursor`, `xdive_leave_call`, etc.)
+/// tools (observe and act)
 /// and executes every tool call through the same `Within::run_outcome` -> `socket::dispatch_op`
 /// gate with identical argument coercion, drive consent, kicked refusal, and decision rules.
 #[test]
@@ -326,8 +325,8 @@ fn proof_1_unseen_realtime_ws_model_gets_shared_tools_and_enforces_same_gates() 
             json!({
                 "type": "response.function_call_arguments.done",
                 "call_id": "call-actors",
-                "name": "xdive_actors",
-                "arguments": "{}"
+                "name": "act",
+                "arguments": json!({"action":"actors","input":{}}).to_string()
             })
             .to_string()
             .as_bytes(),
@@ -342,8 +341,8 @@ fn proof_1_unseen_realtime_ws_model_gets_shared_tools_and_enforces_same_gates() 
             json!({
                 "type": "response.function_call_arguments.done",
                 "call_id": "call-mode-drive-denied",
-                "name": "xdive_mode",
-                "arguments": "{\"mode\":\"drive\"}"
+                "name": "act",
+                "arguments": json!({"action":"mode","input":{"mode": "drive"}}).to_string()
             })
             .to_string()
             .as_bytes(),
@@ -359,8 +358,8 @@ fn proof_1_unseen_realtime_ws_model_gets_shared_tools_and_enforces_same_gates() 
             json!({
                 "type": "response.function_call_arguments.done",
                 "call_id": "call-act-coerced",
-                "name": "xdive_act",
-                "arguments": "{\"lines\":\"[\\\"click \\\\\\\"Send\\\\\\\"\\\"]\"}"
+                "name": "act",
+                "arguments": json!({"action":"act","input":{"lines": "[\"click \\\"Send\\\"\"]"}}).to_string()
             })
             .to_string()
             .as_bytes(),
@@ -375,8 +374,8 @@ fn proof_1_unseen_realtime_ws_model_gets_shared_tools_and_enforces_same_gates() 
             json!({
                 "type": "response.function_call_arguments.done",
                 "call_id": "call-decide-forbid",
-                "name": "xdive_decisions",
-                "arguments": "{\"decision_id\":\"d1\",\"choice_id\":\"yes\"}"
+                "name": "act",
+                "arguments": json!({"action":"decisions_list","input":{"decision_id": "d1", "choice_id": "yes"}}).to_string()
             })
             .to_string()
             .as_bytes(),
@@ -384,7 +383,7 @@ fn proof_1_unseen_realtime_ws_model_gets_shared_tools_and_enforces_same_gates() 
         .unwrap();
         let _ = res_tx.send(wait_tool_output(&mut stream));
 
-        // Wait until test kicks the actor, then Call D: `xdive_actors` after kick -> MUST BE REFUSED with KICKED_REFUSAL_ERROR
+        // Wait until test kicks the actor, then Call D: `act` after kick -> MUST BE REFUSED with KICKED_REFUSAL_ERROR
         let _ = kick_rx.recv_timeout(Duration::from_secs(10));
         write_ws_frame(
             &mut stream,
@@ -392,8 +391,8 @@ fn proof_1_unseen_realtime_ws_model_gets_shared_tools_and_enforces_same_gates() 
             json!({
                 "type": "response.function_call_arguments.done",
                 "call_id": "call-after-kick",
-                "name": "xdive_act",
-                "arguments": "{\"lines\":[\"click \\\"Send\\\"\"]}"
+                "name": "act",
+                "arguments": json!({"action":"act","input":{"lines": ["click \"Send\""]}}).to_string()
             })
             .to_string()
             .as_bytes(),
@@ -466,28 +465,8 @@ fn proof_1_unseen_realtime_ws_model_gets_shared_tools_and_enforces_same_gates() 
     assert_eq!(setup["type"], "session.update");
     let tools = setup["session"]["tools"].as_array().expect("session.tools array");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(
-        names.len() >= 45,
-        "expected full shared tool catalog (45+), got {}: {:?}",
-        names.len(),
-        names
-    );
-    for required in [
-        "xdive_mark",
-        "xdive_act",
-        "xdive_observe",
-        "xdive_cursor",
-        "xdive_leave_call",
-        "xdive_end_call",
-        "xdive_mic",
-        "xdive_voice_control",
-        "xdive_actors",
-    ] {
-        assert!(names.contains(&required), "missing shared tool '{required}' in live setup");
-    }
-    for legacy in ["observe", "act", "find", "resolve_ladder"] {
-        assert!(!names.contains(&legacy), "legacy renamed tool '{legacy}' must be deleted");
-    }
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"observe") && names.contains(&"act"));
 
     // Verify Call A (`xdive_actors`): succeeded through real dispatch_op
     let (cid_a, out_a) = res_rx.recv_timeout(Duration::from_secs(10)).expect("call A output");
@@ -598,8 +577,8 @@ fn proof_2_unseen_local_openai_http_model_executes_shared_tools_via_control_sock
                                 "id": "tc_1",
                                 "type": "function",
                                 "function": {
-                                    "name": "xdive_actors",
-                                    "arguments": "{}"
+                                    "name": "act",
+                                    "arguments": json!({"action":"actors","input":{}}).to_string()
                                 }
                             }]
                         }
@@ -614,8 +593,8 @@ fn proof_2_unseen_local_openai_http_model_executes_shared_tools_via_control_sock
                                 "id": "tc_2",
                                 "type": "function",
                                 "function": {
-                                    "name": "xdive_act",
-                                    "arguments": "{\"lines\":[\"click \\\"Send\\\"\"]}"
+                                    "name": "act",
+                                    "arguments": json!({"action":"act","input":{"lines": ["click \"Send\""]}}).to_string()
                                 }
                             }]
                         }
@@ -678,14 +657,13 @@ fn proof_2_unseen_local_openai_http_model_executes_shared_tools_via_control_sock
     // Request #1 must carry `tools[]` in `openai_chat` shape + shared instructions
     let req1 = req_rx.recv_timeout(Duration::from_secs(5)).expect("req 1");
     let tools = req1["tools"].as_array().expect("openai_chat tools array");
-    assert!(tools.len() >= 45, "expected full shared tools, got {}", tools.len());
-    assert!(
-        tools.iter().any(|t| t["type"] == "function" && t["function"]["name"] == "xdive_mark"),
-        "missing xdive_mark in openai_chat tools"
-    );
+    assert_eq!(tools.len(), 2);
+    for name in ["observe", "act"] {
+        assert!(tools.iter().any(|t| t["type"] == "function" && t["function"]["name"] == name));
+    }
     let sys_msg = req1["messages"][0]["content"].as_str().unwrap_or("");
     assert!(
-        sys_msg.contains("xdive_act") && sys_msg.contains("xdive_mark"),
+        sys_msg.contains("observe") && sys_msg.contains("act"),
         "missing shared instructions in system message: {sys_msg}"
     );
 
@@ -739,7 +717,9 @@ fn proof_2_unseen_local_openai_http_model_executes_shared_tools_via_control_sock
         assert_eq!(history.len(), if own.is_empty() { 1 } else { 3 });
         assert!(history[0]["content"].as_str().unwrap().contains(own));
         assert!(!history.iter().any(|m| m["content"].as_str().unwrap().contains(other)));
-        assert!(req["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "xdive_leave_call"));
+        let names: Vec<_> = req["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"observe") && names.contains(&"act"));
     }
 }
 
