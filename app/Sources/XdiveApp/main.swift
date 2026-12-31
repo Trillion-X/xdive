@@ -297,7 +297,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = StatusIcon.image()
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
-        item.button?.sendAction(on: .rightMouseUp)  // The local monitor owns left presses, including replica icons.
         item.button?.setAccessibilityLabel("xdive")
         statusItem = item
         // On a screen that isn't in use macOS shows a copy of the icon, and brings the icon itself only while the first click there goes on.
@@ -1484,64 +1483,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func iconPressed(_ click: NSEvent?) {
         guard statusItem?.button != nil else { return }
-        if let click, click.type == .rightMouseUp || click.modifierFlags.contains(.control) {
-            closePopover()
-            if let icon = statusItemButtonScreenFrame(), let screen = menuBarScreen {
-                statusMenu().popUp(positioning: nil, at: StatusIcon.menuPlace(under: icon, visible: screen.visibleFrame), in: nil)
-            }
-            return
-        }
         if isPopoverShown {
             closePopover()
         } else if let p = commandPanel, p.isVisible {
             p.close()
         } else {
             // It opens where it was clicked. macOS says so only a moment later.
-            if shownOn == nil, click?.type == .leftMouseDown { shownOn = Displays.containing(Displays.pointer)?.id }
+            if shownOn == nil, click?.type == .leftMouseDown || click?.type == .rightMouseDown { shownOn = Displays.containing(Displays.pointer)?.id }
             showCommandBox()
         }
-    }
-
-    /// Right-click (or Control-click) on the menu-bar icon.
-    func statusMenu() -> NSMenu {
-        let m = NSMenu()
-        m.autoenablesItems = false
-        if state.liveWatchURL != nil {
-            let watch = NSMenuItem(title: "Watch live", action: #selector(openWatchLive), keyEquivalent: "")
-            watch.target = self
-            m.addItem(watch)
-            m.addItem(.separator())
-        }
-        if let u = updates {
-            let check = NSMenuItem(title: u.menuTitle, action: #selector(UpdateController.menuAction), keyEquivalent: "")
-            check.target = u
-            check.isEnabled = u.menuEnabled
-            m.addItem(check)
-            m.addItem(.separator())
-        }
-        if state.withMoments({ $0.isOn }) {
-            let stop = NSMenuItem(title: "Stop what’s playing", action: #selector(Moments.stop), keyEquivalent: "")
-            stop.target = state.withMoments { $0 }
-            m.addItem(stop)
-            m.addItem(.separator())
-        }
-        m.addItem(talkModeMenu())
-        if !state.voices.isEmpty { m.addItem(agentVoicesMenu()) }
-        m.addItem(.separator())
-        let screenLayerItem = NSMenuItem(
-            title: state.overlay.screenLayer.isInteractive ? "Stop Drawing" : "Draw on the Screen",
-            action: #selector(toggleScreenLayerInteractive),
-            keyEquivalent: "D"
-        )
-        screenLayerItem.keyEquivalentModifierMask = [.command, .shift]
-        screenLayerItem.target = self
-        m.addItem(screenLayerItem)
-        MainActor.assumeIsolated { if !state.tours.all.isEmpty { m.addItem(toursMenu()) } }
-        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
-        settings.target = self
-        m.addItem(settings)
-        m.addItem(withTitle: "Quit xdive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        return m
     }
 
     @objc func openSettings() { showSettings() }
@@ -1557,25 +1507,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state.overlay.screenLayer.isInteractive { state.tookThePenOut() }
     }
 
-    @MainActor @objc func startTourOfMenu(_ item: NSMenuItem) { (item.representedObject as? Tour).map(startTour) }
-
     /// The boxes that are open go, and the tour opens what it needs.
     @MainActor func startTour(_ tour: Tour) {
         closePopover()
         commandPanel?.close()
         shownOn = Displays.containing(Displays.pointer)?.id
         Task { await state.tours.start(tour) { [weak self] in self?.isShown() } }
-    }
-
-    @MainActor private func toursMenu() -> NSMenuItem {
-        let item = NSMenuItem(title: "Tours", action: nil, keyEquivalent: ""), menu = NSMenu()
-        for tour in state.tours.all {
-            let one = NSMenuItem(title: tour.title, action: #selector(startTourOfMenu(_:)), keyEquivalent: "")
-            (one.target, one.representedObject) = (self, tour)
-            menu.addItem(one)
-        }
-        item.submenu = menu
-        return item
     }
 
     /// Brings Settings forward, at this page if one is named. The first time its window is made, in the middle of the screen.
@@ -1610,60 +1547,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return home.appendingPathComponent(".xdive/control-\(port).sock").path
     }
 
-    /// "Watch live": the live-watch page of the newest running job, in the default browser (this Mac only).
-    @objc func openWatchLive() {
-        guard let text = state.liveWatchURL, let url = URL(string: text) else { return }
-        NSWorkspace.shared.open(url)
-    }
-
-    /// "Talk": one item per talk-mode row, the one in use checked.
-    func talkModeMenu() -> NSMenuItem {
-        let item = NSMenuItem(title: "Talk", action: nil, keyEquivalent: "")
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for mode in state.talkModes {
-            let choice = NSMenuItem(title: mode.name, action: #selector(pickTalkMode(_:)), keyEquivalent: "")
-            choice.target = self
-            choice.representedObject = mode.id
-            choice.state = mode.id == state.talkMode.id ? .on : .off
-            menu.addItem(choice)
-        }
-        item.submenu = menu
-        return item
-    }
-
-    /// xdive keeps its own voice. Each AI here has its own choice on the service, even without a session.
-    func agentVoicesMenu() -> NSMenuItem {
-        let item = NSMenuItem(title: "Voices", action: nil, keyEquivalent: "")
-        let agents = NSMenu()
-        agents.autoenablesItems = false
-        func add(_ name: String, voice: String?, actor: ActorSeen? = nil) {
-            let current = currentVoice(voice)
-            let title = current.map { "\(name): \($0.label)" } ?? name
-            agents.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = voiceChoices(for: actor.map { $0.canonicalKey ?? $0.id }, current: current, actor: actor)
-        }
-        add(AppState.ownAgentName, voice: state.ownVoice)
-        for actor in ActiveActors.awake(state.liveAgents) {
-            guard !actor.id.hasPrefix("human:"), actor.provider != "human", actor.harnessKind != "human" else { continue }
-            add(AIInList.name(for: actor), voice: actor.voice, actor: actor)
-        }
-        item.submenu = agents
-        return item
-    }
-
-    private func currentVoice(_ voice: String?) -> VoiceChoice? {
+    func currentVoice(_ voice: String?) -> VoiceChoice? {
         state.voices.filter { AppState.voice(voice, matches: $0.id) }.max { $0.id.count < $1.id.count }
     }
 
-    func voiceChoices(for key: String?, current: VoiceChoice?, actor: ActorSeen? = nil) -> NSMenu {
+    func voiceChoices(for key: String?, current: VoiceChoice?) -> NSMenu {
         let choices = NSMenu()
         choices.autoenablesItems = false
-        if let actor {
-            let rename = choices.addItem(withTitle: "Name…", action: #selector(renameSeat(_:)), keyEquivalent: "")
-            rename.target = self
-            rename.representedObject = actor
-            choices.addItem(.separator())
-        }
         for voice in state.voices {
             let choice = choices.addItem(withTitle: voice.label, action: #selector(pickAgentVoice(_:)), keyEquivalent: "")
             choice.target = self
@@ -1677,15 +1567,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let (key, voice) = sender.representedObject as? (String?, VoiceChoice) else { return }
         guard let key else { return state.setVoice(voice.id, of: AppState.ownAgentName) }
         Task { @MainActor in await state.setVoice(voice.id, from: voice.engine, ofAI: key) }
-    }
-
-    @objc func renameSeat(_ sender: NSMenuItem) {
-        if let actor = sender.representedObject as? ActorSeen { state.promptRenameActor(actor) }
-    }
-
-    @objc func pickTalkMode(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        state.companion.talkMode = id
     }
 
     /// The app menu's update item follows the update phase (title, progress, enabled).
@@ -1756,14 +1637,10 @@ enum StatusIcon {
             outside()
             return event
         }
-        guard event.type == .leftMouseDown, !event.modifierFlags.contains(.command) else { return event }
+        guard event.type == .leftMouseDown || event.type == .rightMouseDown, !event.modifierFlags.contains(.command) else { return event }
         toggle(event)
         return nil
     }
-
-    /// Where the menu of the icon begins, in the screen's own points. The bar beside a camera is higher than the icon in it, and a menu that
-    /// begins inside the bar loses its first line.
-    static func menuPlace(under icon: CGRect, visible: CGRect) -> CGPoint { CGPoint(x: icon.minX, y: min(icon.minY - 4, visible.maxY)) }
 
     /// Nil while nobody is awake.
     static func whoIsConnected(_ actors: [ActorSeen]) -> String? {

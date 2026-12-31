@@ -171,7 +171,6 @@ struct LiveCapabilitiesStripView<Composer: View, People: View, Mixer: View, Cont
                         voiceControls
                     case .silent:
                         note(capability?.activeSourceLabel ?? "Headphones / Camera")
-                        MotionReadiness(openSettings: openSettings)
                     }
                 }
             }
@@ -254,6 +253,6 @@ struct MotionReadiness: View {
     let openSettings: () -> Void
 
     var body: some View {
-        ScreenLookTactileButton(title: "AirPods · \(motion.shortcutStatus)", variant: .subtle, action: openSettings)
+        ScreenLookMenuRow(label: "AirPods", symbol: "airpodspro", trailingText: motion.shortcutStatus) { openSettings() }
     }
 }

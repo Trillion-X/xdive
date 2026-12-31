@@ -97,15 +97,6 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     }
 }
 
-/// Seen on a Mac with a camera in its screen: "Check for Updates…" stood behind a small arrow at the top.
-@Test func theMenuOfTheIconBeginsUnderTheWholeMenuBar() {
-    let visible = CGRect(x: 0, y: 80, width: 1728, height: 1000)  // the bar is 37 points high, up to 1117
-    #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1087, width: 28, height: 24), visible: visible) == CGPoint(x: 1400, y: 1080))
-    // A bar as high as the icon, and one that hides itself: a little under the icon, as before.
-    #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1080, width: 28, height: 24), visible: visible) == CGPoint(x: 1400, y: 1076))
-    #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1087, width: 28, height: 24), visible: CGRect(x: 0, y: 0, width: 1728, height: 1117)) == CGPoint(x: 1400, y: 1083))
-}
-
 /// Whoever opens xdive gets its panel. When macOS opens it at login, it only comes into the menu bar.
 @Test @MainActor func aStartAtLoginIsKnown() {
     func start(_ said: OSType?) -> NSAppleEventDescriptor {
@@ -129,7 +120,7 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
                                                    eventNumber: i, clickCount: 1, pressure: 1))
         let passed = StatusIcon.route(event, in: window, icon: icon, toggle: { _ in open.toggle(); toggles += 1 },
                                       outside: { open = false; dismissals += 1 })
-        #expect((passed == nil) == (type == .leftMouseDown && !flags.contains(.command)))
+        #expect((passed == nil) == ((type == .leftMouseDown || type == .rightMouseDown) && !flags.contains(.command)))
     }
     var time = 1.0
     for i in 1...100 {
@@ -139,6 +130,14 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
         #expect(open == !i.isMultiple(of: 2) && toggles == i)
     }
     try route(.leftMouseDown, 101, time, .command)
-    try route(.rightMouseDown, 102, time)
+    try route(.otherMouseDown, 102, time)
     #expect(toggles == 100 && dismissals == 0)
+    for i in 103...104 {
+        try route(.rightMouseDown, i, time)
+        try route(.rightMouseUp, i, time)
+        #expect(open && toggles == 101 + (i - 103) * 2)
+        try route(.leftMouseDown, i, time, .control)
+        try route(.leftMouseUp, i, time, .control)
+        #expect(!open && toggles == 102 + (i - 103) * 2 && dismissals == 0)
+    }
 }

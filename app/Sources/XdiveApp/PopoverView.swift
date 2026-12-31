@@ -766,20 +766,6 @@ struct PopoverView: View {
     @ViewBuilder
     private var middleContent: some View {
         VStack(spacing: 10) {
-            HStack(spacing: Theme.Space.s8) {
-                Text(state.isMicOff ? "Mic off" : state.isHeard || state.isHeardInRoom ? "Listening" : "Mic idle")
-                    .font(Theme.Typography.callout)
-                    .foregroundStyle(P.ink2)
-                Spacer(minLength: 4)
-                MotionReadiness {
-                    hoverPopoverGroup.dismissAll()
-                    state.openSettings(.profiles)
-                }
-                ScreenLookTactileButton(title: "Settings", variant: .subtle) {
-                    hoverPopoverGroup.dismissAll()
-                    openSettings()
-                }
-            }
             if isCutOff {
                 ScreenOpener.open("screen:xdive/connection-notice") { brainProblem }
             } else {
@@ -1369,6 +1355,23 @@ struct PopoverView: View {
                     soundMixer(in: tools)
                 }
                 SensingMenuRow()
+                MotionReadiness {
+                    hoverPopoverGroup.dismissAll()
+                    state.openSettings(.profiles)
+                }
+                ScreenLookMenuRow(label: "Settings…", symbol: "gearshape", trailingText: "⌘,") {
+                    hoverPopoverGroup.dismissAll()
+                    openSettings()
+                }
+                if let link = state.liveWatchURL, let url = URL(string: link) {
+                    ScreenLookMenuRow(label: "Watch live", symbol: "play.rectangle") {
+                        hoverPopoverGroup.dismissAll()
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                if state.moments.isOn {
+                    ScreenLookMenuRow(label: "Stop what’s playing", symbol: "stop") { state.moments.stop() }
+                }
                 ScreenLookMenuRow(label: "AI cursors", symbol: "eye", trailingText: cursorVisibility.showsEverybody ? "Shown" : "Hidden") { cursorVisibility.toggleEverybody() }
                 ScreenLookMenuRow(label: "Pick a game or a song", symbol: "party.popper") {
                     hoverPopoverGroup.dismissAll()

@@ -434,7 +434,7 @@ struct EqualPeerPopoverTests {
         #expect(path.removingPercentEncoding == "/api/peers/\(key)/identity", "\(path)")
     }
 
-    @Test func voicesMenuFollowsTheRoomWithoutASession() async throws {
+    @Test func voiceChoicesFollowTheSelectedPeerWithoutASession() async throws {
         let (state, store, suite) = try makeIsolatedState()
         defer { store.removePersistentDomain(forName: suite) }
         var sent: [URLRequest] = []
@@ -455,22 +455,19 @@ struct EqualPeerPopoverTests {
         ]
         _ = NSApplication.shared
         let delegate = AppDelegate(state: state)
-        let rows = try #require(delegate.agentVoicesMenu().submenu?.items)
-        try #require(rows.map(\.title) == ["xdive: Low", "Reader: High", "Writer: Low"])
-        for (index, row) in rows.enumerated() {
-            let menu = try #require(row.submenu)
-            if index > 0 {
-                #expect(menu.items.first?.title == "Name…")
-                #expect(menu.items.dropFirst().first?.isSeparatorItem == true)
-            }
-            #expect(menu.items.dropFirst(index == 0 ? 0 : 2).map(\.title) == ["Low", "High"])
-            #expect(menu.items.filter { $0.state == .on }.map(\.title) == [index == 1 ? "High" : "Low"])
-        }
-        rows[0].submenu?.performActionForItem(at: 1)
+        let own = delegate.voiceChoices(for: nil, current: delegate.currentVoice(state.ownVoice))
+        #expect(own.items.filter { $0.state == .on }.map(\.title) == ["Low"])
+        own.performActionForItem(at: 1)
         #expect(state.ownVoice == "v2" && sent.isEmpty)
+        let peers = [state.actors[2], state.actors[0]].map { actor in
+            delegate.voiceChoices(for: actor.canonicalKey ?? actor.id, current: delegate.currentVoice(actor.voice))
+        }
         state.voices[0].engine = "other"
         for (index, key) in [(1, "chat:2"), (2, "a")] {
-            rows[index].submenu?.performActionForItem(at: index + 1)
+            let menu = peers[index - 1]
+            #expect(menu.items.map(\.title) == ["Low", "High"])
+            #expect(menu.items.filter { $0.state == .on }.map(\.title) == [index == 1 ? "High" : "Low"])
+            menu.performActionForItem(at: index - 1)
             for _ in 0..<100 where sent.count < index { try await Task.sleep(for: .milliseconds(10)) }
             let request = try #require(sent.last)
             #expect(request.url?.path == "/api/peers/\(key)/identity")
@@ -479,9 +476,7 @@ struct EqualPeerPopoverTests {
             #expect(body == ["voice": "v\(index)", "engine": "one"])
         }
         state.actors[0].voice = "record:voice:missingv1"
-        let unknown = try #require(delegate.agentVoicesMenu().submenu?.items.last)
-        #expect(unknown.title == "Writer")
-        #expect(unknown.submenu?.items.allSatisfy { $0.state == .off } == true)
+        #expect(delegate.currentVoice(state.actors[0].voice) == nil)
     }
 
     /// The voice goes along with the engine whose list the person saw. The service can keep it and answer too late.
