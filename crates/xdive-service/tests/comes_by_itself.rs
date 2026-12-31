@@ -48,10 +48,7 @@ struct Service {
 /// How Claude Code hears which tools of xDive it may use without asking: only the ones marked for it, and none that changes a setting.
 /// For everything else it asks the person, through xDive.
 fn allowed() -> String {
-    let all: Value = serde_json::from_str(include_str!("../read-data/tools.json")).unwrap();
-    let names: Vec<&str> = all["tools"].as_array().unwrap().iter().filter(|tool| tool["unasked"] == true).map(|tool| tool["id"].as_str().unwrap()).collect();
-    assert!(names.contains(&"xdive_say") && names.contains(&"xdive_show") && !names.iter().any(|name| name.starts_with("voice__")), "{names:?}");
-    format!("--allowedTools=mcp__xdive__{}\n--permission-prompt-tool\nmcp__xdive__xdive_may_i", names.join(",mcp__xdive__"))
+    "--allowedTools=mcp__xdive__observe\n--permission-prompt-tool\nmcp__xdive__act".to_string()
 }
 
 impl Service {
@@ -180,7 +177,7 @@ fn folder(name: &str, does: &str) -> PathBuf {
 fn a_turn(service: &Service, chat: &str, words: &str, meanwhile: &str) -> String {
     let call = |id: u8, method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
     let comes = call(1, "initialize", json!({ "clientInfo": { "name": "claude-code" } }));
-    let says = call(2, "tools/call", json!({ "name": "xdive_say", "arguments": { "text": words } }));
+    let says = call(2, "tools/call", json!({ "name":"act", "arguments":{"action":"say","input":{"text":words}} }));
     let (xdive, socket) = (env!("CARGO_BIN_EXE_xdive-service"), service.service.socket_path().display());
     let done = json!({ "is_error": false, "result": "Done.", "session_id": chat });
     format!("{{ printf '%s\\n' '{comes}' '{says}'; {meanwhile}; }} | env -i HOME=\"$HOME\" CLAUDE_CODE_SESSION_ID={chat} '{xdive}' mcp --socket '{socket}' > heard\necho '{done}'")

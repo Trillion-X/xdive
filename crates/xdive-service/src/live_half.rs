@@ -990,7 +990,7 @@ impl Half {
     /// What each of its tools is, for a model that would have to look that up first.
     fn its_tools(&self, data_dir: &Path) -> String {
         let Some(form) = self.row["its_tools"].as_str() else { return String::new() };
-        let tools = with_words(json!({ "result": { "tools": crate::mcp_stdio::definitions_for_in(false, data_dir) } }), &self.named(&says("aloud")));
+        let tools = with_words(json!({ "result": { "tools": crate::mcp_stdio::tool_definitions() } }), &self.named(&says("aloud")));
         let tools: Vec<String> = tools["result"]["tools"].as_array().into_iter().flatten().map(Value::to_string).collect();
         with(form, &[("tools", &tools.join("\n"))])
     }
@@ -1210,7 +1210,7 @@ impl Half {
     /// What a tool gives back when this half answers for it. Whoever asks whether a tool may be used wants a yes or a no.
     fn gives_back(&mut self, line: &Value, words: &str, is_error: bool) {
         let message = &line["request"]["message"];
-        let is_no = is_error && message["params"]["name"] == MAY_I;
+        let is_no = is_error && message["params"]["name"] == "act" && message["params"]["arguments"].get("tool_name").is_some();
         let words = if is_no { json!({ "behavior": "deny", "message": words }).to_string() } else { words.to_string() };
         let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "isError": is_error && !is_no, "content": [{ "type": "text", "text": words }] } });
         if let Some(program) = &mut self.program { program.write(&json!({ "type": "control_response", "response": { "subtype": "success", "request_id": line["request_id"], "response": { "mcp_response": answer } } })); }
@@ -1239,7 +1239,7 @@ impl Half {
             self.lets_out(turn);
             let (tool, asks) = (message["params"]["name"].as_str().unwrap_or_default(), &message["params"]["arguments"]);
             // Its program asks first whether it may. The person decides that, but nobody needs a yes to write to themselves.
-            let is_question = tool == MAY_I;
+            let is_question = tool == "act" && asks.get("action").is_none() && asks.get("tool_name").is_some();
             let (wants, asks) = if is_question { (asks["tool_name"].as_str().unwrap_or_default(), &asks["input"]) } else { (tool, asks) };
             let errand = its_errand(state, &self.chat.key, &self.me, wants, asks);
             let may = self.may(wants, asks).filter(|_| is_question);
@@ -2010,7 +2010,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
     #[test]
     fn it_changes_words_in_a_file_of_its_chat_and_its_chat_hears_of_it() {
         let dir = std::env::temp_dir().join(format!("xdive-live-half-hands-{}", std::process::id()));
-        let edit = |file: &str| format!(r#"uses xdive_may_i '{{"tool_name":"Edit","input":{{"file_path":"{}/{file}","old_string":"a","new_string":"b"}},"tool_use_id":"one"}}'"#, dir.display());
+        let edit = |file: &str| format!(r#"uses act '{{"tool_name":"Edit","input":{{"file_path":"{}/{file}","old_string":"a","new_string":"b"}},"tool_use_id":"one"}}'"#, dir.display());
         let test = half_of("hands", &format!("*'Put it in'*) {}; says 'It is in.'; over;; *'Print it'*) {ERRAND}; over;; *'The other one'*) {}; says 'Asked.'; over;;", edit("work/song.txt"), edit("song.txt")), Some("echo -"));
         for file in ["work/song.txt", "song.txt"] { std::fs::write(dir.join(file), "a").unwrap(); }
         let is_allowed = || test.heard().matches(r#"\"behavior\":\"allow\""#).count();
@@ -2033,7 +2033,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
     #[test]
     fn with_a_chat_that_may_do_everything_it_changes_words_in_any_file() {
         let dir = std::env::temp_dir().join(format!("xdive-live-half-everywhere-{}", std::process::id()));
-        let asks = |tool: &str| format!(r#"uses xdive_may_i '{{"tool_name":"{tool}","input":{{"file_path":"{}/song.txt"}},"tool_use_id":"one"}}'"#, dir.display());
+        let asks = |tool: &str| format!(r#"uses act '{{"tool_name":"{tool}","input":{{"file_path":"{}/song.txt"}},"tool_use_id":"one"}}'"#, dir.display());
         let cases = format!("*'Put it in'*) {}; {}; says 'It is in.'; over;; *'Print it'*) {ERRAND}; over;; *'Run it'*) {}; says 'Asked.'; over;;", asks("Read"), asks("Edit"), asks("Bash"));
         let test = half_with("everywhere", &cases, Some("echo -"), "bypassPermissions");
         std::fs::write(dir.join("song.txt"), "a").unwrap();
@@ -2052,7 +2052,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
 
     #[test]
     fn its_program_asks_the_person_and_nobody_for_what_it_writes_to_itself() {
-        let asks = |tool: &str, input: &str| format!(r#"uses xdive_may_i '{{"tool_name":"mcp__xdive__{tool}","input":{input},"tool_use_id":"one"}}'"#);
+        let asks = |tool: &str, input: &str| format!(r#"uses act '{{"tool_name":"mcp__xdive__{tool}","input":{input},"tool_use_id":"one"}}'"#);
         let to_itself = asks("xdive_steer", r#"{"targeted_actor_ids":["bot"],"text":"change it"}"#);
         let test = half_of("asks", &format!("*'Change it'*) says 'I am on it.'; {to_itself}; over;; *'Let Ida in'*) {}; says 'As you like.'; over;;", asks("xdive_share_grant", r#"{"aloud":"Ida can look now."}"#)), Some("echo -"));
         let person = test.has_a_person();
@@ -2486,7 +2486,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         let run: Vec<String> = claude["run"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().to_string()).collect();
         let run = crate::wake::interpolate_argv(&run, &["page", "sign_in"].map(|name| (name.to_string(), format!("/{name}"))).into(), true);
         assert!(run.iter().any(|arg| arg == "/page") && run.iter().any(|arg| arg == "/sign_in"), "{run:?}");
-        assert!(run.iter().any(|arg| arg.starts_with("--allowedTools=mcp__xdive__")) && run.windows(2).any(|args| args[0] == "--permission-prompt-tool" && args[1].ends_with(MAY_I)), "{run:?}");
+        assert!(run.iter().any(|arg| arg.starts_with("--allowedTools=mcp__xdive__")) && run.windows(2).any(|args| args[0] == "--permission-prompt-tool" && args[1].ends_with("__act")), "{run:?}");
     }
 
     #[test]

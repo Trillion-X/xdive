@@ -1684,7 +1684,7 @@ pub(crate) fn dispatch_op_inner(
             let wire_fmt = crate::shared_tools::wire_format_by_name(wire_name);
             let caller = tool_caller()?;
             let formatted = crate::shared_tools::format_tools(
-                crate::shared_tools::catalog(),
+                crate::shared_tools::model_catalog(),
                 &wire_fmt,
                 &caller,
                 req.get("preamble").and_then(Value::as_str),
@@ -1719,7 +1719,11 @@ pub(crate) fn dispatch_op_inner(
                 .and_then(Value::as_str)
                 .unwrap_or("mcp_jsonrpc");
             let caller = tool_caller()?;
-            let outcome = crate::shared_tools::run_tool(state, &caller, tool_name, &raw_args);
+            let outcome = if req.contains_key("wire_format") || matches!(tool_name, "observe" | "act") {
+                crate::shared_tools::for_model(state, &caller, tool_name, &raw_args)
+            } else {
+                crate::shared_tools::run_tool(state, &caller, tool_name, &raw_args)
+            };
             Ok(crate::shared_tools::format_tool_result(&outcome, wire_name))
         }
         op if op.starts_with("moments_") || op.starts_with("moment:") => crate::moments::op(state, op, req, client),

@@ -69,7 +69,7 @@ impl Call {
 
     /// The same list as `{mcp__xdive}` for the others.
     fn needs_no_yes(&self) -> bool {
-        crate::mcp_stdio::manifest().tools.iter().any(|tool| tool.unasked && tool.id == self.tool)
+        self.tool == "observe" || (self.tool == "act" && crate::mcp_stdio::manifest().tools.iter().any(|tool| tool.unasked && self.asks["action"] == tool.service_action))
     }
 }
 
@@ -199,7 +199,7 @@ impl Acp {
         let asks = json!({ "tool_name": call.id(), "input": call.asks, "tool_use_id": id });
         now.asks.insert(id.clone(), (ask.clone(), call));
         drop(now);
-        self.is_wanted(&id, &json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": MAY_I, "arguments": asks } }))
+        self.is_wanted(&id, &json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "act", "arguments": asks } }))
     }
 
     /// The program lets it through either way, and a no comes back as what the tool says. After a no of its own the model would fall silent.

@@ -236,7 +236,7 @@ mod tests {
     }
 
     fn who_is_here(header: (&str, &str), service: &ServiceHandle) -> (u16, String) {
-        let body = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "xdive_actors", "arguments": {} } });
+        let body = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "act", "arguments": {"action":"actors","input":{}} } });
         let (status, _, said) = call(service, "POST", header, body);
         (status, said["result"]["content"][0]["text"].as_str().unwrap_or("").to_string())
     }
@@ -349,13 +349,9 @@ mod tests {
         let id = hello(&service, "cursor-vscode");
 
         let list_has_desktop = |service: &ServiceHandle| {
-            let (status, _, body) = call(service, "POST", ("Mcp-Session-Id", &id), json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" }));
+            let (status, _, body) = call(service, "POST", ("Mcp-Session-Id", &id), json!({ "jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"observe","arguments":{"action":"virtual_display"}} }));
             assert_eq!(status, 200);
-            body["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["name"] == "xdive_virtual_display")
+            body["result"]["isError"] == false
         };
 
         assert!(list_has_desktop(&service), "fresh custom data_dir defaults AI desktops ON");
@@ -369,7 +365,7 @@ mod tests {
             &service,
             "POST",
             ("Mcp-Session-Id", &id),
-            json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "xdive_virtual_display", "arguments": { "action": "status" } } }),
+            json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name":"act","arguments":{"action":"virtual_display","input":{"action":"status"}} } }),
         );
         assert_eq!(status, 200);
         assert_eq!(refused["result"]["isError"], json!(true));

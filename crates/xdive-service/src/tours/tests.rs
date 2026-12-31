@@ -388,7 +388,7 @@ fn a_tour_saved_over_mcp_is_in_the_next_list() {
         where_map: json!({ "T3CODE_THREAD_ID": format!("thread-{n}") }),
     });
     let call = |ai: &mut McpSessionContext, asks: Value| {
-        let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "xdive_tour", "arguments": asks } });
+        let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "act", "arguments": {"action":"tour","input":asks} } });
         let said = handle_jsonrpc_message(&ask, ai).unwrap()["result"].clone();
         (said["isError"] == true, text(&said["content"][0], "text").to_string())
     };

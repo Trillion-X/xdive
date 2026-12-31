@@ -4252,7 +4252,7 @@ fn handle_text_frame(
                     .map(|desc| crate::shared_tools::wire_format_for_adapter(&desc))
                     .unwrap_or_else(|_| crate::shared_tools::wire_format_by_name("openai_realtime"));
                 let formatted_tools = crate::shared_tools::format_tools(
-                    crate::shared_tools::catalog(),
+                    crate::shared_tools::model_catalog(),
                     &wire_format,
                     &within_ev.caller(),
                     Some("You are xdive, a helpful real-time multimodal voice and screen assistant."),
@@ -7945,23 +7945,19 @@ mod tests {
         let within = crate::within::Within::talks_for(&state, "live-test-peer");
         let fmt = crate::shared_tools::wire_format_by_name("openai_realtime");
         let formatted = crate::shared_tools::format_tools(
-            crate::shared_tools::catalog(),
+            crate::shared_tools::model_catalog(),
             &fmt,
             &within.caller(),
             None,
         );
         let names: Vec<&str> = formatted.live_specs.iter().map(|s| s.name.as_str()).collect();
-        for required in [
-            "xdive_observe",
-            "xdive_act",
-            "xdive_mark",
-            "xdive_cursor",
-            "xdive_elements",
-            "xdive_cancel",
-            "xdive_leave_call",
-        ] {
-            assert!(names.contains(&required), "missing shared LiveToolSpec '{required}'");
-        }
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"observe") && names.contains(&"act"));
+        assert_eq!(formatted.mutating_tool_names, ["act"]);
+        let state = within.run_outcome("observe", &json!({}));
+        assert!(state.ok && state.raw_value["actions"].as_array().unwrap().contains(&json!("actors")));
+        assert!(within.run_outcome("act", &json!({"action":"actors","input":{}})).ok);
+        assert!(within.run_outcome("xdive_actors", &json!({})).is_error);
         let err = within.run_outcome("nonexistent_tool", &json!({}));
         assert!(err.is_error, "unknown tool must NEVER return fake ok:true");
         assert!(err.joined_text().contains("nonexistent_tool"));

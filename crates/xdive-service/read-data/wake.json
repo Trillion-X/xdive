@@ -80,7 +80,7 @@
         "{CLAUDE_CODE_SESSION_ID}",
         "--allowedTools={mcp__xdive}",
         "--permission-prompt-tool",
-        "mcp__xdive__xdive_may_i",
+        "mcp__xdive__act",
         "--print"
       ],
       "anew": [
@@ -89,7 +89,7 @@
         "{CLAUDE_CODE_SESSION_ID}",
         "--allowedTools={mcp__xdive}",
         "--permission-prompt-tool",
-        "mcp__xdive__xdive_may_i",
+        "mcp__xdive__act",
         "--print"
       ],
       "supports_wait_flag": false,
@@ -97,7 +97,7 @@
       "blocks_until_turn_complete": true,
       "live_half": {
         "talks": "claude-stream-json",
-        "run": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "{model}", "--effort", "low", "--system-prompt-file", "{page}", "--tools", "Read,Edit", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{\"xdive\":{\"type\":\"sdk\",\"name\":\"xdive\"}}}", "--allowedTools={mcp__xdive}", "--permission-prompt-tool", "mcp__xdive__xdive_may_i", "--setting-sources", "", "--settings", "{sign_in}", "--no-session-persistence"],
+        "run": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "{model}", "--effort", "low", "--system-prompt-file", "{page}", "--tools", "Read,Edit", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{\"xdive\":{\"type\":\"sdk\",\"name\":\"xdive\"}}}", "--allowedTools={mcp__xdive}", "--permission-prompt-tool", "mcp__xdive__act", "--setting-sources", "", "--settings", "{sign_in}", "--no-session-persistence"],
         "model": "claude-haiku-5-5",
         "sign_in": {
           "files": [["{home}/.claude/settings.json", "{home}/.claude"], ["{folder}/.claude/settings.json", "{folder}"], ["{root}/.claude/settings.local.json", "{folder}"]],
@@ -128,6 +128,8 @@
         "mcp_servers.xdive.command='{xdive}'",
         "-c",
         "mcp_servers.xdive.args=['mcp']",
+        "-c",
+        "mcp_servers.xdive.env.XDIVE_UNASKED_ONLY='1'",
         "-c",
         "mcp_servers.xdive.default_tools_approval_mode='approve'",
         "-c",
@@ -220,7 +222,7 @@
         "claude",
         "--allowedTools={mcp__xdive}",
         "--permission-prompt-tool",
-        "mcp__xdive__xdive_may_i",
+        "mcp__xdive__act",
         "--print",
         "--output-format",
         "json"
@@ -242,6 +244,8 @@
         "mcp_servers.xdive.command='{xdive}'",
         "-c",
         "mcp_servers.xdive.args=['mcp']",
+        "-c",
+        "mcp_servers.xdive.env.XDIVE_UNASKED_ONLY='1'",
         "-c",
         "mcp_servers.xdive.default_tools_approval_mode='approve'",
         "-c",

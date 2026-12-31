@@ -1,6 +1,6 @@
 //! Native Pure-Rust JSON-RPC 2.0 Stdio MCP Server (`xdive-service mcp`).
 //!
-//! Offers the tools of `read-data/tools.json` over the live Unix control socket (`~/.xdive/control-8765.sock`).
+//! Discover current actions and submit one over the same permission-checked connection.
 
 use crate::mcp_ops::{
     build_control_request, sanitize_client_kind, unwrap_control_response,
@@ -77,8 +77,6 @@ pub struct McpSessionContext {
     pub(crate) called: Arc<AtomicBool>,
     /// xdive is just getting to know it. Its calls wait for that, so whoever makes them has a name.
     comes: Arc<AtomicBool>,
-    /// Only the service knows which programs it started, and it said that this is none of them.
-    is_not_ours: Arc<AtomicBool>,
     calls: Arc<Mutex<Calls>>,
 }
 
@@ -93,7 +91,6 @@ impl McpSessionContext {
             chat: Arc::default(),
             called: Arc::default(),
             comes: Arc::default(),
-            is_not_ours: Arc::default(),
             calls: Arc::default(),
         }
     }
@@ -240,7 +237,6 @@ pub(crate) fn stay_present(ctx: &McpSessionContext, stop: &Arc<AtomicBool>) -> O
         .spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 ctx.comes.store(true, Ordering::Release);
-                ctx.is_not_ours.store(false, Ordering::Release);
                 if let Ok(s) = ctx.come() {
                     let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
                     let mut reader = BufReader::new(s);
@@ -249,8 +245,6 @@ pub(crate) fn stay_present(ctx: &McpSessionContext, stop: &Arc<AtomicBool>) -> O
                         match reader.read_line(&mut line) {
                             Ok(0) => break,
                             Ok(_) => {
-                                let is_not_ours = serde_json::from_str::<Value>(&line).is_ok_and(|said| said["we_run_it"] == false);
-                                ctx.is_not_ours.store(is_not_ours, Ordering::Release);
                                 ctx.comes.store(false, Ordering::Release);
                                 line.clear();
                             }
@@ -397,17 +391,13 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
                         "name": SERVICE_NAME,
                         "version": SERVICE_VERSION,
                     },
-                    "instructions": manifest().instructions.join("\n\n"),
+                    "instructions": crate::shared_tools::MODEL_INSTRUCTIONS,
                 }),
             ))
         }
         "ping" => Some(jsonrpc_ok(req_id, json!({}))),
         "tools/list" => {
-            ctx.wait_until_here();
-            // Claude Code ends at once when the tool it was told to ask with isn't on the list. So only a clear answer leaves it out, not a
-            // service that is slow to say who this is.
-            let data_dir = ctx.config.data_dir_resolved();
-            Some(jsonrpc_ok(req_id, json!({ "tools": definitions_for_in(!ctx.is_not_ours.load(Ordering::Acquire), &data_dir) })))
+            Some(jsonrpc_ok(req_id, json!({ "tools": tool_definitions() })))
         }
         "resources/list" => Some(jsonrpc_ok(
             req_id,
@@ -453,7 +443,11 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
                 .cloned()
                 .unwrap_or_default();
             ctx.tell_its_chat(&params["_meta"]);
-            let result = dispatch_tool_call(ctx, tool_name, &args);
+            let result = match (tool_name, params.get("arguments")) {
+                (_, Some(value)) if !value.is_object() => tool_error_result("Expected an object."),
+                ("observe" | "act", _) => interact(ctx, tool_name, &args),
+                _ => tool_error_result("This tool is unavailable. Use observe to see the current actions."),
+            };
             Some(jsonrpc_ok(req_id, result))
         }
         other => Some(jsonrpc_error(
@@ -538,24 +532,72 @@ pub(crate) fn tools_for(we_run_it: bool) -> impl Iterator<Item = &'static Servic
 }
 
 pub fn tool_definitions() -> Vec<Value> {
-    definitions_for(false)
+    vec![
+        json!({"name":"observe","description":"Read your identity and available actions. Give an action to see its inputs without performing it.",
+            "inputSchema":{"type":"object","properties":{"action":{"type":"string","minLength":1,"description":"An action listed by observe."}},"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+        json!({"name":"act","description":"Perform a listed action with its input and return the result. Permission and confirmation still apply.",
+            "inputSchema":{"type":"object","properties":{"action":{"type":"string","minLength":1,"description":"An action listed by observe."},"input":{"type":"object","description":"Fields for this action, as shown by observe."}},"required":["action","input"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true}}),
+    ]
 }
 
-fn definitions_for(we_run_it: bool) -> Vec<Value> {
-    definitions_for_in(we_run_it, &crate::computer_rpc::desks::default_data_dir())
+fn activity(tool: &ServiceToolEntry) -> &str {
+    tool.service_action.strip_suffix("_{do}").unwrap_or(&tool.service_action)
 }
 
-pub(crate) fn definitions_for_in(we_run_it: bool, data_dir: &Path) -> Vec<Value> {
-    let fmt = crate::shared_tools::wire_format_by_name("mcp_jsonrpc");
-    let caller = crate::shared_tools::ToolCaller {
-        we_run_it,
-        denied_tool_globs: crate::shared_tools::desktop_tool_denials(
-            crate::computer_rpc::desks::are_on_in(data_dir),
-        ),
-        ..crate::shared_tools::ToolCaller::default()
+fn interact(ctx: &McpSessionContext, method: &str, args: &Map<String, Value>) -> Value {
+    let inspect = method == "observe";
+    // Managed permission callbacks have no action. The service alone verifies the
+    // requesting program and asks the person. This path never executes its input.
+    if !inspect && !args.contains_key("action") && args.contains_key("tool_name") && args.contains_key("tool_use_id") {
+        return dispatch_tool_call(ctx, MAY_I, args);
+    }
+    let desktop = crate::computer_rpc::desks::are_on_in(&ctx.config.data_dir_resolved());
+    let limited = std::env::var_os("XDIVE_UNASKED_ONLY").is_some();
+    let answer = resolve(method, args, |t| (!limited || t.unasked) && (desktop || t.id != DESKTOP), || {
+        ctx.call_control("whoami", &Map::new())
+    });
+    match answer {
+        Ok(Request::Perform(tool, input)) => dispatch_tool_call(ctx, &tool.id, input),
+        Ok(Request::State(value)) => json!({"content":[{"type":"text","text":value.to_string()}],"isError":false}),
+        Err(why) => tool_error_result(&why),
+    }
+}
+
+pub(crate) enum Request<'a> {
+    State(Value),
+    Perform(&'static ServiceToolEntry, &'a Map<String, Value>),
+}
+
+/// Resolve a model request before dispatch. The caller supplies the current scope,
+/// never an operation, identity or authorization from inside the submitted input.
+pub(crate) fn resolve<'a>(
+    method: &str, args: &'a Map<String, Value>, allowed: impl Fn(&ServiceToolEntry) -> bool,
+    identity: impl FnOnce() -> Result<Value, String>,
+) -> Result<Request<'a>, String> {
+    let inspect = match method {
+        "observe" => true,
+        "act" => false,
+        _ => return Err(format!("Unknown tool {method}. Use observe or act.")),
     };
-    crate::shared_tools::format_tools(crate::shared_tools::catalog(), &fmt, &caller, None)
-        .wire_tools
+    if args.keys().any(|key| key != "action" && (inspect || key != "input")) {
+        return Err("Unexpected field. Use observe to check the action.".into());
+    }
+    let mut actions = manifest().tools.iter().filter(|t| t.id != MAY_I && allowed(t));
+    if inspect && !args.contains_key("action") {
+        let names: Vec<_> = actions.map(activity).collect();
+        return Ok(Request::State(json!({"self":identity()?,"actions":names})));
+    }
+    let action = args.get("action").and_then(Value::as_str).ok_or("Choose an action from observe.")?;
+    let Some(tool) = actions.find(|t| activity(t) == action) else {
+        return Err(if action == "virtual_display" { crate::computer_rpc::desks::DISABLED_BY_USER } else { "Action unavailable. Check observe." }.into());
+    };
+    if inspect {
+        return Ok(Request::State(json!({"action":action,"description":tool.description,"input":tool.input_schema})));
+    }
+    let input = args.get("input").and_then(Value::as_object).ok_or("Supply an input object.")?;
+    Ok(Request::Perform(tool, input))
 }
 
 #[cfg(test)]
@@ -595,12 +637,8 @@ mod tests {
         });
 
         let has_desktop_tool = |ctx: &mut McpSessionContext| {
-            let list = handle_jsonrpc_message(&json!({ "id": 1, "method": "tools/list" }), ctx).unwrap();
-            list["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tool| tool["name"] == DESKTOP)
+            let list = handle_jsonrpc_message(&json!({ "id": 1, "method": "tools/call", "params":{"name":"observe","arguments":{"action":"virtual_display"}} }), ctx).unwrap();
+            list["result"]["isError"] == false
         };
 
         // Fresh user: no file yet -> default ON (true), tool exposed.
@@ -634,7 +672,7 @@ mod tests {
         let nowhere = McpStdioConfig { socket_path: PathBuf::from("/nonexistent/xdive.sock"), hold_present: false, ..McpStdioConfig::default_from_env() };
         let mut ctx = McpSessionContext::new(nowhere);
         let list = handle_jsonrpc_message(&json!({ "id": 1, "method": "tools/list" }), &mut ctx).unwrap();
-        assert!(list["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "xdive_may_i"), "nobody said that this program is none of ours");
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 2);
         let answer = dispatch_tool_call(&ctx, "xdive_may_i", &Map::new());
         let denied = json!({ "behavior": "deny", "message": NOT_OPEN });
         assert_eq!(answer, json!({ "content": [{ "type": "text", "text": denied.to_string() }], "isError": false }));
@@ -668,13 +706,14 @@ mod tests {
         };
         let told = ask("initialize", json!({}))["instructions"].as_str().unwrap().to_string();
         let offered: HashSet<String> = tool_definitions().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        let named: Vec<&str> = told.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| w.starts_with("xdive_")).collect();
-        assert!(named.contains(&"xdive_act") && named.contains(&"xdive_say") && named.contains(&"xdive_show"));
-        for tool in named {
-            assert!(offered.contains(tool), "it is told about {tool}, which is not there");
+        assert_eq!(offered, HashSet::from(["observe".to_string(), "act".to_string()]));
+        assert!(told.contains("observe") && told.contains("act"));
+        for tool in &manifest().tools {
+            let rejected = ask("tools/call", json!({"name":tool.id,"arguments":{}}));
+            assert_eq!(rejected["isError"],true);
+            assert_ne!(rejected["content"][0]["text"], NOT_OPEN);
         }
-        // With xDive closed, every tool says what to do about it.
-        let refused = ask("tools/call", json!({ "name": "xdive_actors" }));
+        let refused = ask("tools/call", json!({ "name": "observe" }));
         assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!(NOT_OPEN)));
     }
 
@@ -713,7 +752,7 @@ mod tests {
     fn a_program_with_many_chats_says_once_which_one_is_asking() {
         let (mut ctx, told) = connected("chat");
         let mut call = |chat: Value| {
-            let params = json!({ "name": "xdive_actors", "arguments": {}, "_meta": { "threadId": chat, "progressToken": 1 } });
+            let params = json!({ "name": "observe", "arguments": {"action":"actors"}, "_meta": { "threadId": chat, "progressToken": 1 } });
             handle_jsonrpc_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }), &mut ctx).unwrap();
             told.try_iter().filter_map(|m| m["chat"]["CODEX_SESSION_ID"].as_str().map(String::from)).collect::<Vec<_>>()
         };
@@ -728,7 +767,8 @@ mod tests {
         let (ctx, told) = connected("ask");
         for tool in tools_for(false) {
             let arguments = json!({"client":"somebody", "op":"another", "kind":"owner"});
-            dispatch_tool_call(&ctx, &tool.id, arguments.as_object().unwrap());
+            let args = json!({"action":activity(tool),"input":arguments});
+            interact(&ctx, "act", args.as_object().unwrap());
             let request = told.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(request["op"], "tool_exec");
             assert_eq!(request["tool"], tool.id);
@@ -747,7 +787,7 @@ mod tests {
 
     #[test]
     fn every_input_says_what_it_is_for() {
-        for tool in definitions_for(true) {
+        for tool in tool_definitions() {
             let name = tool["name"].as_str().unwrap();
             let inputs = tool["inputSchema"]["properties"].as_object().cloned().unwrap_or_default();
             for (input, spec) in inputs {

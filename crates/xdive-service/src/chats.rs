@@ -1319,7 +1319,7 @@ mod tests {
     }
 
     #[test]
-    fn may_i_is_listed_only_for_our_program_and_its_answer_reaches_it_over_mcp() {
+    fn managed_permission_answers_reach_the_requesting_program_over_mcp() {
         use crate::mcp_stdio::{handle_jsonrpc_message, stay_present, McpSessionContext, McpStdioConfig};
         use std::sync::{atomic::{AtomicBool, Ordering}, mpsc};
         use std::thread;
@@ -1348,12 +1348,12 @@ mod tests {
             let gone = Arc::new(AtomicBool::new(false));
             let here = stay_present(&ctx, &gone).unwrap();
             let list = handle_jsonrpc_message(&json!({ "id": 1, "method": "tools/list" }), &mut ctx).unwrap();
-            assert_eq!(list["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "xdive_may_i"), ours);
+            assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 2);
             assert!(!ctx.called.load(Ordering::Acquire), "listing tools isn't a call");
             if ours {
                 let input = json!({ "command": "pwd", "description": "Show the current folder" });
                 let args = json!({ "tool_name": "Bash", "input": input, "tool_use_id": "one", "who": "Somebody else", "approved": true });
-                let call = json!({ "id": 2, "method": "tools/call", "params": { "name": "xdive_may_i", "arguments": args } });
+                let call = json!({ "id": 2, "method": "tools/call", "params": { "name": "act", "arguments": args } });
                 thread::scope(|scope| {
                     let answer = scope.spawn(|| handle_jsonrpc_message(&call, &mut ctx).unwrap());
                     let request = loop {

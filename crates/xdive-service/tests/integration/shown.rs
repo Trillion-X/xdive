@@ -11,7 +11,7 @@ fn drawing(h: &TempHarness, id: &str, to: &str) {
 
 fn call(h: &TempHarness, args: Value) -> Result<Value, String> {
     let ask = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
-        "params":{"name":"xdive_show", "arguments":args}});
+        "params":{"name":"act", "arguments":{"action":"show","input":args}}});
     let (code, reply) = http_request(h.http_port(), "POST", "/mcp", Some(&ask));
     assert_eq!(code, 200);
     let result = &reply["result"];

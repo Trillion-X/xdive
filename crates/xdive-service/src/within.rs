@@ -88,12 +88,15 @@ impl Within {
 
     /// Run any tool through the shared in-process gate, preserving structured text/image parts and denial status.
     pub(crate) fn run_outcome(&self, tool: &str, asks: &Value) -> ToolRunOutcome {
-        self.run_outcome_with_turn(tool, asks, None)
+        let Some(state) = self.state.upgrade() else { return self.run_outcome_with_turn(tool, asks, None) };
+        let caller = self.caller();
+        state.touch_client(&self.door.config.client_id, caller.kind.as_deref(), None);
+        crate::shared_tools::for_model(&state, &caller, tool, asks)
     }
 
     /// One tool, for a voice that has a wire of its own. What comes back is in words, and says whether it worked.
     pub(crate) fn does(&self, tool: &str, asks: &Map<String, Value>) -> (String, bool) {
-        let outcome = self.run_outcome(tool, &Value::Object(asks.clone()));
+        let outcome = self.run_outcome_with_turn(tool, &Value::Object(asks.clone()), None);
         (outcome.joined_text(), outcome.ok)
     }
 }

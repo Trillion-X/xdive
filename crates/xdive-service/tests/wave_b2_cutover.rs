@@ -976,7 +976,16 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
 
-    let mut rpc = |msg: Value| -> Value {
+    let mut rpc = |mut msg: Value| -> Value {
+        if msg["method"] == "tools/call" {
+            let old = msg["params"]["name"].as_str().unwrap();
+            let action = match old {
+                "xdive_steer" => "actor_steer",
+                "xdive_decisions" => "decisions_list",
+                _ => old.strip_prefix("xdive_").unwrap(),
+            };
+            msg["params"] = json!({"name":"act","arguments":{"action":action,"input":msg["params"]["arguments"]}});
+        }
         let mut s = serde_json::to_string(&msg).unwrap();
         s.push('\n');
         stdin.write_all(s.as_bytes()).unwrap();
@@ -1014,25 +1023,7 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         .iter()
         .filter_map(|t| t["name"].as_str().map(String::from))
         .collect();
-    for required in [
-        "xdive_observe",
-        "xdive_act",
-        "xdive_elements",
-        "xdive_show",
-        "xdive_say",
-        "xdive_listen",
-        "xdive_actors",
-        "xdive_steer",
-        "xdive_decisions",
-        "xdive_surface_share",
-        "xdive_surface_list",
-        "xdive_surface_stop",
-    ] {
-        assert!(
-            tool_names.iter().any(|n| n == required),
-            "tools/list missing {required}; got {tool_names:?}"
-        );
-    }
+    assert_eq!(tool_names, ["observe", "act"]);
 
     // 3. Until the app has a session, an AI is told so whatever it wants to see or do on the screen.
     for (tool, arguments) in [

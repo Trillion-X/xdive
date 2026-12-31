@@ -130,13 +130,12 @@ pub fn interpolate_template(template: &str, values: &HashMap<String, String>, ke
 
 /// What xDive itself puts into the command of an AI it wakes or starts.
 fn of_xdive(key: &str) -> Option<String> {
-    let unasked = |write: fn(&str) -> String| crate::mcp_stdio::manifest().tools.iter().filter(|tool| tool.unasked).map(|tool| write(&tool.id)).collect::<Vec<_>>().join(",");
     match key {
         // This program itself: the AI gets its tools from here.
         "xdive" => Some(env::current_exe().map_or_else(|_| "xdive-service".to_string(), |path| path.display().to_string())),
         // The tools it may use without its own program asking, as Claude Code writes them and as Codex does.
-        "mcp__xdive" => Some(unasked(|tool| format!("mcp__xdive__{tool}"))),
-        "xdive_tools" => Some(unasked(|tool| format!("'{tool}'"))),
+        "mcp__xdive" => Some("mcp__xdive__observe".into()),
+        "xdive_tools" => Some("'observe','act'".into()),
         _ => None,
     }
 }
@@ -3068,34 +3067,16 @@ mod tests {
                 assert_eq!(route["run"], row[command], "{list} {}", route["id"]);
             }
         }
-        // What it may use without asking: to see the screen, to use it, to show and to say something, and to hang up, which xDive lets it do only
-        // while it answers the person. Nothing that changes a setting, lets somebody in, or reaches another AI.
-        let tools = [
-            "xdive_observe",
-            "xdive_act",
-            "xdive_mark",
-            "xdive_elements",
-            "xdive_cancel",
-            "xdive_show",
-            "xdive_say",
-            "xdive_listen",
-            "xdive_actors",
-            "xdive_decisions",
-            "xdive_tour",
-            "xdive_leave_call",
-            "xdive_end_call",
-            "xdive_call_roster",
-            "xdive_voice_control",
-        ];
+        let tools = ["observe", "act"];
         let exposed = crate::mcp_stdio::tool_definitions();
-        assert!(tools.iter().all(|tool| exposed.iter().any(|row| row["name"] == *tool)));
-        let allowed = format!("--allowedTools={}", tools.map(|tool| format!("mcp__xdive__{tool}")).join(","));
+        assert_eq!(exposed.len(), tools.len());
+        let allowed = "--allowedTools=mcp__xdive__observe".to_string();
         // As one word it can't take the next one for a second tool.
         let which = json!({ "claude": "/bin/claude" });
         let chat = json!({ "CLAUDE_CODE_SESSION_ID": "s1" });
         let goes_on = resolve_command(chat.as_object().unwrap(), &rules, &catalog, true, None, which.as_object()).unwrap();
         let prompt = "--permission-prompt-tool";
-        let tool = "mcp__xdive__xdive_may_i";
+        let tool = "mcp__xdive__act";
         assert_eq!(goes_on, ["/bin/claude", "--resume", "s1", &allowed, prompt, tool, "--print"]);
         let anew = resolve_other_command("anew", chat.as_object().unwrap(), &rules, &catalog, None, which.as_object()).unwrap();
         assert_eq!(anew, ["/bin/claude", "--session-id", "s1", &allowed, prompt, tool, "--print"]);
@@ -3106,7 +3087,7 @@ mod tests {
         let which = json!({ "codex": "/bin/codex" });
         let here = format!("mcp_servers.xdive.command='{}'", env::current_exe().unwrap().display());
         let only = format!("mcp_servers.xdive.enabled_tools=[{}]", tools.map(|tool| format!("'{tool}'")).join(","));
-        let with_tools = ["--skip-git-repo-check", "-c", &here, "-c", "mcp_servers.xdive.args=['mcp']", "-c", "mcp_servers.xdive.default_tools_approval_mode='approve'", "-c", &only];
+        let with_tools = ["--skip-git-repo-check", "-c", &here, "-c", "mcp_servers.xdive.args=['mcp']", "-c", "mcp_servers.xdive.env.XDIVE_UNASKED_ONLY='1'", "-c", "mcp_servers.xdive.default_tools_approval_mode='approve'", "-c", &only];
         let starts = resolve_spawn_command(&rules, &catalog, Some("/tmp/a b"), None, Some("codex"), None, None, None, None, which.as_object()).unwrap();
         assert_eq!(starts, [&["/bin/codex", "exec"][..], &with_tools, &["--cd", "/tmp/a b", "--json", "-"]].concat());
         let chat = json!({ "CODEX_SESSION_ID": "s2" });

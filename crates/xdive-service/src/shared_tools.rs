@@ -172,12 +172,51 @@ pub fn catalog() -> &'static ToolsCatalog {
 }
 
 pub fn default_mutating_tool_names() -> Vec<String> {
-    catalog()
-        .tools
-        .iter()
-        .filter(|t| t.is_mutating())
-        .map(|t| t.id.clone())
-        .collect()
+    vec!["act".into()]
+}
+
+pub(crate) const MODEL_INSTRUCTIONS: &str = "Use observe to see your connection and actions. Give observe an action to inspect its inputs. Use act to submit it. Respect Stop, privacy and refusals.";
+
+/// One pair across MCP, voice and local model dialects. Native operations remain
+/// private implementation details and retain their individual policy checks.
+pub(crate) fn model_catalog() -> &'static ToolsCatalog {
+    static PAIR: OnceLock<ToolsCatalog> = OnceLock::new();
+    PAIR.get_or_init(|| ToolsCatalog {
+        instructions: vec![MODEL_INSTRUCTIONS.into()],
+        moved: Default::default(),
+        tools: crate::mcp_stdio::tool_definitions().into_iter().map(|mut row| {
+            let name = row["name"].take();
+            row["id"] = name.clone();
+            row["service_action"] = name;
+            row["mcp_exposed"] = json!(true);
+            serde_json::from_value(row).expect("valid model tool")
+        }).collect(),
+    })
+}
+
+pub(crate) fn for_model(state: &ServiceState, caller: &ToolCaller, name: &str, args: &Value) -> ToolRunOutcome {
+    use crate::mcp_stdio::{resolve, Request};
+    let start = Instant::now();
+    let Some(client) = caller.client_id.as_deref() else {
+        return error_outcome(name, "A participant connection is required.".into(), true, start);
+    };
+    let Some(fields) = args.as_object() else {
+        return error_outcome(name, "Expected an object.".into(), false, start);
+    };
+    let allowed = |t: &ToolEntry| caller.permits(&t.id) && (t.id != VIRTUAL_DISPLAY_TOOL_NAME || state.ai_desktops_enabled());
+    match resolve(name, fields, allowed, || Ok(state.whoami(client))) {
+        Ok(Request::State(value)) => ToolRunOutcome {
+            tool_name: name.into(), ok: true, is_error: false, is_policy_denial: false,
+            parts: vec![ContentPart::Text(value.to_string())], raw_value: value,
+            coerce_us: 0, run_ms: start.elapsed().as_millis() as u64,
+        },
+        Ok(Request::Perform(entry, input)) => {
+            let mut result = run_tool(state, caller, &entry.id, &Value::Object(input.clone()));
+            result.tool_name = name.into();
+            result
+        }
+        Err(why) => error_outcome(name, why, false, start),
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -2938,36 +2938,14 @@ mod context_http_tests {
         assert_eq!(list_code, 200);
         let list_val: Value = serde_json::from_str(&list_body).unwrap();
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), crate::mcp_stdio::tools_for(true).count());
-        let names: Vec<&str> = tools
-            .iter()
-            .filter_map(|t| t["name"].as_str())
-            .collect();
-        for required in [
-            "xdive_observe",
-            "xdive_act",
-            "xdive_mark",
-            "xdive_show",
-            "xdive_decide",
-            "xdive_set_target",
-            "xdive_actors",
-            "xdive_decisions",
-            "xdive_surface_share",
-            "xdive_party_status",
-            "xdive_drop_send",
-            "voice__list_stack",
-            "voice__configure_stack",
-            "voice__register_engine",
-        ] {
-            assert!(names.contains(&required), "missing tool {required}");
-        }
+        assert_eq!(tools.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["observe", "act"]);
 
         // 7. tools/call routes live over the service's Unix control socket
         let call_req = json!({
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": { "name": "xdive_actors", "arguments": {} }
+            "params": { "name":"act","arguments":{"action":"actors","input":{}} }
         });
         let (call_code, _, call_body) =
             raw_http_call(addr, "POST", "/mcp", &[], &call_req.to_string());
@@ -2986,7 +2964,7 @@ mod context_http_tests {
             "jsonrpc": "2.0",
             "id": 4,
             "method": "tools/call",
-            "params": { "name": "xdive_act", "arguments": { "lines": [] } }
+            "params": { "name": "act", "arguments": {"action":"act","input":{ "lines": [] }} }
         });
         let (bt_code, _, bt_body) =
             raw_http_call(addr, "POST", "/mcp", &[], &bad_tool_req.to_string());
@@ -3201,7 +3179,7 @@ mod context_http_tests {
 
         // 6. MCP (POST /mcp) can add, pick, and remove a remote voice engine too.
         let mcp_call = |id: u64, name: &str, args: Value| {
-            let body = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+            let body = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "act", "arguments": {"action":crate::mcp_stdio::manifest().find(name).unwrap().service_action,"input":args} } });
             let (c, _, b) = raw_http_call(addr, "POST", "/mcp", &[], &body.to_string());
             assert_eq!(c, 200, "{b}");
             serde_json::from_str::<Value>(&b).unwrap()
