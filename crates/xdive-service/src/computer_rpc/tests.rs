@@ -740,10 +740,10 @@ fn a_press_by_its_place_is_told_by_what_was_pressed() {
     let saw = |via: &str| json!({ "via": via, "role": "AXButton", "title": "Count this press" });
     assert_eq!(told(None, "click 110 115", saw("ax-press")), "(ok, \"Count this press\", a button)");
     // After a click with the mouse the app says what has the keyboard.
-    assert_eq!(told(None, "click 110 115", saw("pid-events")), "(ok, but what it pressed there isn't known. Look whether it did what you meant, or name the thing)");
+    assert_eq!(told(None, "click 110 115", saw("pid-events")), "(input sent, but what it pressed there isn't known. Look whether it did what you meant, or name the thing. Result unverified)");
     assert_eq!(told(None, "click \"Reload\"", saw("ax-press")), "(ok, \"Reload\", a button)");
     let one = vec![window("Terms", 0), thing("AXButton", "Reload", 100, 100, 40, 30)];
-    assert_eq!(told(Some(one), "click 110 115", saw("pid-events")), "(ok, \"Reload\", a button)", "one window: the list knows it");
+    assert_eq!(told(Some(one), "click 110 115", saw("pid-events")), "(input sent, \"Reload\", a button. Result unverified)", "a known target does not establish its effect");
 }
 
 /// The person swiped to another desktop. The press reached its window there, and nobody saw what it did.
@@ -755,6 +755,10 @@ fn a_press_on_another_desktop_says_so() {
         app.is().answers = [answer].into();
         app.act("click \"Send\"")
     };
+    for route in ["pid-events", "hid-events"] {
+        let result = act(json!({ "ok":true, "observed":{"via":route} }));
+        assert!(result.contains("Result unverified") && !result.contains("(ok"));
+    }
     let away = json!({ "via": "ax-press", "away": "true", "app": "Dia", "window": "ChatGPT" });
     assert_eq!(act(json!({ "ok": true, "observed": away })), "(ok, \"Send\", a button, in the window \"ChatGPT\" of Dia. It isn't on the desktop in view, so look with xdive_elements whether it worked)");
     assert_eq!(act(json!({ "ok": true, "observed": { "via": "ax-press" } })), "(ok, \"Send\", a button)", "in view it is as it was");

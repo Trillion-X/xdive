@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use strikes::{load_escalation_policy, EscalationPolicy, FailedStep};
 
 pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
-    "Only the person can let you use their mouse, in xDive's Settings, Safety, Let them take over the mouse. Ask them, or work in the background.";
+    "Only the person can let you use their mouse. They must allow it in Safety and choose Take over in General and colors. You can work in the background.";
 /// Preview and Guide are the person's word that nothing is clicked. Their name, while the person has one of them picked.
 fn held_by_the_person(picked: &str) -> Option<&'static str> {
     match picked { "dry-run" => Some("Preview"), "guide" => Some("Guide"), _ => None }

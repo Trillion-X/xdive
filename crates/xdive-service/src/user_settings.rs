@@ -224,7 +224,11 @@ pub(crate) fn op_public_mode(state: &ServiceState, req: &Values) -> Result<Value
             return Err(ServiceError::Forbidden(why.into()));
         }
     }
-    state.computer_rpc().op_mode(req)
+    let mut answer = state.computer_rpc().op_mode(req)?;
+    // The preference permits the person to choose Take over. Only their current
+    // choice makes it available to a participant.
+    answer["drive_consent"] = json!(answer["mode"] == "drive" && answer["drive_consent"] == true);
+    Ok(answer)
 }
 
 pub fn op_user_settings(state: &ServiceState, req: &Values) -> Result<Value, ServiceError> {
@@ -567,6 +571,8 @@ mod tests {
             .computer_rpc()
             .sync_session_config(Some("background"), None, Some(true));
         for (op, mode) in [("mode", "drive"), ("set_mode", "background")] {
+            let current = op_public_mode(&state, &Values::new()).unwrap();
+            assert_eq!(current["drive_consent"], current["mode"] == "drive");
             let err = crate::socket::dispatch_op(
                 &state,
                 op,

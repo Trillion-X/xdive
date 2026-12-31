@@ -709,6 +709,7 @@ impl Call<'_> {
         if answer["error"] == "stale_target" && !answer["observed"]["detail"].is_null() {
             self.allowed = None;
         }
+        let route = answer["observed"]["via"].as_str().or_else(|| answer["via"].as_str());
         let did = match (answer["ok"] == true, expected) {
             (true, _) if self.mode == "dry-run" && !line.touches_nothing() => {
                 self.landed = false;
@@ -723,10 +724,13 @@ impl Call<'_> {
                 Did { said: format!("unverified: {expected}"), ok: false, failed: Some(format!("expected_text not verified: {expected}")) }
             }
             (true, Some(_)) => Did::ok(format!("ok{on}; verified")),
+            (true, None) if route == Some("ax-select") => Did::ok(format!("selected{on}")),
+            (true, None) if matches!(route, Some("pid-events" | "hid-events")) && line.is(&["click", "double", "right_click", "type"]) => {
+                self.seen = json!({"verified":false});
+                Did::ok(format!("input sent{on}. Result unverified"))
+            }
             (true, None) => Did::ok(format!("ok{on}")),
         };
-        // Target lookup and execution can differ. Only the app knows which route ran.
-        let route = answer["observed"]["via"].as_str().or_else(|| answer["via"].as_str());
         if is_sent && did.ok && self.landed {
             self.executed = route.map(String::from);
         }

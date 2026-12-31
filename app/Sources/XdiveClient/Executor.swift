@@ -420,8 +420,17 @@ public final class Executor {
     }
     /// The window a thing is in, on whichever desktop, and whether that one is in view. Nil: nobody can tell. Replaceable in tests.
     var windowOf: (AXNode) -> (window: BackgroundWindow, isInView: Bool)? = { node in
-        guard let window = node.node(kAXWindowAttribute), window.pid == node.pid else { return nil }
-        return Executor.identify(window)
+        if let window = node.node(kAXWindowAttribute), window.pid == node.pid, let known = Executor.identify(window) { return known }
+        // A sheet may omit AXWindow. Never guess from the topmost overlapping window.
+        var next = node.parent
+        for _ in 0..<24 {
+            guard let parent = next, parent.pid == node.pid else { break }
+            if parent.role == "AXSheet" || parent.role == "AXDialog" || parent.role == "AXWindow" {
+                return Executor.identify(parent)
+            }
+            next = parent.parent
+        }
+        return nil
     }
     static func identify(_ window: AXNode) -> (window: BackgroundWindow, isInView: Bool)? {
         guard let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
@@ -1275,6 +1284,36 @@ public final class Executor {
     /// In these it can matter where the click lands, so they get the click itself, not a press.
     static let placeMatters: Set<String> = ["AXGroup", "AXImage", "AXWebArea", "AXScrollArea", "AXCanvas", "AXUnknown", "AXApplication", "AXWindow"]
 
+    /// A file name can be an unpressable field inside a selectable row.
+    /// Select only the row containing that exact element, in its own native dialog.
+    static func dialogRow(_ node: AXNode) -> AXNode? {
+        guard ["AXTextField", "AXStaticText", "AXCell", "AXRow", "AXImage"].contains(node.role), !node.isSecure else { return nil }
+        var next: AXNode? = node, row: AXNode?
+        let pid = node.pid
+        for _ in 0..<24 {
+            guard let item = next, item.pid == pid else { break }
+            let role = item.role
+            if role == "AXWebArea" || role == "AXButton" || role == "AXLink" { break }
+            if role == "AXRow", row == nil { row = item }
+            if role == "AXSheet" || role == "AXDialog" || role == "AXWindow" {
+                guard ElementContext.isDialog(role: role, subrole: item.subrole, title: ""),
+                      let row, row.enabled, row.isSettable(kAXSelectedAttribute) else { return nil }
+                return row
+            }
+            next = item.parent
+        }
+        return nil
+    }
+
+    static func selectRow(set: () -> Bool, selected: () -> Bool) -> Bool {
+        guard set() else { return false }
+        for _ in 0..<5 {
+            if selected() { return true }
+            usleep(10_000)
+        }
+        return selected()
+    }
+
     /// Press a button-like element, or focus a text element.
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
         var node: AXNode? = hit
@@ -1777,6 +1816,12 @@ public final class Executor {
         // A press by name doesn't touch what the app listens to, so it never waits for the person.
         var axError: AXError?
         if case .pressElement = cmd {
+            if aims, let row = Self.dialogRow(node) {
+                guard Self.selectRow(set: { row.set(kAXSelectedAttribute, kCFBooleanTrue) },
+                                     selected: { row.attr(kAXSelectedAttribute) as? Bool == true })
+                else { return fail("press_unsure") }
+                return ExecOutcome(ok: true, via: "ax-select", postedAt: clock.now(), observed: away, cursor: center)
+            }
             axError = press(node)
             if axError == .success {
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: clock.now(), observed: node.summary.merging(away) { $1 }, cursor: center)

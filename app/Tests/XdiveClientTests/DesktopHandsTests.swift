@@ -18,6 +18,15 @@ extension Executor {
 
 /// An AI's hands on its own desktop, while the person may use the same app.
 @Suite struct DesktopHandsTests {
+    @Test func rowSelectionRequiresReadbackAndNeverRepeatsTheWrite() {
+        var writes = 0, reads = 0
+        func write() -> Bool { writes += 1; return true }
+        #expect(!Executor.selectRow(set: { false }, selected: { true }))
+        #expect(!Executor.selectRow(set: write, selected: { false }))
+        #expect(Executor.selectRow(set: write, selected: { reads += 1; return reads == 2 }))
+        #expect(writes == 2 && reads == 2)
+    }
+
     private let mail = PlacedWindow(windowID: 2, pid: 999_902, appName: "Mail", title: "", frame: CGRect(x: -1280, y: 1149, width: 1280, height: 768))
     private let mapping = Mapping(shotW: 1280, shotH: 800, display: DisplayGeometry(id: 7, x: -1280, y: 1117, widthPt: 1280, heightPt: 800, scale: 1))
 
