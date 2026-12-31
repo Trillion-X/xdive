@@ -1,10 +1,11 @@
 import AppKit
+import Combine
 import CoreGraphics
 import Foundation
 import ScreenLookMacChrome
 import SwiftUI
 import Testing
-import XdiveClient
+@testable import XdiveClient
 import XdiveCore
 @testable import XdiveApp
 
@@ -87,6 +88,79 @@ import XdiveCore
     }
 
     @MainActor
+    @Test func controlSocketUsesTheSameDataDirectoryAsPreferences() {
+        let suite = "ai.xdive.socket.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(store: defaults)
+        let key = "XDIVE_DATA_DIR"
+        let previous = ProcessInfo.processInfo.environment[key]
+        defer {
+            if let previous { setenv(key, previous, 1) } else { unsetenv(key) }
+        }
+        let custom = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fallback = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive")
+        for (value, directory) in [(custom.path, custom), ("", fallback)] {
+            setenv(key, value, 1)
+            #expect(state.controlSocketPath == directory.appendingPathComponent("control-\(state.controlSocketPort).sock").path)
+            #expect(CapabilitiesSettingsStore.defaultFileURL.deletingLastPathComponent().path == directory.path)
+        }
+    }
+
+    @MainActor
+    @Test func externalDesktopChangesBroadcastOnceAndKeepOtherStoresInSync() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("capabilities-settings.json")
+        let settings = CapabilitiesSettingsStore(fileURL: file)
+        let other = CapabilitiesSettingsStore(fileURL: file)
+        var changes: [Bool] = []
+        let observer = NotificationCenter.default.publisher(for: AIDesktops.didChangeNotification)
+            .sink { event in
+                guard event.userInfo?["fileURL"] as? URL == file, let enabled = event.userInfo?["enabled"] as? Bool else { return }
+                changes.append(enabled)
+            }
+        defer { observer.cancel() }
+        try Data(#"{"ai_desktops_enabled":false}"#.utf8).write(to: file)
+        settings.reload()
+        #expect(!settings.aiDesktopsEnabled && !other.aiDesktopsEnabled)
+        settings.reload()
+        #expect(changes == [false])
+        try Data("{".utf8).write(to: file)
+        settings.reload()
+        #expect(changes == [false] && !settings.aiDesktopsEnabled && !other.aiDesktopsEnabled)
+        #expect(!CapabilitiesSettingsStore(fileURL: file).aiDesktopsEnabled)
+        try Data(#"{"livestream_camera_quiet_mode":false}"#.utf8).write(to: file)
+        settings.reload()
+        #expect(settings.aiDesktopsEnabled && other.aiDesktopsEnabled)
+        #expect(changes == [false, true])
+    }
+
+    @MainActor
+    @Test func capabilitySavesRejectDamagedOrUnreadableFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("capabilities-settings.json")
+        let settings = CapabilitiesSettingsStore(fileURL: file)
+        for bytes in [Data(), Data(#"{"sibling":42,"#.utf8), Data("  ".utf8), Data("[]".utf8), Data("null".utf8), Data([0xff])] {
+            try bytes.write(to: file)
+            settings.setAIDesktopsEnabled(false)
+            #expect(settings.problem != nil && settings.aiDesktopsEnabled)
+            #expect(try Data(contentsOf: file) == bytes)
+        }
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: file)
+        settings.setLivestreamQuietMode(false)
+        #expect(settings.problem != nil && settings.livestreamCameraQuietMode)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: file.path) == file.path)
+        try FileManager.default.removeItem(at: file)
+        settings.setAIDesktopsEnabled(false)
+        #expect(settings.problem == nil && !AIDesktops.areOn(at: file))
+    }
+
+    @MainActor
     @Test func voiceSettingsAreKeptAndSpendCapsSupportMasterToggle() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-caps-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -94,6 +168,16 @@ import XdiveCore
 
         let capURL = tempDir.appendingPathComponent("capabilities.json")
         let caps = CapabilitiesSettingsStore(fileURL: capURL)
+
+        // Fresh user defaults to AI desktops ON (true) and toggles live without recompiling.
+        #expect(caps.aiDesktopsEnabled == true)
+        #expect(AIDesktops.areOn(at: capURL) == true)
+        caps.setAIDesktopsEnabled(false)
+        #expect(CapabilitiesSettingsStore(fileURL: capURL).aiDesktopsEnabled == false)
+        #expect(AIDesktops.areOn(at: capURL) == false)
+        caps.setAIDesktopsEnabled(true)
+        #expect(CapabilitiesSettingsStore(fileURL: capURL).aiDesktopsEnabled == true)
+        #expect(AIDesktops.areOn(at: capURL) == true)
 
         caps.setLivestreamQuietMode(false)
         #expect(CapabilitiesSettingsStore(fileURL: capURL).livestreamCameraQuietMode == false)
@@ -105,6 +189,46 @@ import XdiveCore
         #expect(kept["coordinator_voice_engine_id"] as? String == "kokoro")
         #expect(kept["long_horizon_fts5_enabled"] as? Bool == false)
         #expect(kept["livestream_camera_quiet_mode"] as? Bool == false)
+
+        // Single-key patching: stale in-memory store toggling ai_desktops_enabled must NOT clobber
+        // externally modified livestream_camera_quiet_mode or sibling keys, and reload() reflects disk.
+        let staleStore = CapabilitiesSettingsStore(fileURL: capURL)
+        try Data(#"{"coordinator_voice_engine_id": "kokoro", "livestream_camera_quiet_mode": true, "ai_desktops_enabled": true}"#.utf8).write(to: capURL)
+        staleStore.setAIDesktopsEnabled(false)
+        let afterPatch = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: capURL)) as? [String: Any])
+        #expect(afterPatch["livestream_camera_quiet_mode"] as? Bool == true, "must not clobber externally updated sibling key")
+        #expect(afterPatch["coordinator_voice_engine_id"] as? String == "kokoro")
+        #expect(afterPatch["ai_desktops_enabled"] as? Bool == false)
+        staleStore.reload()
+        #expect(staleStore.livestreamCameraQuietMode == true)
+        #expect(staleStore.aiDesktopsEnabled == false)
+
+        // Live toggle on SurfaceViewerWindowController + StepBack updates without restarting.
+        let suite = "ai.xdive.live-toggle.\(UUID().uuidString)"
+        let ud = UserDefaults(suiteName: suite)!
+        defer { ud.removePersistentDomain(forName: suite) }
+        let appState = AppState(store: ud)
+        appState.overlay.opensWindows = false
+        let mac = PretendMac()
+        let desktops = AIDesktops.pretend(mac)
+        let hub = ActorSurfaceStreamHub(desktops: desktops, captureBackend: mac)
+        let viewerWindow = SurfaceViewerWindowController(state: appState, surfaceHub: hub)
+        viewerWindow.syncAIDesktopsEnabled(true)
+        let deskID = desktops.open(name: "Nova", ownerID: "present:nova")
+        #expect(desktops[deskID] != nil)
+        viewerWindow.syncAIDesktopsEnabled(false)
+        #expect(!viewerWindow.controller.canOpenDesktops)
+        #expect(desktops.all.isEmpty, "turning AI desktops OFF live tears down open desktops")
+        viewerWindow.syncAIDesktopsEnabled(true)
+        #expect(viewerWindow.controller.canOpenDesktops)
+        let handOver = HandOver(viewer: viewerWindow.controller, places: mac, shelf: false)
+        let stepBack = StepBack(window: nil, desktops: viewerWindow.controller, overlay: appState.overlay, handOver: nil)
+        #expect(stepBack.handOver == nil)
+        stepBack.setHandOver(handOver)
+        #expect(stepBack.handOver != nil)
+        handOver.stop()
+        stepBack.setHandOver(nil)
+        #expect(stepBack.handOver == nil && !handOver.isRunning)
 
         // The service reads this file, and starts from the same rules.
         let gateURL = tempDir.appendingPathComponent("gate.json")

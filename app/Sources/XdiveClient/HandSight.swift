@@ -205,18 +205,26 @@ enum HandSight {
         let bounds = CGRect(x: screen.x, y: screen.y, width: screen.widthPt, height: screen.heightPt)
         let area = loop.insetBy(dx: -max(air, loop.width * airPart), dy: -max(air, loop.height * airPart)).intersection(bounds).integral
         let secret = focused + (pid.map { SecureFieldMask.scanSecure(pid: $0).rects } ?? [])
+        let asked = DispatchTime.now().uptimeNanoseconds
         guard !area.isEmpty, let content = try? await ScreenCapturer.screenContent(onScreenOnly: true),
               let display = content.displays.first(where: { $0.displayID == screen.id }) else { return nil }
-        let filter = ScreenCapturer.displayFilter(display, content: content, includeOwn: false, me: getpid()).filter
+        let filter = ScreenCapturer.displayFilter(display, content: content, includeOwn: false, me: getpid())
+        func excludesScreens() -> Bool {
+            OwnWindows.screensCaptureProtection().ids.isSubset(of: filter.protectedOwnWindows)
+        }
+        guard excludesScreens() else { return nil }
         let scale = min(screen.scale, finest / max(area.width, area.height)), config = SCStreamConfiguration()
         config.sourceRect = area.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
         config.width = Int(area.width * scale)
         config.height = Int(area.height * scale)
         config.showsCursor = false
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return nil }
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter.filter, configuration: config) else { return nil }
         let shown = DisplayGeometry(id: screen.id, x: area.minX, y: area.minY, widthPt: area.width, heightPt: area.height, scale: scale)
         let safe = ScreenCapturer.redacted(CIImage(cgImage: image), fields: secret, width: image.width, height: image.height, area: shown)
-        return CIContext().createCGImage(safe, from: safe.extent).map { Picture(image: $0, area: area) }
+        guard let image = CIContext().createCGImage(safe, from: safe.extent) else { return nil }
+        return OwnWindows.publishScreenCapture(at: asked, allowed: excludesScreens) {
+            Picture(image: image, area: area)
+        }
     }
 
     /// The words in a part of a picture, for what no program names: a photo, a video, a drawing.

@@ -104,6 +104,12 @@ fn same_ai(state: &ServiceState) -> impl Fn(&str) -> Option<String> + '_ {
     }
 }
 
+/// `same_ai` for these and nobody else. However many they are, the store is asked once.
+fn same_of<'a>(state: &ServiceState, keys: impl IntoIterator<Item = &'a str>) -> impl Fn(&str) -> Option<String> {
+    let now = state.identities().keys_of(keys.into_iter().filter_map(|key| key.strip_prefix("ai:")));
+    move |key| Some(format!("ai:{}", now.get(key.strip_prefix("ai:")?)?)).filter(|now| now != key)
+}
+
 /// The lists, after the rows of this one followed their AIs.
 fn kept_up<'a>(state: &ServiceState, held: &'a mut Option<Open>, id: &str) -> Result<&'a mut Lists, ServiceError> {
     let Open { lists, asked } = opened(state, held)?;

@@ -381,6 +381,7 @@ fn a_tour_saved_over_mcp_is_in_the_next_list() {
     let mut service = ServiceHandle::start(config(&folder)).unwrap();
     let connect = |n: u32| McpSessionContext::new(McpStdioConfig {
         socket_path: service.socket_path().to_path_buf(),
+        data_dir: Some(service.state().data_dir_resolved()),
         token: None,
         client_id: format!("mcp_{n}"),
         hold_present: false,

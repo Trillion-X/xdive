@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Generate the checked-in macOS, iOS and watchOS icons from the xDive brand mark.
+"""Generate the checked-in macOS, iOS and watchOS icons from the approved painting, xDive's three cursors in the clouds.
+
+The small mark in the menu bar and inside the app is another picture (xdive-mark.png).
 
 Run on macOS. An optional output path builds only a macOS icon for packaging.
 """
@@ -11,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "app/Sources/XdiveRoomKit/Resources/xdive-mark.png"
+SOURCE = ROOT / "app/Resources/app-icon.png"
 MAC_ICON = ROOT / "app/Resources/AppIcon.icns"
 MOBILE_ICON = ROOT / "mobile/Shared/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 

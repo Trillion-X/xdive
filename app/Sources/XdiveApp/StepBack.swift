@@ -75,8 +75,8 @@ final class StepBack: ObservableObject {
     let look: StepBackLook
     let overlay: OverlayController
     private let window: SurfaceViewerWindowController?
-    /// Without it a window stays where it is.
-    private let handOver: HandOver?
+    /// Without it a window stays where it is. Updated live when AI desktops are toggled on or off.
+    private(set) var handOver: HandOver?
     private let places: any SurfacePlaces
     private let mover: any WindowMover
     private let mine: () -> [OwnScreen]
@@ -102,6 +102,14 @@ final class StepBack: ObservableObject {
         (self.window, self.desktops, self.overlay, self.handOver, self.screens) = (window, desktops, overlay, handOver, screens ?? OwnScreens())
         (self.places, self.mover, self.mine, self.pointer, self.look, self.store) = (places, mover, mine, pointer, look, store)
         key = StepBackKey(settles: look.keys.settles, peeks: look.keys.peeks)
+    }
+
+    /// Updates `handOver` live when AI desktops are toggled on or off without restarting.
+    func setHandOver(_ next: HandOver?) {
+        handOver = next
+        if next == nil, held != nil {
+            putBack()
+        }
     }
 
     nonisolated static func yourScreens() -> [OwnScreen] {

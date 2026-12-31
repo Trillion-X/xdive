@@ -4,6 +4,7 @@ import { inkOf, type PenInk } from './ribbon.ts';
 import { drawIcon } from './parts.ts';
 import type { Box } from './types.ts';
 import type { Colour } from './brush.ts';
+import type { PicturePose } from './drawings.ts';
 
 /** The native hand supplies geometry once and whenever its target moves.
  * Between those updates only the distance travelled and the opacity change. */
@@ -18,6 +19,8 @@ export interface PenFrame {
   areas?: [number, number, number, number][];
   cover?: boolean;
   on?: string;
+  picture_pose?: PicturePose;
+  follows?: boolean;
   color?: string;
   width?: number;
   layer?: string;
@@ -46,7 +49,7 @@ export function penBody(frame: PenFrame) {
       stroke: color, stroke_width: areas.length ? 0 : ink ? ink.width ?? 3.4 : width,
       ...(areas.length ? {fill:color, fill_opacity:cover ? 1 : 0.32} : {}),
     },
-    effects: {},
+    effects: {} as Record<string, unknown>,
   };
 }
 
@@ -98,7 +101,8 @@ export function panel(target: SVGGElement | CanvasRenderingContext2D, path: Mark
       const id = 'sl-pen-shadow-'+(++nextShadow);
       const filter = add('filter',{id,filterUnits:'userSpaceOnUse',x:x-32,y:y-32,width:w+64,height:h+68});
       for (const [dy,r,shade] of shadows) {
-        filter.append(add('feDropShadow',{dx:0,dy,stdDeviation:r,'flood-color':shade}));
+        const angle=(path.rotationDeg ?? 0)*Math.PI/180;
+        filter.append(add('feDropShadow',{dx:dy*Math.sin(angle),dy:dy*Math.cos(angle),stdDeviation:r,'flood-color':shade}));
       }
       rect.setAttribute('filter','url(#'+id+')');
     }
@@ -110,8 +114,9 @@ export function panel(target: SVGGElement | CanvasRenderingContext2D, path: Mark
     if (words) for (const [y,r,shade] of shadows) {
       draw.save();
       draw.shadowColor=shade;
-      draw.shadowBlur=r*draw.getTransform().a*2;
-      draw.shadowOffsetY=y*draw.getTransform().a;
+      const {a,b}=draw.getTransform();
+      draw.shadowBlur=r*Math.hypot(a,b)*2;
+      draw.shadowOffsetY=y*Math.hypot(a,b);
       draw.fill();
       draw.restore();
     }

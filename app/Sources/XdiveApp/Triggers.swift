@@ -19,28 +19,30 @@ struct TriggerAction {
     }
 
     private static let everybody = TriggerAction("Open everything your AIs show", "show_everyone")
-    static let groups = [
-        [TriggerAction("Start or stop Live", "toggle_live", "talk.toggle"),
-         TriggerAction("End call", "call_end"),
-         TriggerAction("Leave call", "call_leave"),
-         TriggerAction("Mute your mic", "call_mic", "pause_mic", defaultArgs: ["state": .string("mute")]),
-         TriggerAction("Unmute your mic", "unmute_mic", "resume_mic"),
-         TriggerAction("Stop xdive talking", "call_voice_control", "audio.mute_all", defaultArgs: ["action": .string("stop_speaking")]),
-         TriggerAction("Stop Moments", "moments_stop"),
-         TriggerAction("Stop everything", "control.emergency_stop")],
-        [TriggerAction("Press “Allow”", "approve_pending", "decision.approve", "decision.confirm"),
-         TriggerAction("Say no to a question", "dismiss_pending", "decision.dismiss")],
-        [TriggerAction("Open the box to type in", "coordinator.focus"),
-         TriggerAction("Keep xdive on the screen", "undock"),
-         TriggerAction("Put xdive back in the menu bar", "dock")] + (AIDesktops.areOn ? [everybody] : []),
-        [TriggerAction("Let nobody else in", "party_set_mode:lock"),
-         TriggerAction("Ask before joining", "party_set_mode:knock"),
-         TriggerAction("Let anybody in", "party_set_mode:open")],
-        [TriggerAction("Click where you look", "pointer.click_at_gaze"),
-         TriggerAction("Double-click where you look", "pointer.double_click_at_gaze"),
-         TriggerAction("Right-click where you look", "pointer.secondary_click_at_gaze"),
-         TriggerAction("Show or hide where you look", "gaze_cursor.toggle_visibility")],
-    ]
+    static var groups: [[TriggerAction]] {
+        [
+            [TriggerAction("Start or stop Live", "toggle_live", "talk.toggle"),
+             TriggerAction("End call", "call_end"),
+             TriggerAction("Leave call", "call_leave"),
+             TriggerAction("Mute your mic", "call_mic", "pause_mic", defaultArgs: ["state": .string("mute")]),
+             TriggerAction("Unmute your mic", "unmute_mic", "resume_mic"),
+             TriggerAction("Stop xdive talking", "call_voice_control", "audio.mute_all", defaultArgs: ["action": .string("stop_speaking")]),
+             TriggerAction("Stop Moments", "moments_stop"),
+             TriggerAction("Stop everything", "control.emergency_stop")],
+            [TriggerAction("Press “Allow”", "approve_pending", "decision.approve", "decision.confirm"),
+             TriggerAction("Say no to a question", "dismiss_pending", "decision.dismiss")],
+            [TriggerAction("Open the box to type in", "coordinator.focus"),
+             TriggerAction("Keep xdive on the screen", "undock"),
+             TriggerAction("Put xdive back in the menu bar", "dock")] + (AIDesktops.areOn ? [everybody] : []),
+            [TriggerAction("Let nobody else in", "party_set_mode:lock"),
+             TriggerAction("Ask before joining", "party_set_mode:knock"),
+             TriggerAction("Let anybody in", "party_set_mode:open")],
+            [TriggerAction("Click where you look", "pointer.click_at_gaze"),
+             TriggerAction("Double-click where you look", "pointer.double_click_at_gaze"),
+             TriggerAction("Right-click where you look", "pointer.secondary_click_at_gaze"),
+             TriggerAction("Show or hide where you look", "gaze_cursor.toggle_visibility")],
+        ]
+    }
 
     /// Required default JSON arguments for a preset operation id (empty dictionary for ops without required args).
     static func defaultArgs(for op: String) -> [String: JSONValue] {

@@ -61,12 +61,62 @@ public struct AIDesktop: Identifiable, Equatable, Sendable {
 public final class AIDesktops: ObservableObject {
     public static let shared = AIDesktops()
 
-    /// Whether AIs get desktops in this version: the one line in `ai-desktops.json`, which the service reads too. While it says no,
-    /// no screen is ever made, whoever asks, and nothing about them shows.
-    public nonisolated static let areOn: Bool = {
-        struct Switch: Decodable { let are_on: Bool }
-        return ThemeTokens.loadBundledJSON(named: "ai-desktops").flatMap { try? JSONDecoder().decode(Switch.self, from: $0) }?.are_on == true
-    }()
+    /// Per-user key in `~/.xdive/capabilities-settings.json`. Absent/omitted defaults to `true` (ON).
+    public nonisolated static let settingsKey = "ai_desktops_enabled"
+
+    /// Posted whenever `ai_desktops_enabled` changes live so windows, popovers, and `HandOver`/`StepBack` update without restarting.
+    public nonisolated static let didChangeNotification = Notification.Name("xdive.aiDesktopsEnabledDidChange")
+
+    /// Canonical per-user settings file shared with `xdive-daemon`.
+    public nonisolated static var defaultSettingsURL: URL {
+        if let dir = ProcessInfo.processInfo.environment["XDIVE_DATA_DIR"], !dir.isEmpty {
+            return URL(fileURLWithPath: dir).appendingPathComponent("capabilities-settings.json")
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".xdive/capabilities-settings.json")
+    }
+
+    private nonisolated(unsafe) static var _settingsURLOverride: URL?
+    private nonisolated static let settingsLock = NSLock()
+
+    /// Optional thread-safe override for tests or custom user data directories.
+    public nonisolated static var settingsURLOverride: URL? {
+        get { settingsLock.withLock { _settingsURLOverride } }
+        set { settingsLock.withLock { _settingsURLOverride = newValue } }
+    }
+
+    /// Extracts an actual JSON boolean (`true`/`false`), rejecting numeric `0`/`1` that Objective-C `NSNumber` would bridge as `Bool`.
+    public nonisolated static func strictBool(_ raw: Any?) -> Bool? {
+        guard let num = raw as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        return num.boolValue
+    }
+
+    /// Only an omitted key in a valid profile uses the default.
+    public nonisolated static func areOn(in settings: [String: Any]) -> Bool {
+        guard let value = settings[settingsKey] else { return true }
+        return strictBool(value) ?? false
+    }
+
+    /// A missing file is a new profile. Existing unreadable or malformed data keeps desktops off.
+    public nonisolated static func areOn(at settingsURL: URL = defaultSettingsURL) -> Bool {
+        do {
+            let data = try Data(contentsOf: settingsURL)
+            guard let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            return areOn(in: settings)
+        } catch CocoaError.fileReadNoSuchFile {
+            // A broken settings link is a damaged profile, not a new one.
+            return (try? FileManager.default.destinationOfSymbolicLink(atPath: settingsURL.path)) == nil
+        } catch {
+            return false
+        }
+    }
+
+    /// Live per-user switch read from `~/.xdive/capabilities-settings.json` (`ai_desktops_enabled`, default `true`).
+    public nonisolated static var areOn: Bool {
+        areOn(at: settingsURLOverride ?? defaultSettingsURL)
+    }
 
     @Published public private(set) var all: [AIDesktop] = []
 

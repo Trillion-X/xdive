@@ -1324,15 +1324,15 @@ public final class StickerDirectOverlayController: ObservableObject {
     var isPressed: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
     var fetch: (String) async -> Data? = { await StickerCatalog.fetchImageData(for: $0) }
     /// What a click would press in the app underneath, at a point in Quartz coordinates.
-    var controlBeneath: (CGPoint) async -> CGRect? = { point in
-        let screens = await CursorDesk.screensNow()
-        return await Task.detached(priority: .userInitiated) { CursorDesk.now(screens: screens, asking: [point]).controls.first }.value
+    private let under = UnderPointer()
+    var controlBeneath: (CGPoint) async -> CGRect? {
+        get { under.controlBeneath }
+        set { under.controlBeneath = newValue }
     }
+    var isAsking: Bool { under.isAsking }
 
     private var pictures: [String: StickerPicture] = [:]
     private var fetching: Set<String> = []
-    private var beneath: (at: CGPoint, control: CGRect?)?
-    private(set) var isAsking = false
 
     public init(
         serviceBaseURL: String = "http://127.0.0.1:8765",
@@ -1517,31 +1517,16 @@ public final class StickerDirectOverlayController: ObservableObject {
             window.applyPointerCapture(takes || (isInteracting && !drawing))
             if !takes && window.isKeyWindow { window.resignKey() }
         }
-        if !isOnOne { beneath = nil }
+        if !isOnOne { under.leave() }
         if hoveredStickerID != hovered { hoveredStickerID = hovered }
     }
 
     /// The app underneath comes first: a drag that began elsewhere passes over, and what can be pressed there stays its own.
     private func mayTake(_ window: StickerOverlayWindow, at point: CGPoint, pressed: Bool) -> Bool {
         if isInteracting { return true }
-        let isTaking = !window.ignoresMouseEvents
-        if pressed && !isTaking { return false }
         let at = CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
-        if beneath?.control?.contains(at) == true { return false }
-        if beneath.map({ hypot(at.x - $0.at.x, at.y - $0.at.y) > 4 }) ?? true { ask(at) }
-        // Where nothing was last found it is yours while the next answer comes; before the first one it is not.
-        return beneath != nil && beneath?.control == nil ? true : isTaking
-    }
-
-    private func ask(_ point: CGPoint) {
-        guard !isAsking else { return }
-        isAsking = true
-        Task { [weak self] in
-            guard let self else { return }
-            let control = await self.controlBeneath(point)
-            self.isAsking = false
-            self.beneath = (point, control)
-            self.updatePointerCapture()
+        return under.mayTake(at: at, pressed: pressed, taking: !window.ignoresMouseEvents) { [weak self] in
+            self?.updatePointerCapture()
         }
     }
 

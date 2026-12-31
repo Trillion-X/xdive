@@ -49,6 +49,23 @@ async function open(t,colorScheme,select=false,native=false,all=[[0,0,1200,800]]
   return {page,tool,frame,move,point,action,x,back,lifted,gone,marks:page.locator('[data-mark-ref]')};
 }
 
+// The 240 ms animation can finish before WebKit returns from click. Watch it from before the press.
+async function watchRemoval(page,button,kind) {
+  await page.evaluate(kind=>{
+    window.sawRemoval=false;
+    const watcher=new MutationObserver(()=>{
+      const seen=kind==='path' ? document.querySelector('.sl-lift path')?.style.strokeDasharray
+        : document.querySelector('.sl-lift text')?.hasAttribute('opacity');
+      if (!seen) return;
+      window.sawRemoval=true;
+      watcher.disconnect();
+    });
+    watcher.observe(document.body,{subtree:true,attributes:true,attributeFilter:['style','opacity']});
+  },kind);
+  await button.click();
+  await page.waitForFunction(()=>window.sawRemoval);
+}
+
 describe('Take it off',{skip:!chromium},() => {
   for (const scheme of ['light','dark']) for (const select of [false,true]) {
     const mode = scheme+(select?' selecting':' at rest');
@@ -78,8 +95,7 @@ describe('Take it off',{skip:!chromium},() => {
       await page.waitForFunction(() => document.querySelector('.sl-ink-close')?.getBoundingClientRect().left>440);
       await page.waitForTimeout(135);
       assert.equal(await lifted.first().evaluate(g => Math.round(g.getBoundingClientRect().top)),298);
-      await x.click();
-      await page.waitForFunction(() => document.querySelector('.sl-lift path')?.style.strokeDasharray);
+      await watchRemoval(page,x,'path');
       await gone();
       assert.equal(await marks.count(),2);
       await action('Take off everything Nova drew').click();
@@ -120,8 +136,7 @@ describe('Take it off',{skip:!chromium},() => {
       const {page,frame,point,x,back,marks} = await open(t,scheme,select);
       await frame(line('words',0,0,{lines:[],labels:[['Some words',200,180,24]]}));
       await point(255,192);
-      await x.click();
-      await page.waitForFunction(() => document.querySelector('.sl-lift text')?.hasAttribute('opacity'));
+      await watchRemoval(page,x,'text');
       await back.click();
       const live = line('live',200,400,{batch:'ask',save:false,part:0.6});
       await frame(live);
@@ -445,8 +460,10 @@ describe('Taking off a drawing while the page changes',{skip:!chromium},() => {
 
   it('keeps a moving stroke in the same page without repainting lifted brushes',async t => {
     const {page,frame} = await open(t,'light',false,true);
-    const cdp = await page.context().newCDPSession(page);
+    // WebKit can check the same picture and timings. Only Chromium exposes its heap.
+    const cdp = browser.browserType().name()==='chromium' ? await page.context().newCDPSession(page) : null;
     const heap = async () => {
+      if (!cdp) return 'unavailable';
       await cdp.send('HeapProfiler.collectGarbage');
       return Math.round((await cdp.send('Runtime.getHeapUsage')).usedSize/1024);
     };
@@ -657,6 +674,14 @@ describe('Cover lifecycle and sheet marks',{skip:!chromium},() => {
     await page.getByRole('button',{name:/^Take off everything/}).click();
     assert.deepEqual(await left(),['cov:set:0']);
     assert.ok(!(await page.evaluate(() => told.filter(m => m.type==='ink:taken').flatMap(m => m.payload.ids))).includes('cov'));
+  });
+
+  it('keeps the cover when Escape clears the saved AI ink',async t => {
+    const {page,frame,marks} = await open(t,'light',false,true);
+    await frame(line('covered',0,0,{save:true,lines:[],areas:[[200,206,90,40]],cover:true}),line('ink',460,200));
+    assert.equal(await page.evaluate(() => b.clearInk('',[])),1);
+    assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(g => g.dataset.markRef)),['covered:set:0']);
+    assert.ok(!(await page.evaluate(() => told.filter(m => m.type==='ink:taken').flatMap(m => m.payload.ids))).includes('covered'));
   });
 
   it('refuses moving or grouping a cover',async t => {

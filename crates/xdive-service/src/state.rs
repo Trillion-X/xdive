@@ -1880,10 +1880,7 @@ pub struct ServiceConfig {
 
 impl Default for ServiceConfig {
     fn default() -> Self {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let xdive_dir = home.join(".xdive");
+        let xdive_dir = crate::computer_rpc::desks::default_data_dir();
         Self {
             socket_path: xdive_dir.join("control-8765.sock"),
             http_host: "127.0.0.1".to_string(),
@@ -2259,6 +2256,8 @@ pub struct ServiceState {
     pub(crate) capabilities: Mutex<crate::activity_field::CapabilityRegistry>,
     screen_safety: RwLock<crate::screen_safety_a11y::SafetyA11yStore>,
     screen_audio: RwLock<crate::screen_audio_share::AudioShareStore>,
+    /// The newest list of who is there that anybody got, and when it was begun.
+    newest_list: Mutex<Option<(Instant, Arc<Value>)>>,
     /// Who was found on this computer, and until when that is good enough.
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
     /// How often everything that was found before stopped counting.
@@ -2271,7 +2270,7 @@ pub struct ServiceState {
     /// Monotonic call turn number for barge-in mid-tool-call fencing (incremented on every real user turn / acoustic barge-in).
     call_turn_number: AtomicU64,
     /// Server-held authorization grant tied to the active real user turn (never exposed via roster).
-    active_user_turn: Mutex<Option<ActiveUserTurnGrant>>,
+    active_user_turn: Mutex<TurnGrants>,
     cut_off: Arc<crate::cut_off::CutOff>,
     /// Per-actor FIFO queue of in-flight originating turn numbers + last seen turn number, so delayed Turn 1
     /// replies cannot inherit Turn 2's turn_number even when `turn_number` is omitted.
@@ -2292,15 +2291,49 @@ pub struct ServiceState {
     live_input_generation: AtomicU64,
 }
 
+/// Call control belongs to the latest turn only. A computer action belongs
+/// to one participant until superseded, released, disconnected or stopped.
+#[derive(Default)]
+struct TurnGrants {
+    call: Option<ActiveUserTurnGrant>,
+    opened: u64,
+    actions: HashMap<String, (u64, Option<String>)>,
+}
+
+impl TurnGrants {
+    fn release(&mut self, key: &str, expected: Option<u64>) {
+        if self.actions.get(key).is_some_and(|(n, _)| expected.is_none_or(|e| e == *n)) {
+            self.actions.remove(key);
+        }
+        if let Some(call) = self.call.as_mut().filter(|g| expected.is_none_or(|e| e == g.turn_number)) {
+            call.actor_grants.remove(key);
+            if call.actor_grants.is_empty() { self.call = None; }
+        }
+    }
+}
+
+/// Captured once, before any wait. The connection is private to the service.
+#[derive(Clone)]
+pub struct ActionTurn {
+    number: u64,
+    child: Option<(String, String)>,
+}
+
+impl std::fmt::Debug for ActionTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActionTurn").field("number", &self.number).finish_non_exhaustive()
+    }
+}
+
+pub(crate) const STALE_TURN: &str = "Blocked: stale turn. This request is older than xDive’s current turn.";
+
 /// Server-held authorization tying privileged call mutations (`call_end`, foreign `call_leave`)
 /// to an active, unrevoked real user turn and the actors actually woken by that turn.
 #[derive(Debug, Clone)]
 pub struct ActiveUserTurnGrant {
     pub turn_number: u64,
     pub session_id: Option<String>,
-    /// Per-actor alias sets so completing one actor on a multi-actor turn releases ONLY that actor
-    /// without stripping authority from sibling actors still in flight.
-    pub actor_grants: HashMap<String, HashSet<String>>,
+    pub actor_grants: HashSet<String>,
     pub allow_foreign_leave: bool,
     pub allow_call_end: bool,
     pub granted_at: Instant,
@@ -2537,6 +2570,7 @@ impl ServiceState {
             capabilities: Mutex::default(),
             screen_safety: RwLock::new(crate::screen_safety_a11y::SafetyA11yStore::default()),
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
+            newest_list: Mutex::default(),
             discovered_actors_cache: Mutex::new((None, Vec::new())),
             discovered_anew: AtomicU64::new(0),
             discovering: Mutex::default(),
@@ -2544,7 +2578,7 @@ impl ServiceState {
             explained_speech_silence: Mutex::default(),
             is_told_that_nobody_checks: AtomicBool::new(false),
             call_turn_number: AtomicU64::new(0),
-            active_user_turn: Mutex::new(None),
+            active_user_turn: Mutex::new(TurnGrants::default()),
             cut_off,
             actor_turn_numbers: Mutex::new(HashMap::new()),
             actor_last_turn_numbers: Mutex::new(HashMap::new()),
@@ -2638,41 +2672,6 @@ impl ServiceState {
             .to_ascii_lowercase()
     }
 
-    /// Full alias set for an actor identifier (raw ID, resolved ID, line key, chat key, display name)
-    /// used to match targets against dispatch receipts and check user-turn grant ownership.
-    pub fn actor_aliases(&self, actor_id: &str) -> HashSet<String> {
-        let mut out = HashSet::new();
-        let trimmed = actor_id.trim();
-        if trimmed.is_empty() {
-            return out;
-        }
-        let mut add = |s: &str| {
-            let t = s.trim();
-            if !t.is_empty() {
-                out.insert(t.to_string());
-                out.insert(t.to_ascii_lowercase());
-            }
-        };
-        add(trimmed);
-        let resolved = self.resolve_call_actor_id(trimmed);
-        add(&resolved);
-        for probe in [trimmed, resolved.as_str()] {
-            if let Some(ck) = self.chats.key_of(probe) {
-                add(&ck);
-            }
-            let lk = self.line_key(probe, &mut None);
-            add(&lk);
-            if let Some(peer) = self.who_stays(probe) {
-                add(&peer.id);
-                add(&peer.name);
-            }
-            if let Some(who) = self.who(probe) {
-                add(&who.call_name);
-            }
-        }
-        out
-    }
-
     /// Retire the exact keys recorded when the turn opened. A named target may
     /// now resolve elsewhere, and another actor may even display its ID.
     pub(crate) fn prune_inactive_turn_targets(
@@ -2694,9 +2693,7 @@ impl ServiceState {
             if let Some(queue) = queues.get_mut(key) {
                 queue.retain(|&queued| queued != opened.turn_number);
             }
-            if grant.as_ref().is_some_and(|turn| turn.turn_number == opened.turn_number) {
-                Self::remove_actor_grant(&mut grant, key);
-            }
+            grant.release(key, Some(opened.turn_number));
         }
     }
 
@@ -2774,7 +2771,7 @@ impl ServiceState {
 
     /// What xDive's own session gets with the words. The picture belongs to the talk they were said in, as long as nothing newer was said.
     fn asks_its_own_session(&self, choice: Option<&crate::voice::thinks_with::Choice>, words: &str, turn_number: u64) -> String {
-        let session = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|turn| turn.turn_number == turn_number).and_then(|turn| turn.session_id.clone());
+        let session = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner()).call.as_ref().filter(|turn| turn.turn_number == turn_number).and_then(|turn| turn.session_id.clone());
         let paused = session.as_ref().and_then(|id| Some(Arc::clone(&self.live_sessions.lock().unwrap_or_else(|e| e.into_inner()).get(id)?.mic_paused)));
         let current = || !self.is_turn_number_stale(Some(turn_number));
         let screen = session.as_deref().zip(paused.as_ref()).map(|(session, paused)| crate::voice::thinks_with::Screen { hub: self.computer_rpc(), session, paused, current: &current });
@@ -2852,27 +2849,23 @@ impl ServiceState {
         allow_foreign_leave: bool,
         allow_call_end: bool,
     ) -> OpenedUserTurn {
-        // Resolve canonical keys & aliases BEFORE allocating `turn_number` or locking `active_user_turn`
-        // so slow actor resolution cannot invert turn_number order or re-enter `list_actors` under lock.
-        let mut actor_grants: HashMap<String, HashSet<String>> = HashMap::new();
-        for actor in woken_actors {
-            let trimmed = actor.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let canon = self.canonical_turn_key(trimmed);
-            let key = if canon.is_empty() { trimmed.to_string() } else { canon.clone() };
-            let entry = actor_grants.entry(key).or_default();
-            entry.extend(self.actor_aliases(trimmed));
-        }
+        // Resolve before locking. A display name must never authorize another actor.
+        let actor_grants: HashSet<_> = woken_actors.iter().map(|id| self.canonical_turn_key(id))
+            .filter(|key| !key.is_empty()).collect();
         // Use the same lock order as peer teardown: grant, then turn number queues.
         // Neither a grant reader nor a stop can observe a partially published turn.
         let mut guard = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
         let turn_number = self.call_turn_number.fetch_add(1, Ordering::AcqRel) + 1;
         self.cut_off.counts(turn_number);
-        let actor_keys: Vec<_> = actor_grants.keys().cloned().collect();
+        guard.opened = turn_number;
+        // A name alone cannot prove the new request belongs to somebody else.
+        if actor_grants.is_empty() || actor_grants.iter().any(|key| key.starts_with("name:")) {
+            guard.actions.clear();
+        }
+        let actor_keys: Vec<_> = actor_grants.iter().cloned().collect();
         for canon in &actor_keys {
             self.record_actor_turn_number_resolved(canon, turn_number);
+            guard.actions.insert(canon.clone(), (turn_number, session_id.map(String::from)));
         }
         let next_grant = (!actor_grants.is_empty()).then(|| ActiveUserTurnGrant {
             turn_number,
@@ -2882,38 +2875,39 @@ impl ServiceState {
             allow_call_end,
             granted_at: Instant::now(),
         });
-        Self::install_active_user_turn_monotonic(&mut guard, turn_number, next_grant);
+        Self::install_active_user_turn_monotonic(&mut guard.call, turn_number, next_grant);
         OpenedUserTurn { turn_number, actor_keys }
     }
 
     /// Revoke any active user-turn grant and advance `call_turn_number` so interrupted replies
     /// and subsequent unprompted mutations are fenced and rejected.
     pub fn revoke_user_turn(&self) -> u64 {
-        let (turn_number, _) = self.takes_turn_away();
-        self.cut_off.counts(turn_number);
-        turn_number
+        self.takes_turn_away(true)
     }
 
-    /// Whoever was to answer the newest turn has been told something newer: to stop.
-    fn takes_turn_away(&self) -> (u64, Option<ActiveUserTurnGrant>) {
-        let (turn, turn_number) = {
-            let mut guard = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.take(), self.call_turn_number.fetch_add(1, Ordering::AcqRel) + 1)
-        };
+    /// Serialize revocation with publication and command enqueue. A tentative
+    /// sound suspends actions until a cough or a new addressed turn resolves it.
+    fn takes_turn_away(&self, stop: bool) -> u64 {
+        let mut guard = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+        let turn = guard.call.take();
+        let number = self.call_turn_number.fetch_add(1, Ordering::AcqRel) + 1;
         if let (Some(turn), Ok(mut last)) = (&turn, self.actor_last_turn_numbers.lock()) {
-            for actor in turn.actor_grants.keys() {
-                let entry = last.entry(actor.clone()).or_insert(0);
-                *entry = turn_number.max(*entry);
+            for actor in &turn.actor_grants {
+                let entry = last.entry(actor.clone()).or_default();
+                *entry = number.max(*entry);
             }
         }
-        (turn_number, turn)
+        if stop {
+            guard.actions.clear();
+            self.cut_off.counts(number);
+        } else {
+            self.cut_off.by(number, turn);
+        }
+        number
     }
 
-    /// A sound talks over whoever answers now. Until it's known whether words came with it, that counts as if they had wanted quiet.
     pub(crate) fn a_sound_cuts_off(&self) -> u64 {
-        let (turn_number, turn) = self.takes_turn_away();
-        self.cut_off.by(turn_number, turn);
-        turn_number
+        self.takes_turn_away(false)
     }
 
     /// Something was said. As long as this is there, nobody has written it down.
@@ -2930,12 +2924,12 @@ impl ServiceState {
     pub(crate) fn no_words_came(&self) {
         if self.cut_off.is_unsure() { return; }
         self.tts_echo.no_words_came();
-        let Some((cut, Some(turn))) = self.cut_off.was_nothing() else { return };
         let Ok(mut now) = self.active_user_turn.lock() else { return };
+        let Some((cut, Some(turn))) = self.cut_off.was_nothing() else { return };
         if let Ok(mut last) = self.actor_last_turn_numbers.lock() {
-            for actor in turn.actor_grants.keys() { if last.get(actor) == Some(&cut) { last.insert(actor.clone(), turn.turn_number); } }
+            for actor in &turn.actor_grants { if last.get(actor) == Some(&cut) { last.insert(actor.clone(), turn.turn_number); } }
         }
-        now.get_or_insert(turn);
+        now.call.get_or_insert(turn);
     }
 
     /// The newest turn that words opened or a stop ended.
@@ -2967,9 +2961,8 @@ impl ServiceState {
             return;
         }
         if let Ok(mut guard) = self.active_user_turn.lock() {
-            if guard.as_ref().is_some_and(|g| g.turn_number == expected_turn_number) {
-                *guard = None;
-            }
+            guard.actions.retain(|_, (n, _)| *n != expected_turn_number);
+            guard.call.take_if(|g| g.turn_number == expected_turn_number);
         }
     }
 
@@ -2988,22 +2981,8 @@ impl ServiceState {
         (canon, candidates)
     }
 
-    // Display names can coincide with another actor's ID. Only the canonical
-    // map key identifies the grant being retired.
-    fn remove_actor_grant(active: &mut Option<ActiveUserTurnGrant>, canon: &str) {
-        if let Some(grant) = active {
-            grant.actor_grants.remove(canon);
-            if grant.actor_grants.is_empty() {
-                *active = None;
-            }
-        }
-    }
-
     fn release_actor_user_turn_grant_resolved(&self, canon: &str, expected_turn_number: u64) {
-        let mut guard = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_some_and(|grant| grant.turn_number == expected_turn_number) {
-            Self::remove_actor_grant(&mut guard, canon);
-        }
+        self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner()).release(canon, Some(expected_turn_number));
     }
 
     /// Release ONLY `actor_id` from the active user-turn grant when that actor finishes its turn.
@@ -3050,7 +3029,7 @@ impl ServiceState {
             let mut active = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
             self.actor_turn_numbers.lock().unwrap_or_else(|e| e.into_inner()).remove(canon);
             self.active_heard_turn.lock().unwrap_or_else(|e| e.into_inner()).remove(canon);
-            Self::remove_actor_grant(&mut active, canon);
+            active.release(canon, None);
         }
         self.clear_spoken_turn_resolved(canon, u64::MAX);
     }
@@ -3150,12 +3129,8 @@ impl ServiceState {
             return;
         }
         if let Ok(mut guard) = self.active_user_turn.lock() {
-            if guard
-                .as_ref()
-                .is_some_and(|g| g.session_id.as_deref() == Some(session_id))
-            {
-                *guard = None;
-            }
+            guard.actions.retain(|_, (_, id)| id.as_deref() != Some(session_id));
+            guard.call.take_if(|g| g.session_id.as_deref() == Some(session_id));
         }
     }
 
@@ -3194,6 +3169,10 @@ impl ServiceState {
             return;
         }
         let canon = self.canonical_turn_key(actor_id);
+        let mut active = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+        if active.actions.get(&canon).is_some_and(|(n, _)| *n < turn_number) {
+            active.actions.remove(&canon);
+        }
         self.record_actor_turn_number_resolved(&canon, turn_number);
     }
 
@@ -3208,15 +3187,15 @@ impl ServiceState {
         if canon.is_empty() {
             return false;
         }
-        if let Ok(mut guard) = self.actor_turn_numbers.lock() {
-            if let Some(q) = guard.get_mut(&canon) {
-                if let Some(pos) = q.iter().position(|&e| e == turn_number) {
-                    q.remove(pos);
-                    return true;
-                }
-            }
+        let mut active = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut guard) = self.actor_turn_numbers.lock() else { return false };
+        let Some(queue) = guard.get_mut(&canon) else { return false };
+        let Some(pos) = queue.iter().position(|&e| e == turn_number) else { return false };
+        queue.remove(pos);
+        if active.actions.get(&canon).is_some_and(|(n, _)| *n == turn_number) {
+            active.actions.remove(&canon);
         }
-        false
+        true
     }
 
     /// Look up the oldest active in-flight turn number for `actor_id` (falling back to last recorded turn_number).
@@ -3303,6 +3282,32 @@ impl ServiceState {
             .and_then(|mut g| g.remove(scoped).map(|(turn_number, _)| turn_number))
     }
 
+    pub(crate) fn action_turn(&self, number: Option<u64>, child: Option<(&str, &str)>) -> ActionTurn {
+        ActionTurn {
+            number: number.unwrap_or_else(|| self.newest_words()),
+            child: child.map(|(connection, actor)| (connection.to_owned(), self.exact_turn_key(actor))),
+        }
+    }
+
+    /// Check at admission and again around the actual channel send. Never wait for
+    /// the app while holding these locks. Order matches turn publication and Stop.
+    pub(crate) fn with_action<T>(&self, action: &ActionTurn, send: impl FnOnce() -> T) -> Result<T, ServiceError> {
+        let stale = || ServiceError::Forbidden(STALE_TURN.into());
+        let active = self.active_user_turn.lock().map_err(|_| stale())?;
+        let Some((connection, key)) = &action.child else {
+            return if action.number == self.newest_words() { Ok(send()) } else { Err(stale()) };
+        };
+        let queues = self.actor_turn_numbers.lock().map_err(|_| stale())?;
+        if active.opened != self.newest_words() || key.is_empty()
+            || (key.starts_with("name:") && action.number != self.newest_words())
+            || !active.actions.get(key).is_some_and(|(n, _)| *n == action.number)
+            || !queues.get(key).is_some_and(|q| q.back() == Some(&action.number))
+        {
+            return Err(stale());
+        }
+        self.grants.while_connected(connection, action.number, send)
+    }
+
     /// True when an explicit or recorded `turn_number` predates the latest user turn / barge-in.
     pub fn is_turn_number_stale(&self, requested_turn_number: Option<u64>) -> bool {
         let newest = self.newest_words();
@@ -3368,7 +3373,10 @@ impl ServiceState {
             }
         }
         if let Ok(mut grant_guard) = self.active_user_turn.lock() {
-            if let Some(grant) = grant_guard.as_mut() {
+            for (_, id) in grant_guard.actions.values_mut() {
+                if id.as_deref() == Some(old_id) { *id = Some(new_id.to_owned()); }
+            }
+            if let Some(grant) = grant_guard.call.as_mut() {
                 if grant.session_id.as_deref() == Some(old_id) {
                     grant.session_id = Some(new_id.to_string());
                 }
@@ -3512,12 +3520,12 @@ impl ServiceState {
         let Ok(mut guard) = self.active_user_turn.lock() else {
             return false;
         };
-        let Some(grant) = guard.as_ref() else {
+        let Some(grant) = guard.call.as_ref() else {
             return false;
         };
         // Expire abandoned grants after 60 seconds so a stale grant can never outlive its turn.
         if grant.granted_at.elapsed() > std::time::Duration::from_secs(60) {
-            *guard = None;
+            guard.call = None;
             return false;
         }
         if grant.turn_number != self.newest_words() || grant.turn_number == 0 {
@@ -3534,7 +3542,7 @@ impl ServiceState {
         if need_call_end && !grant.allow_call_end {
             return false;
         }
-        grant.actor_grants.contains_key(&canon)
+        grant.actor_grants.contains(&canon)
     }
 
     /// Resolve the backing harness (Brain + Memory + Tools) for a voice peer.
@@ -4380,7 +4388,19 @@ impl ServiceState {
         }
     }
 
+    /// Who is there, for what looks again and again by itself: the newest list anybody got, while it is no older than `good_for`.
+    /// So nobody is told less than they already know. Whoever asks gets `list_actors`.
+    pub(crate) fn who_is_there_lately(&self, good_for: Duration) -> Arc<Value> {
+        let newest = || self.newest_list.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((_, list)) = newest().filter(|(began, _)| began.elapsed() <= good_for) {
+            return list;
+        }
+        let list = self.list_actors(None);
+        newest().map_or_else(|| Arc::new(list), |(_, list)| list)
+    }
+
     pub fn list_actors(&self, req: Option<&Map<String, Value>>) -> Value {
+        let began = Instant::now();
         self.web_ais.tidy(self);
         let now_s = self.monotonic_s();
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
@@ -4586,13 +4606,20 @@ impl ServiceState {
         });
         self.identities.give_characters(&mut actors);
         self.give_voices(&mut actors);
-        json!({
+        let list = json!({
             "ok": true,
             "count": actors.len(),
             "on_call_count": actors.iter().filter(|row| row["on_call"] == true).count(),
             "providers": actors.iter().map(provider).collect::<BTreeSet<_>>(),
             "actors": actors,
-        })
+        });
+        if req.is_none() {
+            let mut newest = self.newest_list.lock().unwrap_or_else(|e| e.into_inner());
+            if newest.as_ref().is_none_or(|(at, _)| *at < began) {
+                *newest = Some((began, Arc::new(list.clone())));
+            }
+        }
+        list
     }
 
     /// Whoever the person counts on is there: with the row their chat has now, and with their last one while they rest, when they can be woken.
@@ -7289,29 +7316,100 @@ impl ServiceState {
         self.kick_actor(&req)
     }
 
+    pub fn ai_desktops_enabled(&self) -> bool {
+        crate::computer_rpc::desks::are_on_in(&self.data_dir_resolved())
+    }
+
     pub fn save_capabilities_preferences(&self, req: &Map<String, Value>) -> Value {
-        let path = self.data_dir_resolved().join("capabilities-settings.json");
-        let mut doc: Map<String, Value> = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+
+        static CAPABILITIES_SETTINGS_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+        struct FlockGuard(fs::File);
+        impl Drop for FlockGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+                }
+            }
+        }
+
+        let _process_guard = CAPABILITIES_SETTINGS_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let data_dir = self.data_dir_resolved();
+        let path = data_dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+        if let Err(e) = fs::create_dir_all(&data_dir) {
+            return json!({ "ok": false, "error": format!("failed to create settings directory {}: {e}", data_dir.display()) });
+        }
+
+        let lock_path = data_dir.join(format!("{}.lock", crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME));
+        let lock_file = match fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)
+        {
+            Ok(f) => f,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("failed to open settings lock {}: {e}", lock_path.display()) });
+            }
+        };
+        loop {
+            let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+            if rc == 0 {
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::Interrupted {
+                return json!({ "ok": false, "error": format!("failed to lock settings file {}: {err}", lock_path.display()) });
+            }
+        }
+        let _flock_guard = FlockGuard(lock_file);
+
+        // A save must preserve unknown keys and leave damaged preferences untouched.
+        let mut doc = match fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Map::new()
+            }
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("failed to read settings {}: {e}", path.display()) });
+            }
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(Value::Object(doc)) => doc,
+                Ok(_) => {
+                    return json!({ "ok": false, "error": format!("expected a JSON object in {}", path.display()) });
+                }
+                Err(e) => {
+                    return json!({ "ok": false, "error": format!("failed to parse settings {}: {e}", path.display()) });
+                }
+            },
+        };
         for key in [
             "livestream_camera_quiet_mode",
             "long_horizon_fts5_enabled",
             "remember_quiet_turns",
             "coordinator_voice_engine_id",
+            crate::computer_rpc::desks::AI_DESKTOPS_SETTING_KEY,
             crate::lists::arrive::SORTED_BY,
         ] {
             if let Some(v) = req.get(key) {
                 doc.insert(key.to_string(), v.clone());
             }
         }
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(text) = serde_json::to_string_pretty(&Value::Object(doc.clone())) {
-            let _ = fs::write(&path, text);
+        let text = match serde_json::to_string_pretty(&Value::Object(doc.clone())) {
+            Ok(t) => t,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("failed to serialize capabilities settings: {e}") });
+            }
+        };
+        if let Err(e) = crate::harness_attach::atomic_write_text(&path, &text, 0o600) {
+            return json!({ "ok": false, "error": format!("failed to save capabilities settings: {e}") });
         }
         json!({ "ok": true, "preferences": Value::Object(doc) })
     }
@@ -8151,6 +8249,7 @@ impl ServiceState {
         let speaker_name = self
             .who(effective_actor)
             .map(|w| w.call_name)
+            .or_else(|| self.who_stays(effective_actor).map(|peer| peer.name))
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| {
                 if matches!(effective_actor, "" | "client") {
@@ -10926,12 +11025,8 @@ impl ServiceState {
     }
 
     pub fn data_dir_resolved(&self) -> PathBuf {
-        self.data_dir_path().unwrap_or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/tmp"))
-                .join(".xdive")
-        })
+        self.data_dir_path()
+            .unwrap_or_else(crate::computer_rpc::desks::default_data_dir)
     }
 
     pub fn screen_items_store(&self) -> &RwLock<crate::screen_items_ops::ItemsMarksStore> {
@@ -12902,19 +12997,16 @@ mod unit_tests {
             let older_grant = ActiveUserTurnGrant {
                 turn_number: ep1,
                 session_id: Some("sess-old".to_string()),
-                actor_grants: HashMap::from([(
-                    "actor-old".to_string(),
-                    HashSet::from(["actor-old".to_string()]),
-                )]),
+                actor_grants: HashSet::from(["actor-old".to_string()]),
                 allow_foreign_leave: true,
                 allow_call_end: true,
                 granted_at: Instant::now(),
             };
             assert!(
-                !ServiceState::install_active_user_turn_monotonic(&mut guard, ep1, Some(older_grant)),
+                !ServiceState::install_active_user_turn_monotonic(&mut guard.call, ep1, Some(older_grant)),
                 "older turn_number must NEVER overwrite newer active_user_turn grant"
             );
-            assert_eq!(guard.as_ref().map(|g| g.turn_number), Some(ep2));
+            assert_eq!(guard.call.as_ref().map(|g| g.turn_number), Some(ep2));
         }
         assert!(state.has_user_turn_grant(Some("actor-new"), Some(ep2), true, true));
         assert!(!state.has_user_turn_grant(Some("actor-old"), Some(ep1), true, true));
@@ -13163,6 +13255,42 @@ mod unit_tests {
     }
 
     #[test]
+    fn save_capabilities_preferences_initializes_missing_files() {
+        let (dir, state) = make_isolated_peer_state("capabilities-new");
+        let path = dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+        let patch = json!({ "ai_desktops_enabled": false });
+        assert!(!path.exists());
+        let result = state.save_capabilities_preferences(patch.as_object().unwrap());
+        assert_eq!(result["ok"], true, "{result}");
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, patch);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_capabilities_preferences_preserves_unreadable_or_invalid_files() {
+        let (dir, state) = make_isolated_peer_state("capabilities-invalid");
+        let path = dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+        let expect_error = || {
+            let patch = json!({ "ai_desktops_enabled": false });
+            let result = state.save_capabilities_preferences(patch.as_object().unwrap());
+            assert_eq!(result["ok"], false, "{result}");
+            assert!(result["error"].as_str().is_some_and(|s| !s.is_empty()));
+        };
+        for raw in [b"".as_slice(), br#"{"sibling":42,"#, b"  ", b"[]", b"null", b"false", b"\xff"] {
+            fs::write(&path, raw).unwrap();
+            expect_error();
+            assert_eq!(fs::read(&path).unwrap(), raw);
+        }
+        // A self-referencing symlink fails to read even under a privileged test runner.
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        expect_error();
+        assert_eq!(fs::read_link(&path).unwrap(), path);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn probe_reads_the_state_and_gives_up_when_it_is_stuck() {
         use crate::ws::{handle_websocket, read_ws_frame_ex, WsFrameEx};
         use std::io::{BufRead, BufReader};
@@ -13261,7 +13389,7 @@ mod unit_tests {
         let target_key = state.canonical_turn_key(&target);
         let sibling_key = state.canonical_turn_key(&sibling);
         assert_ne!(target_key, sibling_key);
-        assert!(state.actor_aliases(&sibling).contains(&target));
+        assert_eq!(state.who_stays(&sibling).unwrap().name, target);
         let first = state.open_user_turn(&actors, true, true);
         state.release_actor_user_turn_grant(&target, first);
         assert!(state.has_user_turn_grant(Some(&sibling), Some(first), true, true));
@@ -13272,9 +13400,9 @@ mod unit_tests {
         assert!(state.has_user_turn_grant(Some(&sibling), Some(turn_number), true, true));
         assert!(!state.has_user_turn_grant(Some(&target), Some(turn_number), true, true));
         let grants = state.active_user_turn.lock().unwrap();
-        let remaining = &grants.as_ref().unwrap().actor_grants;
+        let remaining = &grants.call.as_ref().unwrap().actor_grants;
         assert_eq!(remaining.len(), 1);
-        assert!(remaining.contains_key(&sibling_key));
+        assert!(remaining.contains(&sibling_key));
         assert!(!state.actor_turn_numbers.lock().unwrap().contains_key(&target_key));
         let _ = fs::remove_dir_all(dir);
     }
@@ -13331,7 +13459,7 @@ mod unit_tests {
             assert!(allocated && locked, "turn publication must hold the grant through recording");
         });
         assert!(!state.actor_turn_numbers.lock().unwrap().contains_key(&key));
-        assert!(state.active_user_turn.lock().unwrap().is_none());
+        assert!(state.active_user_turn.lock().unwrap().call.is_none());
         let _ = fs::remove_dir_all(dir);
     }
 

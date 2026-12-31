@@ -169,7 +169,8 @@ function paintedIn(panel, { picture, place }, ...spots) {
   }, { picture, place, spots });
 }
 
-describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set XDIVE_PLAYWRIGHT_FROM to a package.json that resolves playwright-core' }, () => {
+// Keep enough time for each page to load even on a busy machine.
+describe('Drawing on your screen', { concurrency: 4, skip: !chromium && 'set XDIVE_PLAYWRIGHT_FROM to a package.json that resolves playwright-core' }, () => {
   before(async () => {
     browser = await chromium.launch();
   });

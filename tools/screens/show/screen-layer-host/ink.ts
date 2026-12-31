@@ -11,6 +11,10 @@ import { el } from './parts.ts';
 export interface Stroke {
   /** Another one as soon as it looks different. */
   key: string;
+  scale?: number;
+  angle?: number;
+  offset?: [number,number];
+  cuts?: Stroke[];
   /** The ways of the brush: one for a line, and one more for the head of an arrow. */
   ways: ReadonlyArray<readonly Touch[]>;
   width: number;
@@ -96,12 +100,22 @@ function cut(from: ImageData, left: number, top: number, { width, height }: Plac
  * Lays what was touched on a picture, in its colour, or takes it away there. `over`: what the picture was before.
  * The colours are mixed here: Safari draws late, and when lines come in a row from one canvas, it draws the last one for all of them.
  */
-export function lay(into: CanvasRenderingContext2D, area: Area, colour: Colour, brush: Brush, scale: number, within: Place, { rubs, shows = 1, over }: { rubs?: boolean; shows?: number; over?: ImageData | null } = {}): void {
+export function lay(into: CanvasRenderingContext2D, area: Area, colour: Colour, brush: Brush, scale: number, within: Place, { rubs, shows = 1, over, offset, cuts, scale:size, angle }: { scale?:number; angle?:number; offset?: Stroke["offset"]; cuts?: Stroke[]; rubs?: boolean; shows?: number; over?: ImageData | null } = {}): void {
   const [left, top] = [area.left - within.left, area.top - within.top];
   const there = over ? cut(over, left, top, area) : into.getImageData(left, top, area.width, area.height);
   const { data } = there;
   const news = new Uint8ClampedArray(data.length);
-  colourIn(area, colour, brush, scale, news);
+  const paper = offset ? {...area, left:area.left-offset[0]*scale, top:area.top-offset[1]*scale} : area;
+  colourIn(paper, colour, brush, scale*(size ?? 1), news, null, angle);
+  for (const cut of cuts ?? []) {
+    if (!meets(area,placeOf(cut,scale))) continue;
+    const mask = {...area, touched:new Uint8Array(area.touched.length)};
+    for (const way of cut.ways) pressAll(mask,bigger(follow(way,cut.width,cut.brush,'closed').dabs,scale),cut.brush,scale);
+    const pixels = new Uint8ClampedArray(data.length);
+    const [dx,dy] = cut.offset ?? [0,0];
+    colourIn({...mask,left:mask.left-dx*scale,top:mask.top-dy*scale},cut.colour,cut.brush,scale,pixels);
+    for (let i=3;i<news.length;i+=4) news[i] = news[i]! * (1-pixels[i]! / 255);
+  }
   for (let at = 3; at < data.length; at += 4) {
     if (news[at] === 0) continue;
     const more = (news[at]! / 255) * shows;
@@ -199,14 +213,17 @@ export class Ink {
     this.show(picked.size ? strokes.filter(s => !picked.has(s)) : strokes);
     while (this.jobs.length) this.jobs.shift()!();
     if (!view || !picked.size) return;
-    const {scale} = view, within = inDots(view);
-    const bounds = inside([...picked].map(s => placeOf(s,scale)).reduce(around),within);
+    const {scale} = view;
+    // The same picture crosses the seam. Include paint just beyond this display too.
+    const whole = [...picked].map(s => placeOf(s,scale)).reduce(around);
+    const bounds = whole.width*whole.height <= 16777216 && Math.max(whole.width,whole.height)<=16384
+      ? whole : inside(whole,inDots(view));
     if (!bounds.width || !bounds.height) return;
     const canvas = el('canvas','',{width:bounds.width,height:bounds.height});
     const ctx = pen(canvas);
     Object.assign(canvas.style,{position:'absolute',left:bounds.left/scale+'px',top:bounds.top/scale+'px',
       width:bounds.width/scale+'px',height:bounds.height/scale+'px'});
-    for (const stroke of strokes) if (picked.has(stroke) || stroke.rubs && meets(bounds,placeOf(stroke,scale))) {
+    for (const stroke of strokes) if (picked.has(stroke)) {
       paint(ctx,stroke,scale,bounds);
     }
     layer.prepend(canvas);

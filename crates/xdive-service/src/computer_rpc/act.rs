@@ -9,7 +9,6 @@ use super::{
     client, held_by_the_person, make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, HOW_THE_PERSON_ENDS_IT, MAY_NOT_LOOK, NEXT_CMD_SEQ,
     ONLY_THE_PERSON_ALLOWS_DRIVE,
 };
-use crate::action_ladder::{load_ladder_config, resolve_ladder};
 use crate::element_store::{AxElementRecord, AxSnapshotTable};
 use crate::look_up::{is_nameless, is_written_in, quoted, said, takes_a_press, things_at, For};
 use crate::state::{now_unix_ms, ServiceError, ServiceState};
@@ -135,7 +134,8 @@ impl HeldKey {
     }
 }
 
-struct Call<'a> {
+pub(super) struct Call<'a> {
+    turn: &'a crate::state::ActionTurn,
     hub: &'a ComputerRpcHub,
     state: &'a ServiceState,
     req: &'a Map<String, Value>,
@@ -157,6 +157,7 @@ struct Call<'a> {
     attempts: Vec<AttemptReceipt>,
     fallbacks: Vec<Value>,
     via: String,
+    executed: Option<String>,
     landed: bool,
     seen: Value,
 }
@@ -164,6 +165,10 @@ struct Call<'a> {
 impl ComputerRpcHub {
     /// `act`: `{lines, expected_text?, expected_role?, detailed?, marks_by?}`. The answer has one line for each line.
     pub fn op_act(&self, state: &ServiceState, req: &Map<String, Value>) -> Result<Value, ServiceError> {
+        self.act_on_turn(state, req, &state.action_turn(None, None))
+    }
+
+    pub(crate) fn act_on_turn(&self, state: &ServiceState, req: &Map<String, Value>, turn: &crate::state::ActionTurn) -> Result<Value, ServiceError> {
         let lines = lines(req);
         if lines.is_empty() {
             return Err(ServiceError::BadRequest("Give at least one line in lines, like click \"Send\".".to_string()));
@@ -186,7 +191,7 @@ impl ComputerRpcHub {
         if let Some(stuck) = self.paused(&who).filter(|_| !is_harmless) {
             return Ok(stuck);
         }
-        let mut call = self.begin(state, req, is_harmless)?;
+        let mut call = self.begin(state, req, is_harmless, turn)?;
         let mut results: Vec<String> = Vec::with_capacity(lines.len());
         let mut all_ok = true;
         for (at, (line, read)) in lines.iter().zip(read).enumerate() {
@@ -227,13 +232,12 @@ impl ComputerRpcHub {
         if !yes(req, "detailed") && text(req, "expected_text").is_none() {
             return Ok(json!(results));
         }
-        let ladder = resolve_ladder(&load_ladder_config(), &lines.join("; "), call.apps.first().map(String::as_str), text(req, "domain"), None, &[]);
         let (strikes, limit) = self.strikes(&who);
         Ok(json!({
             "ok": all_ok,
             "landed": all_ok && call.landed,
             "via": call.via,
-            "executed_rung_id": ladder.selected_rung_id,
+            "executed_rung_id": call.executed,
             "used_fallback_to_screen": call.attempts.iter().any(|tried| !tried.structured && tried.ok),
             "fallback_reasons": call.fallbacks,
             "verified": call.seen["verified"],
@@ -250,7 +254,7 @@ impl ComputerRpcHub {
         }))
     }
 
-    fn begin<'a>(&'a self, state: &'a ServiceState, req: &'a Map<String, Value>, is_harmless: bool) -> Result<Call<'a>, ServiceError> {
+    fn begin<'a>(&'a self, state: &'a ServiceState, req: &'a Map<String, Value>, is_harmless: bool, turn: &'a crate::state::ActionTurn) -> Result<Call<'a>, ServiceError> {
         self.remember_before(); // what `check` compares with
         self.live.look(); // whoever does something looks at what it does
         let frame_seq = self.picture_number();
@@ -269,6 +273,7 @@ impl ComputerRpcHub {
         // Only Drive can send unnamed keys to the app in front.
         let apps = g.target_app.iter().chain(g.frontmost_app.iter().filter(|_| g.mode == "drive"));
         Ok(Call {
+            turn,
             hub: self,
             state,
             req,
@@ -287,20 +292,40 @@ impl ComputerRpcHub {
             attempts: Vec::new(),
             fallbacks: Vec::new(),
             via: "os_ax".to_string(),
+            executed: None,
             landed: true,
             seen: Value::Null,
         })
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_ENQUEUE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 impl Call<'_> {
+    pub(super) fn check_session(&self, session: Option<&str>) -> Result<(), ServiceError> {
+        if let Some(why) = self.stopped.get() { return Err(ServiceError::Forbidden(why.to_string())); }
+        if session != Some(self.session.as_str()) { return Err(ServiceError::Forbidden(MAY_NOT_LOOK.into())); }
+        Ok(())
+    }
+
+    pub(super) fn enqueue(&self, send: impl FnOnce() -> bool) -> Result<bool, ServiceError> {
+        #[cfg(test)]
+        if let Some(before) = BEFORE_ENQUEUE.take() { before(); }
+        self.state.with_action(self.turn, send)
+    }
+
     fn tell(&self, what: &str, data: Value) -> bool {
         self.tx.send(make_rpc_envelope(what, Some(&self.session), data)).is_ok()
     }
 
     fn line(&mut self, line: &Line, is_last: bool) -> Result<Did, ServiceError> {
         if line.verb == "say" {
-            self.tell("say", json!({ "text": line.text }));
+            let g = self.hub.lock();
+            self.check_session(g.active_session.as_ref().map(|app| app.session_id.as_str()))?;
+            self.enqueue(|| self.tell("say", json!({ "text": line.text })))?;
             return Ok(Did::ok("ok".to_string()));
         }
         let (mut tries, mut looks) = (self.policy.stale_target_retry_limit + 1, 0);
@@ -335,7 +360,7 @@ impl Call<'_> {
                     return Ok(refused);
                 }
             }
-            match self.hand_over(line, &aim, &id, is_last) {
+            match self.hand_over(line, &aim, &id, is_last)? {
                 // It changed between the look and the press. Look again, once.
                 Did { failed: Some(why), .. } if why == "stale_target" && tries > 1 && !line.on.is_empty() => {
                     tries -= 1;
@@ -631,7 +656,7 @@ impl Call<'_> {
     }
 
     /// Gives it to the app and waits until it is done.
-    fn hand_over(&mut self, line: &Line, aim: &Aim, id: &str, is_last: bool) -> Did {
+    fn hand_over(&mut self, line: &Line, aim: &Aim, id: &str, is_last: bool) -> Result<Did, ServiceError> {
         let expected = text(self.req, "expected_text").filter(|_| is_last);
         let number = |key: &str| self.req.get(key).and_then(Value::as_u64);
         let verify_ms = number("verify_timeout_ms").unwrap_or(self.hub.escalation_policy().verify_timeout_ms).min(15_000);
@@ -662,7 +687,7 @@ impl Call<'_> {
         let start = Instant::now();
         let waits = if line.verb == "wait" { line.more.parse().unwrap_or(0) } else { 0 };
         let ms = number("timeout_ms").unwrap_or(MS_FOR_A_LINE).clamp(50, 30_000) + waits + if expected.is_some() { verify_ms } else { 0 };
-        let answer = self.hub.ask_app(client(self.req), "computer.commands", id, json!({ "cmds": [command] }), Duration::from_millis(ms));
+        let answer = self.hub.ask_app_on_turn(client(self.req), "computer.commands", id, json!({ "cmds": [command] }), Duration::from_millis(ms), Some(self))?;
 
         let of = |key: &str| if answer[key].is_null() { answer["observed"][key].clone() } else { answer[key].clone() };
         if expected.is_some() {
@@ -675,7 +700,7 @@ impl Call<'_> {
             _ => went_to(line, aim.on.first(), &answer["observed"], is_sent, &self.policy),
         };
         if let Some(why) = self.stopped.get().filter(|_| answer["ok"] != true) {
-            return Did::not(why.to_string());
+            return Ok(Did::not(why.to_string()));
         }
         if answer["error"] == NEEDS_A_LOOK {
             self.held_back = Some(HeldKey::read(id, &answer["observed"]));
@@ -700,15 +725,20 @@ impl Call<'_> {
             (true, Some(_)) => Did::ok(format!("ok{on}; verified")),
             (true, None) => Did::ok(format!("ok{on}")),
         };
+        // Target lookup and execution can differ. Only the app knows which route ran.
+        let route = answer["observed"]["via"].as_str().or_else(|| answer["via"].as_str());
+        if is_sent && did.ok && self.landed {
+            self.executed = route.map(String::from);
+        }
         self.attempts.push(AttemptReceipt {
-            tier_or_rung: if aim.handle.is_some() { "os_ax" } else { "screen_pixel" }.to_string(),
-            structured: aim.handle.is_some(),
+            tier_or_rung: route.unwrap_or("unknown").to_string(),
+            structured: !matches!(route, Some("hid-events" | "pid-events")) || aim.place.is_none(),
             ok: did.ok && self.landed,
             duration_ms: start.elapsed().as_secs_f64() * 1000.0,
             cost_usd: 0.0,
             reason: did.failed.clone(),
         });
-        did
+        Ok(did)
     }
 }
 

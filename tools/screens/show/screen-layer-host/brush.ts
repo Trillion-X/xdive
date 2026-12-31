@@ -286,12 +286,13 @@ function table(brush: Brush): Uint8Array {
  * The colour that stays on the paper, as dots of a picture. `scale`: dots of the picture for one point. `and`: the end of the line that
  * may still change, in the same area.
  */
-export function colourIn(area: Area, colour: Colour, brush: Brush, scale: number, into: Uint8ClampedArray, and?: Area | null): void {
+export function colourIn(area: Area, colour: Colour, brush: Brush, scale: number, into: Uint8ClampedArray, and?: Area | null, angle=0): void {
   const { left, top, width, height, touched } = area;
   const bumps = paper();
   const stays = table(brush);
   const [red, green, blue] = colour;
   const step = DOTS / scale;
+  const a=Math.cos(angle*Math.PI/180)*step, b=Math.sin(angle*Math.PI/180)*step;
   for (let y = 0; y < height; y += 1) {
     const row = (Math.floor((y + top) * step) & (PAPER - 1)) * PAPER;
     for (let x = 0; x < width; x += 1) {
@@ -305,7 +306,9 @@ export function colourIn(area: Area, colour: Colour, brush: Brush, scale: number
       into[dot] = red;
       into[dot + 1] = green;
       into[dot + 2] = blue;
-      into[dot + 3] = touch === 0 ? 0 : stays[touch * 256 + bumps[row + (Math.floor((x + left) * step) & (PAPER - 1))]!]!;
+      const grain=angle ? (Math.floor((y+top)*a-(x+left)*b) & (PAPER-1))*PAPER +
+        (Math.floor((x+left)*a+(y+top)*b) & (PAPER-1)) : row + (Math.floor((x + left) * step) & (PAPER - 1));
+      into[dot + 3] = touch === 0 ? 0 : stays[touch * 256 + bumps[grain]!]!;
     }
   }
 }

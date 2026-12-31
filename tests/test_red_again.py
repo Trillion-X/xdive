@@ -67,6 +67,7 @@ class App:
             "HOME": str(self.folder / "home"),
             "GITHUB_STEP_SUMMARY": str(self.summary),
             "RED_AGAIN": "1",
+            "CRASH_WAIT": "0",
             **extra,
         }
         script = str(self.folder / "app" / "scripts" / "test.sh")
@@ -220,6 +221,30 @@ failed: try await drawn(1, within: 30) == 1
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.endswith("green alone: 4\n\n" + "".join(f"    {name}\n" for name in names))
+
+
+def test_a_run_that_crashed_says_why_and_where(app):
+    reports = app.folder / "home" / "Library" / "Logs" / "DiagnosticReports"
+    reports.mkdir(parents=True)
+    told = {
+        "exception": {"type": "EXC_BREAKPOINT"},
+        "asi": {"libswiftCore.dylib": ["Index out of range"]},
+        "faultingThread": 1,
+        "threads": [
+            {"frames": [{"symbol": "resting"}]},
+            {"frames": [{"symbol": "putAway()", "sourceFile": "Shelf.swift", "sourceLine": 12}]},
+        ],
+    }
+    (reports / "swiftpm-testing-helper-1.ips").write_text("{}\n" + json.dumps(told))
+    done = app.run("◇ Test somethingIsPutAway() started.")
+    assert done.returncode == 1
+    assert "Index out of range" in done.stdout and "putAway() Shelf.swift:12" in done.stdout
+    assert "resting" not in done.stdout
+
+
+def test_a_run_that_ended_early_without_a_report_says_so(app):
+    done = app.run("◇ Test somethingIsPutAway() started.")
+    assert done.returncode == 1 and "macOS wrote no crash report." in done.stdout
 
 
 def test_without_red_again_nothing_changes(app):

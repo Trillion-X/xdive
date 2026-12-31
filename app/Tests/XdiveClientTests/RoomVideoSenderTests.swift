@@ -19,7 +19,7 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
     private(set) var stops = 0
     private(set) var ends: [@Sendable (String) -> Void] = []
     /// Where the pictures of the newest recording go.
-    private(set) var gives: (@Sendable (CVPixelBuffer) -> Void)?
+    private(set) var gives: (@Sendable (CVPixelBuffer, UInt64) -> Void)?
     var windows: [ActorSurfaceWindowCandidate] = []
     /// Without Accessibility nobody can say where a password is. And macOS may give no recording.
     var hidesPasswords = true, givesNone = false
@@ -37,7 +37,7 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
         candidate: ActorSurfaceWindowCandidate,
         maxEdgePx: Int,
         maxFPS: Int,
-        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
         lock.lock()
@@ -54,7 +54,7 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
         maxEdgePx: Int,
         maxFPS: Int,
         keepOut: ScreenKeepOutInputs,
-        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
         lock.lock()
@@ -490,7 +490,7 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
         let isHidden = await withCheckedContinuation { done in its = sender.mask.cover(place, within: 20) { done.resume(returning: $0) } }
         return (its, isHidden)
     }
-    capture.gives?(SafePicturesTests.picture())
+    capture.gives?(SafePicturesTests.picture(), DispatchTime.now().uptimeNanoseconds)
     let first = await cover()
     #expect(first.1 && !isBlack(), "the recording sees to it as long as there is one")
     capture.givesNone = true
@@ -504,7 +504,7 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     capture.givesNone = false
     let then = capture.displayStarts
     #expect(await roomSettles { capture.displayStarts > then })
-    capture.gives?(SafePicturesTests.picture())
+    capture.gives?(SafePicturesTests.picture(), DispatchTime.now().uptimeNanoseconds)
     #expect(!isBlack())
     let third = await cover()
     #expect(third.1 && !isBlack())

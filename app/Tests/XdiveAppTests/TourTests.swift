@@ -694,7 +694,11 @@ import Testing
         settings.setContentSize(NSSize(width: 820, height: 900))
         let card = NSWindow(contentViewController: AppWindows.host(Self.controls) { PopoverView(state: state).controlsHoverPopoverView.frame(width: 300) })
         for window in [panel, card, settings] { window.isReleasedWhenClosed = false }
-        card.setFrameOrigin(NSPoint(x: 100, y: 100))  // whole on the screen
+        // Whole on the screen, also on a small one: what lies outside it doesn't count as there.
+        card.setFrameOrigin(NSPoint(x: 100, y: 100))
+        /// The menu hangs from the top. It grows while its page is laid out, so it is put there again after each look.
+        @MainActor func hang() { panel.setFrameTopLeftPoint(NSPoint(x: 100, y: (NSScreen.screens.first?.visibleFrame.maxY ?? 700) - 8)) }
+        hang()
         let was = (OwnControls.isOpen, OwnControls.isInSight, OwnControls.icon)
         defer { (OwnControls.isOpen, OwnControls.isInSight, OwnControls.icon) = was }
         var controlsAreOpen = true, covered: NSWindow?
@@ -721,6 +725,7 @@ import Testing
             for _ in 0..<100 where !missing.isEmpty {
                 OwnControls.wakes()
                 for window in [panel, card, settings] { try await settle(window, 1) }
+                hang()
                 missing = wanted.subtracting(OwnControls.shown().compactMap { $0.thing.query?.trimmingCharacters(in: .whitespaces) })
             }
             return missing

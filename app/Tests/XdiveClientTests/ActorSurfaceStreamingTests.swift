@@ -197,7 +197,11 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
 
     @Test func coreGraphicsVirtualDisplayRuntimeClassesAreDiscoverableWithoutCreatingDisplays() {
         // Pure read-only NSClassFromString availability check — creates 0 displays, steals 0 focus.
-        #expect(CoreGraphicsVirtualDisplayBackend.shared.isAvailable == AIDesktops.areOn)
+        let hasClasses = NSClassFromString("CGVirtualDisplay") != nil
+            && NSClassFromString("CGVirtualDisplayDescriptor") != nil
+            && NSClassFromString("CGVirtualDisplaySettings") != nil
+            && NSClassFromString("CGVirtualDisplayMode") != nil
+        #expect(CoreGraphicsVirtualDisplayBackend.shared.isAvailable == (AIDesktops.areOn && hasClasses))
     }
 
     @Test func windowMatcherBatchDisambiguatesMultipleActorsAndHonorsPinsWithoutStealingWindows() {

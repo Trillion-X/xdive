@@ -18,9 +18,9 @@ import struct XdiveRoomKit.RoomPersonKey
         let hidesPasswords = true
         func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] { [] }
         func startWindowBufferStream(actorID: String, candidate: ActorSurfaceWindowCandidate, maxEdgePx: Int, maxFPS: Int,
-                                     onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? { nil }
+                                     onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? { nil }
         func startDisplayBufferStream(actorID: String, displayID: CGDirectDisplayID, label: String, maxEdgePx: Int, maxFPS: Int, keepOut: ScreenKeepOutInputs,
-                                      onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? {
+                                      onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? {
             ActorSurfaceStreamToken {}
         }
     }

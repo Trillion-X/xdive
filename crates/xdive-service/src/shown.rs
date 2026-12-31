@@ -56,6 +56,16 @@ pub(crate) fn drawing(state: &ServiceState, on: Option<&str>, client: &str) -> R
     Err(ServiceError::NotFound(format!("{why} {next}")))
 }
 
+/// The picture can extend past the sheet it was drawn on.
+pub(crate) fn drawing_place(drawing: &Value) -> &Value {
+    let picture = &drawing["data"]["picture_place"];
+    if ["x", "y", "width", "height"].iter().all(|key| picture[*key].is_number()) {
+        picture
+    } else {
+        drawing
+    }
+}
+
 pub(crate) fn show(state: &ServiceState, req: &Map<String, Value>, client: &str) -> Result<Value, ServiceError> {
     let text = |key: &str| req.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
     let source = text("page").ok_or_else(|| ServiceError::BadRequest(NEED_PAGE.into()))?;
@@ -83,7 +93,7 @@ pub(crate) fn show(state: &ServiceState, req: &Map<String, Value>, client: &str)
     let now = now_iso_utc();
     let stored = crate::screen_items_ops::put_on_board(state, client, &id, |previous| {
         let previous = previous.filter(|item| item["kind"] == "page");
-        let place = previous.unwrap_or(&drawing);
+        let place = previous.unwrap_or_else(|| drawing_place(&drawing));
         // Every drawing it answers, the newest one last. A page takes only these away.
         let mut seen = HashSet::new();
         let mut answers: Vec<_> = previous.and_then(|item| item["data"]["answers"].as_array()).into_iter().flatten()
@@ -96,7 +106,7 @@ pub(crate) fn show(state: &ServiceState, req: &Map<String, Value>, client: &str)
         json!({
             "id": id, "item_id": id, "kind": "page", "made_by": client,
             "x": place["x"], "y": place["y"], "width": place["width"], "height": place["height"],
-            "layer_path": place["layer_path"], "title": text("title").or(previous.and_then(|item| item["title"].as_str())).unwrap_or(""),
+            "layer_path": previous.unwrap_or(&drawing)["layer_path"], "title": text("title").or(previous.and_then(|item| item["title"].as_str())).unwrap_or(""),
             "created_at": previous.and_then(|item| item["created_at"].as_str()).unwrap_or(&now), "updated_at": now,
             "data": {"url": url, "answers": answers, "version": version, "source": source}
         })

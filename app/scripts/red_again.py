@@ -6,10 +6,12 @@ It ends with 0 only when every red test was found again and passed. Otherwise it
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 MOST = 40
@@ -46,13 +48,36 @@ def green_alone(name: str, wanted: str, log: Path) -> bool:
     return code == 0 and re.search(rf"Test {re.escape(name)}{CASES} passed after", said) is not None
 
 
+def crash(log: Path, wait: float) -> str:
+    """What macOS wrote down about the tests' own crash: why, and what the thread was doing. It writes that some seconds later."""
+    reports = Path.home() / "Library" / "Logs" / "DiagnosticReports"
+    since, until = log.stat().st_ctime - 60, time.monotonic() + wait
+    while True:
+        made = [
+            f for f in reports.glob("*.ips") if re.search("xctest|testing-helper", f.name) and f.stat().st_mtime > since
+        ]
+        if made or time.monotonic() > until:
+            break
+        time.sleep(1)
+    if not made:
+        return "macOS wrote no crash report."
+    try:
+        told = json.loads(max(made, key=lambda f: f.stat().st_mtime).read_text(encoding="utf-8").split("\n", 1)[1])
+        frames = told["threads"][told["faultingThread"]]["frames"][:30]
+        why = json.dumps({key: told.get(key) for key in ("exception", "termination", "asi")})
+    except (ValueError, KeyError, IndexError, TypeError) as wrong:
+        return f"The crash report can't be read: {wrong!r}"
+    where = (f"    {f.get('symbol', '?')} {f.get('sourceFile', '')}:{f.get('sourceLine', '')}" for f in frames)
+    return "\n".join([f"It crashed: {why}", *where])
+
+
 def main(log: Path, code: int) -> int:
     said = log.read_text(encoding="utf-8", errors="replace")
     red, end = RED.findall(said), END.findall(said)
     tests = {name: pattern(name) for name, _ in red}
     why = None
     if not end:
-        why = "the run never came to its end."
+        why = "the run never came to its end. " + crash(log, float(os.environ.get("CRASH_WAIT", "30")))
     elif ELSEWHERE.search(said):
         why = "something was red that isn't a Swift Testing test, or a part of the run crashed."
     elif sum(int(issues) for _, issues in red) != sum(map(int, end)):

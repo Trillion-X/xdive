@@ -64,6 +64,7 @@ import { brush, ear, rubber, setLoudness } from './sounds/index.ts';
 import type { Sounds } from './sound.ts';
 import { readBrush, type Colour, type Touch } from './brush.ts';
 import { Drawings } from './drawings.ts';
+import { bounds, turn, type Turn } from './motion.ts';
 import { DrawingHand, awayFrom, type Line } from './hand.ts';
 import { Ink, type Stroke } from './ink.ts';
 import { renderPlacedItemContent, resolveScreenOrBoardKind } from './renderers.ts';
@@ -200,9 +201,35 @@ function boxOf(path: MarkMaterialPath): Box {
   }
   const words = path.text && layout(path);
   const pad = isArea(path) ? 0 : 1;
-  const box: Box = [left, top, right - left + (words?.width ?? pad), bottom - top + (words?.height ?? pad)];
+  let box: Box = [left, top, right - left + (words?.width ?? pad), bottom - top + (words?.height ?? pad)];
+  if (words && (path.scale || path.rotationDeg)) {
+    const pose:Turn={origin:[left,top],scale:path.scale ?? 1,angle:path.rotationDeg ?? 0};
+    box=bounds([0,words.width].flatMap(dx=>[0,words.height].map((dy):Box=>[...turn([left+dx,top+dy],pose),0,0])));
+  }
   boxes.set(path, box);
   return box;
+}
+
+/** Words and highlights keep their original layout as they turn about their first point. */
+function localBox(path:MarkMaterialPath, target:SVGGElement | CanvasRenderingContext2D):Box {
+  if (!path.scale && !path.rotationDeg) return boxOf(path);
+  const {points}=path.coordinateSet;
+  const [x=0,y=0]=points[0]!.values;
+  const scale=path.scale ?? 1, angle=path.rotationDeg ?? 0;
+  if (target instanceof SVGGElement) {
+    target.setAttribute('transform','translate('+x+' '+y+') rotate('+angle+') scale('+scale+') translate('+(-x)+' '+(-y)+')');
+  } else {
+    target.translate(x,y);
+    target.rotate(angle*Math.PI/180);
+    target.scale(scale,scale);
+    target.translate(-x,-y);
+  }
+  if (path.text) {
+    const {width,height}=layout(path);
+    return [x,y,width,height];
+  }
+  const side=(i:number)=>Math.hypot(points[i]!.values[0]!-x,points[i]!.values[1]!-y)/scale;
+  return [x,y,side(1),side(3)];
 }
 
 /** What a line's row says beyond its points: the brush, the sheet it's on, and whether it rubs. */
@@ -322,12 +349,12 @@ export class ScreenLayerHostApp {
   private unwakeFeelSound: (() => void) | null = null;
   private toolbar: DrawingBar;
   private panels: PanelCallbacks;
-  private steps = new Steps();
   private penTip?: { key: string; pointer: string };
   /** Puts the words you are typing on the screen. */
   private finishText: (() => void) | null = null;
   /** The screen under this page. None in a browser, where there is one picture and it starts at 0. */
   private readonly screen?: OwnScreen = typeof window === 'undefined' ? undefined : (window as unknown as { __xdiveScreen?: OwnScreen }).__xdiveScreen;
+  private steps = new Steps(this.screen?.sharedHistory ? (command,key) => this.emit('ink:step',{command,key}) : undefined);
 
   private draftPoints: MarkCoordinatePoint[] = [];
   private activePointerId: number | null = null;
@@ -344,7 +371,7 @@ export class ScreenLayerHostApp {
   private colours = new Map<string, Colour>();
   private spacePressed = false;
   private panDrag: { pointerId: number; lastX: number; lastY: number } | null = null;
-  private moveMarkDrag: { ref: string; broughtBy: [number, number]; startWorldX: number; startWorldY: number; curDx: number; curDy: number } | null = null;
+  private command = false;
   private replayTimer: number | null = null;
   private fadeTimer: number | null = null;
   private lastItemsRenderSig = '';
@@ -650,6 +677,22 @@ export class ScreenLayerHostApp {
 
     this.drawingHand = new DrawingHand({
       ink:this.ink, world:this.worldEl, viewport:this.viewportEl,
+      atRest:() => !this.screen && !this.state.interactive,
+      open:at => { if (this.screen) this.emit('ink:open',at ? {x:at[0],y:at[1]} : {}) },
+      carry:move => { if (this.screen) this.emit('ink:carry',move) },
+      keep:paths => this.keepDrawing(paths),
+      move:(paths,dx,dy,turn) => this.placeDrawing(paths,dx,dy,turn),
+      screens:() => {
+        const {pan_x,pan_y,zoom}=this.state.camera;
+        return this.screen?.all ?? [[-pan_x/zoom,-pan_y/zoom,innerWidth/zoom,innerHeight/zoom]];
+      },
+      select:ref => {
+        this.state.selectedMarkRef = ref;
+        this.state.selectedItemId = null;
+        this.syncItemSelectionClasses();
+        this.renderMarks();
+        this.renderChrome();
+      },
       camera:() => this.state.camera,
       report:(boxes,buttons,focused) => { if (this.screen) this.emit('ink:places',{boxes,buttons,focused}) },
       remove:paths => this.removeDrawing(paths),
@@ -850,7 +893,13 @@ export class ScreenLayerHostApp {
 
   /** Every tool but the arrow does something where you press. */
   private marksWithPress(): boolean {
-    return this.activeTool()?.mode !== 'select-move';
+    const tool=this.activeTool();
+    return tool?.mode !== 'select-move' && !(this.command && tool && isPen(tool));
+  }
+
+  private putPenBack() {
+    this.command = false;
+    if (this.marksWithPress() && !this.drawingHand.busy) this.drawingHand.dismiss();
   }
 
   private sounds: Sounds | null = null;
@@ -871,8 +920,17 @@ export class ScreenLayerHostApp {
   private wireViewportInput(): void {
     // Track Space key for pan + Delete/Backspace to remove selected mark or item
     window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.drawingHand.cancel()) {
+        e.preventDefault();
+        return;
+      }
       // While something is open over the page, the keys belong to that.
       if (this.isEditingInput(e.target) || document.querySelector('dialog[open], [aria-modal="true"]:not([hidden])')) return;
+      if (e.key === 'Meta' && this.state.interactive && !e.repeat) {
+        this.command = true;
+        const point = this.lastPointerClient;
+        if (point && !this.marksWithPress()) this.drawingHand.point(point.x,point.y);
+      }
       if (e.code === 'Space') {
         this.spacePressed = true;
         this.viewportEl.classList.add('is-pan-ready');
@@ -888,7 +946,8 @@ export class ScreenLayerHostApp {
           this.state.selectedItemId = null;
           this.takeOff([], this.state.items.filter((item) => item.id === itemId));
         }
-      } else if (this.state.interactive && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      } else if ((this.state.interactive || (!this.screen && this.drawingHand.overInk && (e.shiftKey ? this.steps.canGoAgain : this.steps.canGoBack)))
+          && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) this.redo();
         else this.undo();
@@ -902,6 +961,7 @@ export class ScreenLayerHostApp {
       }
     });
     window.addEventListener('keyup', (e) => {
+      if (e.key === 'Meta') this.putPenBack();
       if (e.code === 'Space') {
         this.spacePressed = false;
         this.viewportEl.classList.remove('is-pan-ready');
@@ -1080,11 +1140,11 @@ export class ScreenLayerHostApp {
     this.viewportEl.addEventListener('lostpointercapture', (e) => {
       if (this.activePointerId === e.pointerId) this.letGo();
     });
-    onInterruption(() => this.letGo());
+    onInterruption(() => { this.putPenBack(); this.letGo() });
   }
 
   private cancelPointer(): void {
-    if (this.activePointerId === null && !this.panDrag && !this.moveMarkDrag) return;
+    if (this.activePointerId === null && !this.panDrag && !this.drawingHand.busy) return;
     if (this.activePointerId !== null) {
       ear.lift();
       try {
@@ -1096,7 +1156,6 @@ export class ScreenLayerHostApp {
     this.draftPoints = [];
     this.activePointerId = null;
     this.panDrag = null;
-    this.moveMarkDrag = null;
     this.renderDraft();
   }
 
@@ -1221,10 +1280,11 @@ export class ScreenLayerHostApp {
     // The same hand presses again, and nobody said it had let go.
     if (this.activePointerId === e.pointerId) this.letGo();
     // A second finger, or the side of your hand, doesn't end the line you're drawing.
-    if (!this.state.interactive || this.activePointerId !== null || this.panDrag || this.moveMarkDrag) return;
+    if (!this.state.interactive || this.activePointerId !== null || this.panDrag || this.drawingHand.busy) return;
     // What can be pressed is pressed. With a pen you draw over the rest, also over a card.
     if (e.target instanceof Element && e.target.closest(this.marksWithPress() ? PRESSED : `.sl-item-card, ${PRESSED}`)) return;
-    this.drawingHand.dismiss();
+    if (e.metaKey) this.command = true;
+    if (this.marksWithPress() || this.spacePressed) this.drawingHand.dismiss();
     if (this.state.panel) this.open(null);
 
     // Middle-button or Space+left-click => pan camera
@@ -1251,36 +1311,20 @@ export class ScreenLayerHostApp {
       return;
     }
 
-    // Select/Move tool: drag an existing mark (append-only translate_by_ref)
-    if (tool?.mode === 'select-move') {
-      const hitRef = this.drawingHand.hit(e.clientX,e.clientY,18)?.path.ref ?? null;
-      const hitPath = hitRef ? this.visibleMaterial().paths.find((p) => p.ref === hitRef) : undefined;
-      const isCover = Boolean(hitPath?.operation.raw.cover);
-      if (e.shiftKey && hitRef && this.state.selectedMarkRef && !isCover
-          && !this.family(this.state.selectedMarkRef).some((p) => p.operation.raw.cover)) {
-        this.edit([...this.family(this.state.selectedMarkRef), ...this.family(hitRef)], {group: uid('group')});
+    if (!this.marksWithPress()) {
+      const hit = this.drawingHand.hit(e.clientX,e.clientY,18)?.path;
+      if (e.shiftKey && hit && this.state.selectedMarkRef && ![...this.family(this.state.selectedMarkRef), ...this.family(hit.ref)].some(p => p.operation.raw.cover)) {
+        this.edit([...this.family(this.state.selectedMarkRef), ...this.family(hit.ref)], {group: uid('group')});
       }
-      this.state.selectedMarkRef = hitRef;
-      this.state.selectedItemId = null;
-      if (hitRef && !isCover) {
-        if (!this.isLayerLocked(hitPath?.layerPath)) {
-          this.moveMarkDrag = {
-            ref: hitRef,
-            broughtBy: hitPath?.broughtBy ?? [0, 0],
-            startWorldX: pt.values[0]!,
-            startWorldY: pt.values[1]!,
-            curDx: 0,
-            curDy: 0,
-          };
-          try {
-            this.viewportEl.setPointerCapture?.(e.pointerId);
-          } catch {
-            // ignore
-          }
-        }
+      if (hit && this.drawingHand.pick(e,hit.ref)) {
+        try { this.viewportEl.setPointerCapture(e.pointerId) } catch { /* already up */ }
+      } else {
+        this.state.selectedMarkRef = hit?.ref ?? null;
+        this.state.selectedItemId = null;
+        this.syncItemSelectionClasses();
+        this.renderMarks();
+        this.renderChrome();
       }
-      this.syncItemSelectionClasses();
-      this.renderMarks();
       return;
     }
 
@@ -1304,7 +1348,7 @@ export class ScreenLayerHostApp {
 
   private handlePointerMove(e: PointerEvent): void {
     if (this.state.interactive && !this.marksWithPress() && !this.finishText && !e.buttons &&
-        this.activePointerId === null && !this.moveMarkDrag && !this.panDrag) this.drawingHand.point(e.clientX,e.clientY);
+        this.activePointerId === null && !this.drawingHand.busy && !this.panDrag) this.drawingHand.point(e.clientX,e.clientY);
     if (this.panDrag && e.pointerId === this.panDrag.pointerId) {
       const dx = e.clientX - this.panDrag.lastX;
       const dy = e.clientY - this.panDrag.lastY;
@@ -1312,14 +1356,6 @@ export class ScreenLayerHostApp {
       this.panDrag.lastY = e.clientY;
       this.state.camera = panCamera(this.state.camera, dx, dy);
       this.applyCameraTransform();
-      return;
-    }
-
-    if (this.moveMarkDrag) {
-      const pt = this.worldPointFromPointer(e);
-      this.moveMarkDrag.curDx = pt.values[0]! - this.moveMarkDrag.startWorldX;
-      this.moveMarkDrag.curDy = pt.values[1]! - this.moveMarkDrag.startWorldY;
-      this.renderMarks();
       return;
     }
 
@@ -1339,7 +1375,7 @@ export class ScreenLayerHostApp {
       // ignore
     }
 
-    if (this.panDrag ? e.pointerId === this.panDrag.pointerId : this.moveMarkDrag || this.activePointerId === e.pointerId) this.letGo(this.touches(e));
+    if (this.panDrag ? e.pointerId === this.panDrag.pointerId : this.activePointerId === e.pointerId) this.letGo(this.touches(e));
   }
 
   /** The hand is gone. What it drew or moved until then stays. */
@@ -1347,18 +1383,6 @@ export class ScreenLayerHostApp {
     if (this.panDrag) {
       this.panDrag = null;
       this.emit('camera:change', { camera: { ...this.state.camera } });
-      return;
-    }
-
-    if (this.moveMarkDrag) {
-      const { ref, broughtBy, curDx, curDy } = this.moveMarkDrag;
-      this.moveMarkDrag = null;
-      if (Math.hypot(curDx, curDy) > 0.5) {
-        const [dx, dy] = [broughtBy[0] + curDx, broughtBy[1] + curDy];
-        this.moveLines(this.family(ref), dx, dy);
-      } else {
-        this.renderMarks();
-      }
       return;
     }
 
@@ -1469,6 +1493,43 @@ export class ScreenLayerHostApp {
         if (restorable.length > 0) this.change({ show_refs: restorable });
       },
     });
+  }
+
+  /** Finish a passing mark under its own name before the next frame can fade it out. */
+  private keepDrawing(paths: MarkMaterialPath[]) {
+    if (!paths.some(p=>p.operation.raw.transient)) return;
+    const ids = new Set<string>();
+    const ops = new Map(this.state.operations.map(op=>[op.id,op]));
+    for (const {operation:{id,raw}} of paths) {
+      if (ids.has(id) || !raw.transient) continue;
+      const {transient,part,alpha,...saved} = raw;
+      if (this.appendOperation(saved,false,ops)) ids.add(id);
+    }
+    if (!ids.size) return;
+    this.state.operations = [...ops.values()];
+    for (const id of ids) this.moving.delete(id);
+    this.emit('ink:taken',{ids:[...ids],batches:[]});
+  }
+
+  private placeDrawing(paths: (MarkMaterialPath & {broughtBy?: [number,number]})[], dx:number, dy:number, pose?:Turn) {
+    const group = paths[0]?.group ?? uid('group');
+    const apply = (back:boolean) => {
+      const translate_by_ref:Record<string,number[]> = {}, transform_by_ref:Record<string,unknown> = {};
+      const edit_by_ref:Record<string,unknown> = {};
+      for (const p of paths) {
+        const [x,y] = p.broughtBy ?? [0,0], sign = back ? -1 : 1;
+        translate_by_ref[p.ref] = [sign*(dx+x),sign*(dy+y)];
+        edit_by_ref[p.ref] = {group:back ? p.group ?? null : group};
+        if (pose) {
+          const [u,v] = pose.origin;
+          transform_by_ref[p.ref] = {scale:back ? 1/pose.scale : pose.scale, rotation_deg:sign*pose.angle,
+            origin:back ? [u-x,v-y] : [u+dx,v+dy]};
+        }
+      }
+      this.change({translate_by_ref,edit_by_ref,...(pose ? {transform_by_ref} : {})},'tool:select-move');
+    };
+    this.steps.take({again:()=>apply(false), back:()=>apply(true)});
+    this.renderChrome();
   }
 
   private moveLines(paths: MarkMaterialPath[], dx: number, dy: number, actor = this.state.actor, steps = this.steps): void {
@@ -1744,7 +1805,8 @@ export class ScreenLayerHostApp {
         const [dx, dy] = this.broughtBy(path.madeBy, boxOf(path));
         if (dx === 0 && dy === 0) return path;
         const points = path.coordinateSet.points.map((point) => ({ ...point, values: [(point.values[0] ?? 0) + dx, (point.values[1] ?? 0) + dy, ...point.values.slice(2)] }));
-        return { ...path, coordinateSet: { ...path.coordinateSet, points }, broughtBy: [dx, dy] };
+        return { ...path, coordinateSet: { ...path.coordinateSet, points }, broughtBy: [dx, dy],
+          offset:[(path.offset?.[0] ?? 0)+dx,(path.offset?.[1] ?? 0)+dy] };
       }),
     };
   }
@@ -1957,7 +2019,7 @@ export class ScreenLayerHostApp {
     const paths = this.linesHere().filter(p => !bodyOf(p).rubs && this.showsAs(p) > 0 && (p.operation.raw.part ?? 1) === 1);
     if (action === 'read') return paths.map(p => ({
       ref: p.ref, by: p.madeBy, layer: p.layerPath, group: p.group, box: boxOf(p),
-      color: colourOf(p.style ?? undefined), width: p.text?.fontSize ?? p.style?.strokeWidth, text: p.text?.content,
+      color: colourOf(p.style ?? undefined), width: p.text ? (p.text.fontSize ?? 28)*(p.scale ?? 1) : p.style?.strokeWidth, text: p.text?.content,
     }));
     const hand = this.history(by);
     if (action === 'undo') return hand.back();
@@ -2024,7 +2086,8 @@ export class ScreenLayerHostApp {
     for (const path of material.paths) {
       const op = path.operation;
       if (!op.raw.maker_name || (op.raw.transient && !this.stopped.has(op.id)) || hidden.has(op.id)) continue;
-      if (by && op.madeBy !== by || ids.length && !ids.includes(op.id)) continue;
+      // An unnamed clear comes from Escape. A cover stays until somebody explicitly takes it off.
+      if ((!by && op.raw.cover) || (by && op.madeBy !== by) || (ids.length && !ids.includes(op.id))) continue;
       const [x,y,w,h] = boxOf(path);
       if (area && !meet(area,[x+w/2,y+h/2,1,1])) continue;
       marks.add(op.id);
@@ -2069,12 +2132,29 @@ export class ScreenLayerHostApp {
       if (row.layer && !this.layerByPath(row.layer)) continue;
       const path = old?.layerPath ?? row.layer ?? '/workspace/pen/' + encodeURIComponent(row.by);
       if (this.isLayerLocked(path) && !old) continue;
+      const body = row.lines ? penBody(row) : undefined;
+      if (body && row.on && !row.cover) {
+        if (old) body.effects = old.body.effects;
+        else {
+          const pose = this.drawings.replyPose(row.on,row.picture_pose);
+          if (pose) {
+            const {offset,group,...transform} = pose;
+            const refs = body.coordinate_sets.map((_,i) => row.id+':set:'+i);
+            const shift = turn(offset,{origin:[0,0],scale:1/transform.scale,angle:-transform.rotation_deg});
+            body.effects = {
+              translate_by_ref: Object.fromEntries(refs.map(ref => [ref,shift])),
+              transform_by_ref: Object.fromEntries(refs.map(ref => [ref,transform])),
+              ...(group ? { edit_by_ref: Object.fromEntries(refs.map(ref => [ref,{group}])) } : {}),
+            };
+          }
+        }
+      }
       const raw = {
         sequence: old?.sequence ?? ++this.seq, id: row.id, target: old?.target ?? this.state.target,
-        batch: row.batch ?? old?.raw.batch, cover: row.cover ?? old?.raw.cover,
+        batch: row.batch ?? old?.raw.batch, cover: row.cover ?? old?.raw.cover, follows: row.follows ?? old?.raw.follows,
         made_by: row.by, maker_name: row.name ?? old?.raw.maker_name, layer_path: path, tool_ref: 'tool:draw',
         created_at: old?.createdAt ?? new Date().toISOString(),
-        body: row.lines ? penBody(row) : old!.body.raw,
+        body: body ?? old!.body.raw,
       };
       if (row.save) {
         changed = this.draw(raw, ops, mirror) || changed;
@@ -3153,9 +3233,8 @@ export class ScreenLayerHostApp {
   private renderMarks(): void {
     this.moving.clear();
     const groups: {path:MarkMaterialPath; group:SVGGElement}[] = [];
-    let selected: [MarkMaterialPath, [number, number]] | undefined;
+    let selected: MarkMaterialPath | undefined;
     const lines: Line[] = [];
-    const dragging = new Set(this.moveMarkDrag ? this.family(this.moveMarkDrag.ref).map(p => p.ref) : []);
     const strokes: Stroke[] = [];
     for (const path of this.visibleMaterial().paths) {
       if (path.mediaAnchor && path.mediaAnchor.media_ref in this.state.mediaPlaybackByRef) {
@@ -3164,13 +3243,11 @@ export class ScreenLayerHostApp {
         const dur = Number(path.mediaAnchor.duration_ms ?? 3000);
         if (curT < start || curT > start + dur) continue;
       }
-      const by: [number, number] = this.moveMarkDrag && dragging.has(path.ref) ? [this.moveMarkDrag.curDx, this.moveMarkDrag.curDy] : [0, 0];
-      if (this.state.interactive && path.ref === this.state.selectedMarkRef) selected = [path, by];
-      const stroke = this.strokeOf(path, by);
-      // An eraser before the first paint has nothing to take.
-      if (stroke && (strokes.length > 0 || !stroke.rubs)) strokes.push(stroke);
+      if (this.state.interactive && path.ref === this.state.selectedMarkRef) selected = path;
+      const stroke = this.strokeOf(path);
+      if (stroke && !stroke.rubs) strokes.push(stroke);
       if (!bodyOf(path).rubs) {
-        const group = this.groupOf(path, by, Boolean(stroke));
+        const group = this.groupOf(path, Boolean(stroke));
         groups.push({path,group});
         if (path.operation.raw.transient) {
           const parts = this.moving.get(path.operation.id) ?? [];
@@ -3198,16 +3275,16 @@ export class ScreenLayerHostApp {
     }
     // Keep selection chrome outside the measured ink, including after a display disappears.
     if (selected) {
-      const [path, [dx,dy]] = selected;
-      const [x,y,w,h] = boxOf(path);
+      const [x,y,w,h] = boxOf(selected);
       const focus = document.createElementNS(SVG_NS, 'rect');
-      for (const [key,value] of Object.entries({x:x+dx-6,y:y+dy-6,width:w+12,height:h+12,rx:6,fill:'none',stroke:'var(--border-focus)', 'stroke-width':1.5,'stroke-dasharray':'5 4'})) {
+      for (const [key,value] of Object.entries({x:x-6,y:y-6,width:w+12,height:h+12,rx:6,fill:'none',stroke:'var(--border-focus)', 'stroke-width':1.5,'stroke-dasharray':'5 4'})) {
         focus.setAttribute(key, String(value));
       }
+      focus.classList.add('sl-ink-focus');
       this.marksSvgEl.insertBefore(focus, this.draftGroupEl);
     }
 
-    this.drawingHand.update(lines,strokes);
+    this.drawingHand.update(lines,strokes,selected?.ref);
   }
 
   private showsAs(path: MarkMaterialPath): number {
@@ -3226,7 +3303,25 @@ export class ScreenLayerHostApp {
     const colour = rubs ? ([0, 0, 0] as const) : this.rgb(colourOf(path.style ?? undefined));
     const width = path.style?.strokeWidth ?? 20;
     const shows = this.showsAs(path);
-    const key = [path.ref, ...colour, width, shows, points.length, first[0]! + dx, first[1]! + dy, last[0]! + dx, last[1]! + dy].join(' ');
+    const cuts = path.cuts?.flatMap(({rub,offset,scale,angle}) => {
+      const factor=(path.scale ?? 1)/(scale ?? 1), rotation=(path.rotationDeg ?? 0)-(angle ?? 0);
+      if (factor!==1 || rotation) {
+        const [a,b]=offset ?? [0,0], [u,v]=path.offset ?? [0,0];
+        const pose:Turn={origin:[0,0],scale:factor,angle:rotation};
+        const points=rub.coordinateSet.points.map(p=>{
+          const [x,y]=turn([p.values[0]!-a,p.values[1]!-b],pose);
+          return {...p,values:[x+u,y+v]};
+        });
+        return this.strokeOf({...rub,coordinateSet:{...rub.coordinateSet,points},scale:factor,rotationDeg:rotation,
+          style:{...rub.style!,strokeWidth:(rub.style?.strokeWidth ?? 20)*factor}}) ?? [];
+      }
+      const x = (path.offset?.[0] ?? 0) - (offset?.[0] ?? 0), y = (path.offset?.[1] ?? 0) - (offset?.[1] ?? 0);
+      const [a,b,w,h] = boxOf(rub);
+      const margin = (width+(rub.style?.strokeWidth ?? 20))/2+2;
+      if (!meet(boxOf(path),[a+x-margin,b+y-margin,w+2*margin,h+2*margin])) return [];
+      return this.strokeOf(rub,[x,y]) ?? [];
+    });
+    const key = [path.ref, path.offset, path.scale, path.rotationDeg, cuts?.map(c=>c.key), ...colour, width, shows, points.length, first[0]! + dx, first[1]! + dy, last[0]! + dx, last[1]! + dy].join(' ');
     const known = this.strokes.get(path.ref);
     if (known?.key === key) return known;
     const isShape = points.length > 1 && points.every((point) => point.at === undefined);
@@ -3238,24 +3333,24 @@ export class ScreenLayerHostApp {
     const [[left, tip] = [], [right] = []] = path.head ? computeHeadSegments(points, path.head) : [];
     const ways = [way, ...(tip && left && right ? [along([left, tip, right], false, Math.max(2, width / 4))] : [])]
       .map((one) => (dx === 0 && dy === 0 ? one : one.map((at) => ({ ...at, x: at.x + dx, y: at.y + dy }))));
-    const stroke: Stroke = { key, ways, width, brush, colour, isClosed: Boolean(closed || rubs), rubs: Boolean(rubs), shows };
+    const stroke: Stroke = { key, scale:path.scale, angle:path.rotationDeg, offset:rubs ? [dx,dy] : path.offset, cuts, ways, width, brush, colour, isClosed: Boolean(closed || rubs), rubs: Boolean(rubs), shows };
     this.strokes.set(path.ref, stroke);
     return stroke;
   }
 
   /** A line's place among the lines, and the line itself when no brush paints it. Kept as long as it looks the same. */
-  private groupOf(path: MarkMaterialPath, by: readonly [number, number], isPainted: boolean): SVGGElement {
+  private groupOf(path: MarkMaterialPath, isPainted: boolean): SVGGElement {
     const { points, closed } = path.coordinateSet;
     const layer = this.layerByPath(path.layerPath);
     const isSelected = path.ref === this.state.selectedMarkRef;
     const key = JSON.stringify([
-      by, isPainted, isSelected, this.showsAs(path), points.length, points[0]?.values, points.at(-1)?.values, closed, path.style?.id, colourOf(path.style ?? undefined),
+      path.scale, path.rotationDeg, isPainted, isSelected, this.showsAs(path), points.length, points[0]?.values, points.at(-1)?.values, closed, path.style?.id, colourOf(path.style ?? undefined),
       path.operation.raw.transient, path.operation.raw.transient || inkOf(path) ? points : null,
       inkOf(path), path.operation.raw.cover, path.style?.fill, path.style?.fillOpacity,
       path.style?.strokeWidth, path.style?.strokeOpacity, path.text, path.head, path.madeBy, path.layerPath, layer?.look_ref, layer?.accent, layer?.theme,
     ]);
     const known = this.groups.get(path.ref);
-    const group = known?.key === key ? known.group : this.renderMaterialPath(path, by, isPainted);
+    const group = known?.key === key ? known.group : this.renderMaterialPath(path, isPainted);
     if (path.operation.raw.transient) this.progress(path,group);
     if (known?.group !== group) this.groups.set(path.ref, { key, group });
     return group;
@@ -3301,7 +3396,7 @@ export class ScreenLayerHostApp {
     }
   }
 
-  private renderMaterialPath(path: MarkMaterialPath, [dx, dy]: readonly [number, number], isPainted: boolean): SVGGElement {
+  private renderMaterialPath(path: MarkMaterialPath, isPainted: boolean): SVGGElement {
     const g = document.createElementNS(SVG_NS, 'g');
     const layerPath = path.layerPath || '/workspace/default';
     const effectiveAlpha = this.showsAs(path);
@@ -3315,14 +3410,13 @@ export class ScreenLayerHostApp {
     const isSelected = path.ref === this.state.selectedMarkRef;
     if (isSelected) g.setAttribute('class', 'sl-mark-selected');
 
-    const all = path.coordinateSet.points.map((p) => ({ ...p, values: [(p.values[0] ?? 0) + dx, (p.values[1] ?? 0) + dy] }));
+    const all = path.coordinateSet.points;
     const stroke = colourOf(path.style ?? undefined);
     const strokeWidth = path.style?.strokeWidth ?? 3;
     const opacity = path.style?.strokeOpacity ?? 1;
 
     if (path.text?.box || path.text?.step || isArea(path)) {
-      const [x,y,w,h]=boxOf(path);
-      panel(g,path,[x+dx,y+dy,w,h],stroke,
+      panel(g,path,localBox(path,g),stroke,
         path.text?.step ? this.rgb(stroke) : undefined,path.text && layout(path));
       return g;
     }
@@ -3333,6 +3427,7 @@ export class ScreenLayerHostApp {
     }
 
     if (path.text) {
+      localBox(path,g);
       const anchor = all[0];
       const textEl = document.createElementNS(SVG_NS, 'text');
       textEl.setAttribute('x', String(anchor?.values[0] ?? 0));
@@ -3388,13 +3483,14 @@ export class ScreenLayerHostApp {
     draw.fillStyle = draw.strokeStyle = `rgb(${red}, ${green}, ${blue})`;
     const { points, closed } = path.coordinateSet;
     if (path.text?.box || path.text?.step || isArea(path)) {
-      panel(draw,path,boxOf(path),String(draw.strokeStyle),
+      panel(draw,path,localBox(path,draw),String(draw.strokeStyle),
         [red,green,blue],path.text && layout(path));
       return;
     }
     const ink=inkOf(path);
     if (ink && !path.text) return felt(path,points,ink).paint(draw,edge);
     if (path.text) {
+      localBox(path,draw);
       const font = path.text.fontFamily ?? path.style?.fontFamily ?? 'system-ui';
       draw.font = `${path.text.fontWeight ?? 500} ${path.text.fontSize ?? path.style?.fontSize ?? 28}px "${font}", system-ui, sans-serif`;
       draw.textBaseline = 'hanging';
@@ -5220,6 +5316,11 @@ export class ScreenLayerHostApp {
       setInteractive: (interactive) => this.setInteractive(interactive),
       restAt: (x, y) => { if (!this.state.interactive) this.drawingHand.point(x, y) },
       dismissInk: () => this.drawingHand.dismiss(true),
+      turnInk: (kind,scale,angle) => this.drawingHand.gesture(kind,scale,angle),
+      pullInk: (kind,x,y,at) => this.drawingHand.pull(kind,x,y,at),
+      carryInk: move => this.drawingHand.carry(move),
+      inkHistory: (back,again) => { this.steps.sync(back,again); this.renderChrome() },
+      inkStep: (key,result) => { this.steps.run(key,result); this.renderChrome() },
       getInteractive: () => this.state.interactive,
       setState: (partial) => this.applyStatePatch(partial),
       getState: () => structuredClone(this.state),

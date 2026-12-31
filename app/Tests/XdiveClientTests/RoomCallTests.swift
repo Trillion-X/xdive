@@ -237,6 +237,10 @@ private final class MemoryRoom: RoomVideoRoomTransport, @unchecked Sendable {
         if isLost { throw URLError(.notConnectedToInternet) }
         if ["offer", "answer", "ice"].contains(route), var body, let to = body["to_actor"] as? String {
             if route == "ice", dropIce { return [:] }
+            // An address found early stands in the offer or answer itself.
+            if dropIce, let made = body["sdp"] as? [String: String], let text = made["sdp"] {
+                body["sdp"] = made.merging(["sdp": text.components(separatedBy: "\r\n").filter { !$0.hasPrefix("a=candidate:") }.joined(separator: "\r\n")]) { $1 }
+            }
             (body["from_actor"], body["from_session"]) = (token, "visit-\(token)")
             if route == "offer" { lock.withLock { offer = body; offersByActor[token, default: 0] += 1 } }
             if route == "answer" { lock.withLock { answersByActor[token, default: 0] += 1 } }
@@ -338,15 +342,15 @@ private final class MadeUpScreen: ActorSurfaceBufferCaptureBackend, @unchecked S
 
     func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] { [] }
     func startWindowBufferStream(actorID: String, candidate: ActorSurfaceWindowCandidate, maxEdgePx: Int, maxFPS: Int,
-                                 onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? { nil }
+                                 onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? { nil }
 
     func startDisplayBufferStream(actorID: String, displayID: CGDirectDisplayID, label: String, maxEdgePx: Int, maxFPS: Int, keepOut: ScreenKeepOutInputs,
-                                  onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? {
+                                  onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "made-up-screen"))
         timer.schedule(deadline: .now(), repeating: 1.0 / 30)
         timer.setEventHandler { [weak self] in
             guard let self, moves, let picture = next() else { return }
-            onBuffer(picture)
+            onBuffer(picture, DispatchTime.now().uptimeNanoseconds)
         }
         timer.resume()
         return ActorSurfaceStreamToken { timer.cancel() }

@@ -66,7 +66,7 @@ import Testing
                                     windows: { [weak self] in self?.windows[$0] ?? [] },
                                     frame: { [weak self] _ in self.map { $0.frames.count > 1 ? $0.frames.removeFirst() : $0.frames[0] } },
                                     display: { _ in SafePicturesTests.area }, isFromBefore: { [weak self] in $0 < self?.before ?? 0 },
-                                    onPicture: { [weak self] in self?.got.append($0) })
+                                    onPicture: { [weak self] picture, _ in self?.got.append(picture) })
             safe.gate.beside = beside
             safe.gate.getNewer = { [weak self] isOver in
                 self?.newer += 1

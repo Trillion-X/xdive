@@ -24,6 +24,25 @@ import XdiveCore
         #expect(picture.leftOutWindowIDs.isEmpty)
     }
 
+    @Test func ownPreviewExcludesItsProcessWithoutChangingOtherKeepOutChoices() {
+        let policy = WindowPolicyStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("keepout-\(UUID().uuidString).json"), initial: .starter)
+        let room = ScreenKeepOutWindow(windowID: 9, processID: Self.xdive, title: "Everybody")
+        let privateMail = ScreenKeepOutWindow(windowID: 101, processID: 10, title: "Private")
+        let picture = ScreenKeepOut.picture(
+            apps: [Self.mail, Self.notes, Self.bank, Self.me], windows: [room, privateMail],
+            keptOut: ScreenKeepOutInputs(bundleIDs: ["com.example.bank"], windowIDs: [101]),
+            ownProcessID: Self.xdive, policy: policy, actorScope: "owner_ai", excludeOwnProcess: true
+        )
+        #expect(picture.shownProcessIDs == [10, 11])
+        #expect(picture.leftOutWindowIDs == [101])
+    }
+
+    @Test func onlyTheOwnPreviewRequestsFeedbackExclusion() {
+        #expect(ActorSurfaceOutput.own { _ in }.isOwnPreview)
+        #expect(!ActorSurfaceOutput.buffers { _ in }.isOwnPreview)
+        #expect(!ActorSurfaceOutput.images { _ in }.isOwnPreview)
+    }
+
     @Test func anEmptyListGivesAnEmptyPicture() {
         let picture = ScreenKeepOut.picture(apps: [], windows: [], keptOut: ScreenKeepOutInputs(bundleIDs: ["com.example.bank"]), ownProcessID: Self.xdive)
         #expect(picture == ScreenKeepOutPicture(shownProcessIDs: [], leftOutWindowIDs: []))

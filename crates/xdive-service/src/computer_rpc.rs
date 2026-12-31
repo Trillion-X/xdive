@@ -469,15 +469,24 @@ impl ComputerRpcHub {
 
     /// Gives the app something to do and waits for how that went: `{ok, error?, observed?}`. `whose`: the AI that asked.
     fn ask_app(&self, whose: &str, what: &str, id: &str, data: Value, may_take: Duration) -> Value {
+        self.ask_app_on_turn(whose, what, id, data, may_take, None).expect("unconditional send")
+    }
+
+    fn ask_app_on_turn(&self, whose: &str, what: &str, id: &str, data: Value, may_take: Duration, call: Option<&act::Call<'_>>) -> Result<Value, ServiceError> {
         let (tell, told) = mpsc::channel::<Value>();
         let is_sent = {
             let mut g = self.lock();
-            g.pending_cmd_waiters.insert(id.to_string(), (whose.to_string(), tell));
-            g.active_session.as_ref().is_some_and(|app| app.outbound_tx.send(make_rpc_envelope(what, Some(&app.session_id), data)).is_ok())
+            let session = g.active_session.as_ref().map(|app| app.session_id.as_str());
+            if let Some(call) = call { call.check_session(session)?; }
+            let send = || {
+                g.pending_cmd_waiters.insert(id.to_string(), (whose.to_string(), tell));
+                g.active_session.as_ref().is_some_and(|app| app.outbound_tx.send(make_rpc_envelope(what, Some(&app.session_id), data)).is_ok())
+            };
+            match call { Some(call) => call.enqueue(send)?, None => send() }
         };
         let answer = if is_sent { told.recv_timeout(may_take).ok() } else { None };
         self.lock().pending_cmd_waiters.remove(id);
-        answer.unwrap_or_else(|| json!({ "ok": false, "error": if is_sent { "no_answer" } else { "closed" } }))
+        Ok(answer.unwrap_or_else(|| json!({ "ok": false, "error": if is_sent { "no_answer" } else { "closed" } })))
     }
 
     /// Deliver `computer.command.results` from the connected `/v1/session` app.

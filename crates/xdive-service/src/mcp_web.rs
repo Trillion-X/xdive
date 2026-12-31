@@ -73,6 +73,7 @@ fn leave(state: &ServiceState, client: &str, handle: u64) {
 fn session(state: &ServiceState, client: &str, program: Option<String>) -> Session {
     let mut ctx = McpSessionContext::new(McpStdioConfig {
         socket_path: state.socket_path().to_path_buf(),
+        data_dir: Some(state.data_dir_resolved()),
         token: state.config().token.clone(),
         client_id: client.to_string(),
         hold_present: false,
@@ -337,6 +338,43 @@ mod tests {
         let said: Vec<String> = (0..3).map(|_| who_is_here(header, &service).1).collect();
         assert!(said[0].starts_with("You are ") && said[0] == said[2], "{said:?}");
         assert_eq!(listed(&service).len(), 1);
+        service.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_mcp_honors_daemon_data_dir_for_ai_desktops_setting() {
+        let dir = folder("desktops-dir");
+        let mut service = start(&dir);
+        let id = hello(&service, "cursor-vscode");
+
+        let list_has_desktop = |service: &ServiceHandle| {
+            let (status, _, body) = call(service, "POST", ("Mcp-Session-Id", &id), json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" }));
+            assert_eq!(status, 200);
+            body["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "xdive_virtual_display")
+        };
+
+        assert!(list_has_desktop(&service), "fresh custom data_dir defaults AI desktops ON");
+
+        // Disable in this daemon's custom data_dir (not ~/.xdive).
+        let settings = dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+        std::fs::write(&settings, r#"{"ai_desktops_enabled": false}"#).unwrap();
+        assert!(!list_has_desktop(&service), "web MCP must hide xdive_virtual_display for custom data_dir");
+
+        let (status, _, refused) = call(
+            &service,
+            "POST",
+            ("Mcp-Session-Id", &id),
+            json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "xdive_virtual_display", "arguments": { "action": "status" } } }),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(refused["result"]["isError"], json!(true));
+        assert_eq!(refused["result"]["content"][0]["text"], json!(crate::computer_rpc::desks::DISABLED_BY_USER));
+
         service.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }

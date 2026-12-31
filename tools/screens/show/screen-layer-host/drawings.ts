@@ -7,6 +7,7 @@ import type { MarkMaterialPath } from '../../../addressed-marks/read-data/addres
 import { inDots, paint, pen, type Stroke, type View } from './ink.ts';
 import { inkOf, inPaintOrder } from './ribbon.ts';
 import { isArea } from './pen.ts';
+import { turn } from './motion.ts';
 import { el, iconButton } from './parts.ts';
 import { Sheet, layPaper, type SheetShown } from './sheet.ts';
 import type { Box, Given, PlacedItemRecord, Receiver } from './types.ts';
@@ -59,7 +60,12 @@ const bodyOf = (path: MarkMaterialPath) => path.operation.body.raw as { on?: str
 const isPaint = (path: MarkMaterialPath) => !bodyOf(path).rubs;
 /** It was rubbed over the bare screen, so it took from everything that lay there. */
 const isLooseRub = (path: MarkMaterialPath) => !isPaint(path) && !bodyOf(path).on;
-const boxOf = ({ x, y, width, height }: PlacedItemRecord): Box => [x, y, width, height];
+const boxOf = ({ x, y, width, height }: Pick<PlacedItemRecord,'x'|'y'|'width'|'height'>): Box => [x, y, width, height];
+export type PicturePose = { ref: string; offset: [number,number]; scale: number; angle: number };
+type Picture = {
+  picture_place: Pick<PlacedItemRecord,'x'|'y'|'width'|'height'>;
+  picture_pose?: PicturePose;
+};
 const meet = (a: Box, b: Box) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
 const shared = (a: Box, b: Box) =>
   Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]));
@@ -101,7 +107,7 @@ export class Drawings {
   private seen = new Map<string, number>();
   private standing = new Map<string, number>();
   /** What this page gave away, and what's true of it once somebody has it. The pages on the other screens hear of it, and one has to write it down. */
-  private gave = new Map<string, { refs: string[]; given_at: string; page?: string }>();
+  private gave = new Map<string, Picture & { refs: string[]; given_at: string; page?: string }>();
   private known: Belongs | null = null;
   private frames = new Map<string, { root: HTMLElement; frame: HTMLIFrameElement; sheet: Sheet | null; shows: string }>();
 
@@ -229,7 +235,9 @@ export class Drawings {
   async give(): Promise<Given | null> {
     const { sheet, lines } = this.toGive();
     if (lines.length === 0) return null;
-    const box = sheet ? boxOf(sheet) : around(lines.filter(isPaint).map((path) => this.painted(path)), 8);
+    const paint = lines.filter(isPaint);
+    const ink = around(paint.map(path => this.painted(path)), sheet ? 0 : 8);
+    const box = sheet ? around([boxOf(sheet),ink],0) : ink;
     const [x, y, width, height] = box;
     const again = sheet ?? this.nobodys(lines);
     const paper = Number(sheet?.data.paper ?? 0);
@@ -242,16 +250,39 @@ export class Drawings {
     window.setTimeout(() => {
       if (this.handed === handed) this.notGiven(id);
     }, ON_ITS_WAY);
-    const news = { refs: lines.map((path) => path.operation.id), given_at: new Date().toISOString(), ...(below ? { page: below.id } : {}) };
+    const anchor = paint[0];
+    const picture: Picture = {
+      picture_place: {x,y,width,height},
+      picture_pose: anchor && {ref:anchor.ref,offset:anchor.offset ?? [0,0],scale:anchor.scale ?? 1,angle:anchor.rotationDeg ?? 0},
+    };
+    const news = { ...picture, refs: lines.map(path => path.operation.id), given_at: new Date().toISOString(),
+      ...(below ? { page: below.id } : {}) };
     this.gave.set(id, news);
     // Somebody may have it already, as it was before. That stays true until somebody has this one.
-    this.page.put({ title: 'Drawing', ...again, id, kind: 'drawing', x, y, width, height, data: again?.data.to_actor_id ? again.data : { paper, ...news } });
+    this.page.put({
+      title: 'Drawing', ...again, id, kind: 'drawing', ...(sheet ?? {x,y,width,height}),
+      data: again?.data.to_actor_id ? again.data : { paper, ...news },
+    });
     return {
       id, place: { x, y, width, height }, paper: paper === 2,
       picture: this.pictureOf(lines, box, this.ground(lines, paper > 0)).toDataURL('image/png'),
       clear: this.pictureOf(lines, box, null).toDataURL('image/png'),
       words: lines.flatMap((path) => (path.text ? [path.text.content] : [])),
     };
+  }
+
+  /** Where the marks in the sent picture lie now, using the same scale and turn as its first line. */
+  replyPose(id: string, sent?: PicturePose) {
+    const item = this.page.items().find(one => one.id === id && one.kind === 'drawing');
+    const then = sent ?? (item?.data as Partial<Picture> | undefined)?.picture_pose;
+    if (!then || !Number.isFinite(then.scale) || then.scale <= 0 || !Number.isFinite(then.angle) ||
+        !Array.isArray(then.offset) || then.offset.length!==2 || !then.offset.every(Number.isFinite)) return;
+    const now = this.page.lines().find(line => line.ref === then.ref);
+    if (!now) return;
+    const scale = (now.scale ?? 1)/then.scale, angle = (now.rotationDeg ?? 0)-then.angle;
+    const [x,y] = turn(then.offset,{origin:[0,0],scale,angle});
+    const [a,b] = now.offset ?? [0,0];
+    return {scale, rotation_deg:angle, origin:[0,0], offset:[a-x,b-y], group:now.group};
   }
 
   /** Somebody has it now. */
@@ -375,6 +406,7 @@ export class Drawings {
       if (inkOf(path) && !path.text && !isArea(path) && !path.operation.body.raw.brush) plain(path,true);
     }, ({path}) => {
       const stroke = this.page.stroke(path);
+      if (stroke?.rubs) return;
       if (stroke) paint(hand, { ...stroke, shows: 1 }, view.scale, within);
       else plain(path,false);
     });
@@ -400,7 +432,7 @@ export class Drawings {
     const refs = new Set(refsOf(drawing));
     const lines = this.page.lines().filter((path) => refs.has(path.operation.id) && this.page.shows(path));
     if (lines.length === 0) return null;
-    const [left, top, width, height] = boxOf(drawing);
+    const [left, top, width, height] = boxOf((drawing.data as Partial<Picture>).picture_place ?? drawing);
     const first = lines.find((path) => !path.text && isPaint(path));
     const way = first && this.page.stroke(first)?.ways[0];
     const touches = way ?? first?.coordinateSet.points.map(({ values }) => ({ x: values[0] ?? 0, y: values[1] ?? 0, at: undefined }));

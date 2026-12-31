@@ -1,0 +1,3 @@
+# Each test program gets a temporary folder of its own, which is gone when the program ends, however it ends.
+[target.'cfg(target_os = "linux")']
+runner = ["sh", "-c", 'folder=$(mktemp -d) && trap "rm -rf \"$folder\"" EXIT && trap "exit 143" HUP INT TERM && TMPDIR=$folder "$@"', "xdive"]

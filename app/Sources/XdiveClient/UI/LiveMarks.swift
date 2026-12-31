@@ -50,6 +50,7 @@ public struct NewMark {
     var width: Double?
     var layer: String?
     var on: String?
+    var picturePose: DrawingPicturePose?
     /// What it covers is black for everybody who watches this screen, as long as the mark is there.
     var cover: SecureFieldMask.Cover?
 }
@@ -133,6 +134,7 @@ public final class LiveMark: Identifiable {
     fileprivate static let labelSize: CGFloat = 14
     var layer: String?
     fileprivate var on: String?
+    fileprivate var picturePose: DrawingPicturePose?
     fileprivate var batch = ""
     var sent: (part: Double, alpha: Double)?
     var changed = true
@@ -183,6 +185,7 @@ public final class LiveMark: Identifiable {
             row["lines"] = shape.strokes.map { $0.map { [$0.x, $0.y] } }
             row["areas"] = shape.areas.map { [$0.minX, $0.minY, $0.width, $0.height] }
             row["cover"] = shape.covers
+            row["follows"] = spots.contains { $0.look != nil }
             row["color"] = color
             row["ink"] = [
                 "width": pen.width, "pressure": pen.pressure, "taper": pen.taper, "thin_ends": pen.thinEnds,
@@ -191,6 +194,9 @@ public final class LiveMark: Identifiable {
             ] as [String: Any]
             row["layer"] = layer
             if let on { row["on"] = on }
+            if let pose = picturePose {
+                row["picture_pose"] = ["ref": pose.ref, "offset": pose.offset, "scale": pose.scale, "angle": pose.angle] as [String: Any]
+            }
             var labels = [[Any]]()
             if let number { labels.append([String(number), thing.minX - 12, thing.minY - 12, 13, 24, 24, "step"]) }
             if let text, let at = labelAt { labels.append([text, at.x, at.y, Self.labelSize, wordsSize.width, wordsSize.height]) }
@@ -323,6 +329,7 @@ public final class LiveMarks {
         made.color = mark.color ?? shade
         made.layer = mark.layer
         made.on = mark.on
+        made.picturePose = mark.picturePose
         made.wordsSize = mark.text.map { MarkWords.size($0, card: card, fontSize: LiveMark.labelSize, maxLines: look.label.lines) } ?? .zero
         made.around = around.map { $0.offsetBy(dx: -thing.minX, dy: -thing.minY) }
         made.cover = mark.cover

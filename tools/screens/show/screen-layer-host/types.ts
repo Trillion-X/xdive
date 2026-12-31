@@ -390,6 +390,7 @@ export type Box = [number, number, number, number];
 
 /** The screen this page lies on, whether it is the main one, and every screen there is now. */
 export interface OwnScreen {
+  sharedHistory?: boolean;
   here: Box;
   main: boolean;
   all: Box[];
@@ -447,6 +448,9 @@ export interface XdiveLayerBridge {
   clearInk(by: string, ids: string[], area?: [number, number, number, number]): number;
   dismissInk(): void;
   restAt(x?: number, y?: number): void;
+  turnInk(kind:string,scale:number,angle:number): void;
+  pullInk(kind:string,x:number,y:number,at:number): void;
+  carryInk(move: import('./hand.ts').Carry): void;
   inkFrame(rows: import('./pen.ts').PenFrame[]): void;
   pushOperation(operation: Record<string, unknown>): void;
   pushStyle(style: Record<string, unknown>): void;
@@ -480,6 +484,8 @@ export interface XdiveLayerBridge {
   /** True once it's taken over. */
   save(more: Saving[]): boolean;
   takeAway(makers: string[]): void;
+  inkHistory(back: boolean, again: boolean): void;
+  inkStep(key: number, result: import('./steps.ts').StepResult): void;
   undo(): boolean;
   redo(): boolean;
   finishJob(jobId: string): string[];

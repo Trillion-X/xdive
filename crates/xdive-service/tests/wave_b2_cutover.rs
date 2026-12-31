@@ -741,7 +741,7 @@ fn wave_b2_shared_surfaces_and_grants_control_ops() {
     }));
     assert!(denied.get("error").is_some(), "no pen is connected: {denied}");
 
-    // 6. share_grant, share_access, share_list, share_revoke
+    // 6. share_grant, filtered and full share_list, share_revoke
     let granted = send_socket(
         &sock,
         &json!({
@@ -757,10 +757,17 @@ fn wave_b2_shared_surfaces_and_grants_control_ops() {
     let g_addr = granted["value"]["grant"].as_str().unwrap().to_string();
     assert!(granted["value"]["link_key"].as_str().unwrap().starts_with("sk_"));
 
-    let acc = send_socket(&sock, &json!({ "op": "share_access", "grant": g_addr }));
+    let acc = send_socket(&sock, &json!({ "op": "share_list", "grant": g_addr }));
     assert_eq!(acc["value"]["active"], true);
     assert_eq!(acc["value"]["principals"].as_array().unwrap().len(), 2);
 
+    assert!(acc["value"]["grants"].is_null());
+    let unknown = send_socket(&sock, &json!({ "op": "share_list", "grant": "absent" }));
+    assert_eq!(unknown["value"]["active"], false);
+    for invalid in [json!(null), json!(" "), json!([])] {
+        let result = send_socket(&sock, &json!({ "op": "share_list", "grant": invalid }));
+        assert!(result["value"]["grants"].is_null(), "{result}");
+    }
     let slist = send_socket(&sock, &json!({ "op": "share_list" }));
     assert!(slist["value"]["grants"].as_array().unwrap().len() >= 2);
 
@@ -769,7 +776,7 @@ fn wave_b2_shared_surfaces_and_grants_control_ops() {
         &json!({ "op": "share_revoke", "grant": g_addr, "actor_id": "actor:alice" }),
     );
     assert_eq!(rev["value"]["revoked"], true);
-    let acc2 = send_socket(&sock, &json!({ "op": "share_access", "grant": g_addr }));
+    let acc2 = send_socket(&sock, &json!({ "op": "share_list", "grant": g_addr }));
     assert_eq!(acc2["value"]["principals"], json!(["actor:jibran"]));
 
     // 7. surface_stop
@@ -777,7 +784,7 @@ fn wave_b2_shared_surfaces_and_grants_control_ops() {
     assert_eq!(stopped["value"]["stopped"], true);
     let list_after = send_socket(&sock, &json!({ "op": "surface_list" }));
     assert_eq!(list_after["value"]["active"], false);
-    let room_acc = send_socket(&sock, &json!({ "op": "share_access", "grant": room_grant }));
+    let room_acc = send_socket(&sock, &json!({ "op": "share_list", "grant": room_grant }));
     assert_eq!(room_acc["value"]["active"], false);
 
     handle.stop();
@@ -1113,6 +1120,20 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         "params": { "name": "xdive_decisions", "arguments": {} }
     }));
     assert_eq!(dec_call["result"]["isError"], false);
+
+    assert!(!tool_names.iter().any(|n| n == "xdive_share_access"));
+    let invalid = rpc(json!({
+        "jsonrpc": "2.0", "id": 70, "method": "tools/call",
+        "params": { "name": "xdive_share_list", "arguments": { "grant": null } }
+    }));
+    assert_eq!(invalid["result"]["isError"], true, "{invalid}");
+    let filtered = rpc(json!({
+        "jsonrpc": "2.0", "id": 71, "method": "tools/call",
+        "params": { "name": "xdive_share_list", "arguments": { "grant": "missing" } }
+    }));
+    let info: Value = serde_json::from_str(filtered["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info["active"], false);
+    assert!(info["grants"].is_null());
 
     let surf_call = rpc(json!({
         "jsonrpc": "2.0",

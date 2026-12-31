@@ -1,3 +1,5 @@
+import Combine
+import Darwin
 import Foundation
 import SwiftUI
 import XdiveClient
@@ -902,19 +904,24 @@ final class CapabilitiesSettingsStore: ObservableObject {
     typealias ControlTransport = @Sendable ([String: Any]) async throws -> [String: Any]
 
     @Published var livestreamCameraQuietMode: Bool
+    @Published var aiDesktopsEnabled: Bool
     @Published var newAISortMode: NewAISortMode
 
     /// What wasn't saved, in words for the person.
     @Published var problem: String?
 
-    private let saves = SavesInOrder()
+    private static let quietModeKey = "livestream_camera_quiet_mode"
+    private let quietSaves = SavesInOrder()
+    private static let sortModeKey = "new_ais_are_sorted_by"
+    private let desktopsSaves = SavesInOrder()
+    private let sortingSaves = SavesInOrder()
+    private var changeObserver: AnyCancellable?
 
     let fileURL: URL
     var transport: ControlTransport?
 
     nonisolated static var defaultFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".xdive/capabilities-settings.json")
+        AIDesktops.defaultSettingsURL
     }
 
     init(
@@ -924,66 +931,168 @@ final class CapabilitiesSettingsStore: ObservableObject {
         self.fileURL = fileURL
         self.transport = transport
 
-        let saved = Self.saved(at: fileURL)
-        livestreamCameraQuietMode = saved["livestream_camera_quiet_mode"] as? Bool ?? true
-        newAISortMode = NewAISortMode.fromJSON(saved["new_ais_are_sorted_by"])
+        let saved = try? Self.saved(at: fileURL)
+        livestreamCameraQuietMode = AIDesktops.strictBool(saved?[Self.quietModeKey]) ?? true
+        aiDesktopsEnabled = saved.map(AIDesktops.areOn(in:)) ?? false
+        newAISortMode = NewAISortMode.fromJSON(saved?[Self.sortModeKey])
+
+        changeObserver = NotificationCenter.default.publisher(for: AIDesktops.didChangeNotification)
+            .sink { [weak self] notification in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let sender = notification.object as AnyObject?, sender === self { return }
+                    if let url = notification.userInfo?["fileURL"] as? URL, url.standardizedFileURL != self.fileURL.standardizedFileURL {
+                        return
+                    }
+                    self.reload(notifyChanges: false)
+                }
+            }
+    }
+
+    /// Reloads persisted preferences from disk so external changes are reflected without restarting.
+    func reload() {
+        reload(notifyChanges: true)
+    }
+
+    private func reload(notifyChanges: Bool) {
+        let saved = try? Self.saved(at: fileURL)
+        let quiet = AIDesktops.strictBool(saved?[Self.quietModeKey]) ?? true
+        let desktops = saved.map(AIDesktops.areOn(in:)) ?? false
+        if livestreamCameraQuietMode != quiet { livestreamCameraQuietMode = quiet }
+        let sortMode = NewAISortMode.fromJSON(saved?[Self.sortModeKey])
+        if newAISortMode != sortMode { newAISortMode = sortMode }
+        if aiDesktopsEnabled != desktops {
+            aiDesktopsEnabled = desktops
+            if notifyChanges { postAIDesktopsChanged(desktops) }
+        }
     }
 
     func setLivestreamQuietMode(_ enabled: Bool) {
         let before = livestreamCameraQuietMode
+        guard save(patch: [Self.quietModeKey: enabled]) else { return }
         livestreamCameraQuietMode = enabled
-        problem = nil
-        guard write(Self.quietMode, enabled) else { return putBackLivestream(before) }
         guard let transport else { return }
-        saves.save(back: { [weak self] in self?.putBackLivestream(before) }) { [weak self] in
+        quietSaves.save(back: { [weak self] in
+            self?.putBackQuietMode(before)
+        }) { [weak self] in
             guard let self else { return true }
-            let answer = try? await transport(["op": "capabilities_set_preferences", "livestream_camera_quiet_mode": self.livestreamCameraQuietMode])
+            let answer = try? await transport([
+                "op": "capabilities_set_preferences",
+                Self.quietModeKey: self.livestreamCameraQuietMode,
+            ])
+            return answer != nil && answer?["ok"] as? Bool != false
+        }
+    }
+
+    func setAIDesktopsEnabled(_ enabled: Bool) {
+        let before = aiDesktopsEnabled
+        guard save(patch: [AIDesktops.settingsKey: enabled]) else { return }
+        aiDesktopsEnabled = enabled
+        postAIDesktopsChanged(enabled)
+        guard let transport else { return }
+        desktopsSaves.save(back: { [weak self] in
+            self?.putBackAIDesktops(before)
+        }) { [weak self] in
+            guard let self else { return true }
+            let answer = try? await transport([
+                "op": "capabilities_set_preferences",
+                AIDesktops.settingsKey: self.aiDesktopsEnabled,
+            ])
             return answer != nil && answer?["ok"] as? Bool != false
         }
     }
 
     func setNewAISortMode(_ mode: NewAISortMode) {
         let before = newAISortMode
+        guard save(patch: [Self.sortModeKey: mode.jsonValue]) else { return }
         newAISortMode = mode
-        problem = nil
-        guard write(Self.sortMode, mode.jsonValue) else { return putBackSortMode(before) }
         guard let transport else { return }
-        saves.save(back: { [weak self] in self?.putBackSortMode(before) }) { [weak self] in
+        sortingSaves.save(back: { [weak self] in
+            guard let self else { return }
+            self.newAISortMode = before
+            if self.save(patch: [Self.sortModeKey: before.jsonValue]) { self.problem = AppState.notSaved }
+        }) { [weak self] in
             guard let self else { return true }
-            let answer = try? await transport(["op": "capabilities_set_preferences", "new_ais_are_sorted_by": self.newAISortMode.jsonValue])
+            let answer = try? await transport([
+                "op": "capabilities_set_preferences",
+                Self.sortModeKey: self.newAISortMode.jsonValue,
+            ])
             return answer != nil && answer?["ok"] as? Bool != false
         }
     }
 
-    private func putBackLivestream(_ before: Bool) {
+    private func putBackQuietMode(_ before: Bool) {
         livestreamCameraQuietMode = before
-        _ = write(Self.quietMode, before)
-        problem = AppState.notSaved
+        if save(patch: [Self.quietModeKey: before]) { problem = AppState.notSaved }
     }
 
-    private func putBackSortMode(_ before: NewAISortMode) {
-        newAISortMode = before
-        _ = write(Self.sortMode, before.jsonValue)
-        problem = AppState.notSaved
+    private func putBackAIDesktops(_ before: Bool) {
+        aiDesktopsEnabled = before
+        if save(patch: [AIDesktops.settingsKey: before]) { problem = AppState.notSaved }
+        postAIDesktopsChanged(before)
     }
 
-    private static let quietMode = "livestream_camera_quiet_mode"
-    private static let sortMode = "new_ais_are_sorted_by"
+    private func postAIDesktopsChanged(_ enabled: Bool) {
+        NotificationCenter.default.post(
+            name: AIDesktops.didChangeNotification,
+            object: self,
+            userInfo: ["enabled": enabled, "fileURL": fileURL]
+        )
+    }
 
-    /// Only the one that was changed: what this window remembers of the others can be old.
-    private func write(_ key: String, _ value: Any) -> Bool {
+    private static func withFileLock<T>(for url: URL, _ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let lockURL = url.appendingPathExtension("lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno != EINTR {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+        return try body()
+    }
+
+    private func save(patch: [String: Any]) -> Bool {
         do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONSerialization.data(withJSONObject: Self.saved(at: fileURL).merging([key: value]) { _, new in new }, options: [.prettyPrinted, .sortedKeys])
-                .write(to: fileURL, options: .atomic)
+            try write(patch: patch)
+            problem = nil
             return true
         } catch {
+            problem = "Couldn't save settings. \(error.localizedDescription)"
             return false
         }
     }
 
-    /// The service writes this file too: any setting can be missing, and others can be there.
-    private static func saved(at url: URL) -> [String: Any] {
-        (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    /// Reload under the daemon's lock so a patch preserves every other key.
+    private func write(patch: [String: Any]) throws {
+        try Self.withFileLock(for: fileURL) {
+            let merged = try Self.saved(at: fileURL).merging(patch) { _, new in new }
+            let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    /// Only a genuinely missing file is safe to initialize when saving.
+    private static func saved(at url: URL) throws -> [String: Any] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return [:]
+        }
+        guard let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return settings
     }
 }

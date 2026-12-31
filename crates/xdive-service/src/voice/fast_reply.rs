@@ -619,6 +619,97 @@ mod tests {
         desk.hears("I'll remember Kyoto.");
     }
 
+    /// Linda, added and written to the way the app does it.
+    struct Linda {
+        desk: Desk,
+        id: String,
+        app: std::sync::mpsc::Receiver<String>,
+        shown: Vec<Value>,
+    }
+
+    impl Linda {
+        /// `thinks` is what she was told to think with. "Add an AI" says nothing about it, and then it's xDive's own session, too.
+        fn comes(pick: Option<&str>, makers: Value, thinks: Option<&str>) -> Self {
+            let desk = Desk::new(pick, makers);
+            let url = format!("http://{}/api/peers/spawn", desk.service.http_addr());
+            let mut asks = json!({
+                "room_id": "main", "name": "Linda", "harness_kind": "stream", "adapter_id": "cascaded_local_splash_kokoro",
+                "modalities": ["duplex_audio", "text"], "operated_targets": ["screen", "room", "delegated_peers"],
+                "model": "cascaded-local", "protocol_dialect": "local_cascade_inproc"
+            });
+            if let Some(thinks) = thinks { asks["backing_harness_id"] = json!(thinks); }
+            let (status, added) = simple_json_request(&url, "POST", &asks.to_string(), &[], Duration::from_secs(3)).unwrap();
+            assert_eq!(status, 200, "{added}");
+            let id = serde_json::from_str::<Value>(&added).unwrap()["peer"]["id"].as_str().unwrap().to_string();
+            let app = desk.state().subscribe_ws().1;
+            Self { desk, id, app, shown: Vec::new() }
+        }
+
+        fn reads_aloud(&self, on: bool) {
+            self.desk.state().voice_runtime().voice_settings_set(json!({ "speak_replies": on }).as_object().unwrap()).unwrap();
+        }
+
+        /// Her own card sends her id, and the field in the menu a list of everybody it's for.
+        fn is_written(&self, text: &str, from_her_card: bool) -> Value {
+            let mut line = json!({ "text": text, "modality": "text" });
+            if from_her_card { line["actor_id"] = json!(self.id); } else { line["targeted_actor_ids"] = json!([self.id]); }
+            crate::socket::dispatch_op(self.desk.state(), "actor_steer", line.as_object().unwrap(), None, None).unwrap()
+        }
+
+        /// Everything the app has been told to show that isn't from the person: who said it, and what.
+        fn has_answered(&mut self) -> Vec<(String, String, String)> {
+            self.shown.extend(self.app.try_iter().map(|event| serde_json::from_str(&event).unwrap()));
+            let text = |event: &Value, field: &str| event["event"][field].as_str().unwrap_or_default().to_string();
+            self.shown.iter().filter(|event| event["type"] == "desk:event" && event["event"]["mine"] == false)
+                .map(|event| (text(event, "actor_id"), text(event, "actor_name"), text(event, "text"))).collect()
+        }
+
+        fn said(&self, words: &str) -> (String, String, String) { (self.id.clone(), "Linda".into(), words.into()) }
+
+        fn said_aloud(&self) -> Vec<Value> {
+            // It's also asked for its voices, and to stop.
+            self.desk.spoken.lock().unwrap().iter().filter(|q| q.what.contains("/audio/speech") || q.what.contains("/audio/say"))
+                .map(|q| q.json()["input"].clone()).collect()
+        }
+    }
+
+    #[test]
+    fn a_voice_that_thinks_here_answers_what_is_written_to_it() {
+        for thinks in [None, Some("local-session-harness")] {
+            let (makers, _asked) = own_server();
+            let mut linda = Linda::comes(None, makers, thinks);
+            linda.reads_aloud(false);
+            let told = linda.is_written("Remember Kyoto.", true);
+            assert_eq!((&told["delivered"], &told["targets"], &told["error"]), (&json!(true), &json!([linda.id]), &Value::Null), "{told}");
+            until(|| !linda.has_answered().is_empty());
+
+            linda.reads_aloud(true);
+            let told = linda.is_written("What did I say?", false);
+            assert_eq!(told["delivered"], true, "{told}");
+            linda.desk.hears("You said Kyoto.");
+            assert_eq!(linda.has_answered(), [linda.said("I'll remember Kyoto."), linda.said("You said Kyoto.")], "each answer once, under her name");
+            assert_eq!(linda.said_aloud(), ["You said Kyoto."], "the first one was only to be read");
+        }
+    }
+
+    #[test]
+    fn a_voice_whose_model_is_off_says_why_when_it_is_written_to() {
+        let picked = "I can\u{2019}t reach Mine on this Mac, so please open it and ask me again.";
+        for (pick, why) in [(Some("mine:my-model"), picked), (None, super::super::thinks_with::line("missing"))] {
+            let off = json!([{ "id": "mine", "label": "Mine", "base_url": crate::endpoint_cfg::stand_in::nobody(), "api_style": "openai-compatible" }]);
+            let mut linda = Linda::comes(pick, off, None);
+            linda.reads_aloud(false);
+            linda.is_written("Remember Kyoto.", true);
+            until(|| !linda.has_answered().is_empty());
+            // It's through with that one when it takes the next.
+            linda.reads_aloud(true);
+            linda.is_written("What did I say?", true);
+            linda.desk.hears(why);
+            assert_eq!(linda.has_answered(), [linda.said(why), linda.said(why)], "the reason once for each message, under her name");
+            assert_eq!(linda.said_aloud(), [why], "the first one was only to be read");
+        }
+    }
+
     #[test]
     fn nobody_picked_can_use_a_local_program_if_own_servers_have_no_chat_model() {
         let (own, asked_own) = server_at("127.0.0.1", |_| (200, br#"{"data":[{"id":"text-embedding"}]}"#.to_vec()));

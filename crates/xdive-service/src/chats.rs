@@ -1337,7 +1337,12 @@ mod tests {
             let client = format!("mcp_rust_{holder}_{}", std::process::id());
             runs(&client, "claude-code", holder);
             let mut ctx = McpSessionContext::new(McpStdioConfig {
-                socket_path: socket_path.clone(), client_id: client.clone(), token: None, hold_present: true, where_map: json!({}),
+                socket_path: socket_path.clone(),
+                data_dir: Some(state.data_dir_resolved()),
+                client_id: client.clone(),
+                token: None,
+                hold_present: true,
+                where_map: json!({}),
             });
             ctx.client_kind = Some("claude-code".into());
             let gone = Arc::new(AtomicBool::new(false));
@@ -1603,6 +1608,33 @@ mod tests {
         }
         other.rename_identity(&added, Some("Renamed"), Some(true), None, true).unwrap();
         assert_eq!((&row(&added)["name"], &row(&added)["pinned"]), (&json!("Renamed"), &json!(true)));
+    }
+
+    /// Every open session looks by itself, all day long.
+    #[test]
+    fn who_looks_again_and_again_shares_one_list_and_who_asks_gets_a_new_one() {
+        t3_is_installed();
+        let state = state_in(&folder("one-list"));
+        let come = |n: usize| connect(&state, &format!("mcp_rust_1f_{}", 902_000 + n), t3(&format!("thread-{n}"), &format!("s{n}")));
+        let look = || state.who_is_there_lately(Duration::from_secs(3600))["actors"].as_array().unwrap().len();
+        let asked = || state.identities().times_asked();
+        come(1);
+        list(&state);
+        let before = asked();
+        assert_eq!(list(&state).len(), 1);
+        let once = asked() - before;
+        for _ in 0..30 {
+            assert_eq!(look(), 1);
+        }
+        assert_eq!((asked() - before) / once, 1, "lists worked out for one that asked and thirty that looked");
+
+        // Whoever asks sees at once who came, and from then on so does everybody who looks.
+        come(2);
+        assert_eq!((list(&state).len(), look()), (2, 2));
+        // A list that is too old is no longer good enough, and one of only some of them never counts as the list.
+        come(3);
+        assert_eq!(state.list_actors(json!({ "provider": "nobody" }).as_object())["count"], 0);
+        assert_eq!(state.who_is_there_lately(Duration::ZERO)["count"], 3);
     }
 
     #[test]

@@ -1212,8 +1212,21 @@ function initViewer() {
   function mapOpCoordinates(op, toPoint) {
     const mapSets = (sets) => sets.map((set) => ({ ...set, points: (set.points || []).map((p) => mapPoint(p, toPoint)) }));
     const body = { ...(op.body || {}) };
+    const effects = body.effects;
+    if (effects?.translate_by_ref) {
+      const [u,v] = toPoint(0,0);
+      body.effects = {...effects, translate_by_ref: Object.fromEntries(Object.entries(effects.translate_by_ref).map(([ref, delta]) => {
+        if (!Array.isArray(delta)) return [ref,delta];
+        const [x,y] = toPoint(delta[0],delta[1]);
+        return [ref,[x-u,y-v]];
+      }))};
+    }
     for (const key of ['coordinateSets', 'coordinate_sets']) {
       if (Array.isArray(body[key])) body[key] = mapSets(body[key]);
+    }
+    if (effects?.transform_by_ref) {
+      body.effects = {...body.effects, transform_by_ref: Object.fromEntries(Object.entries(effects.transform_by_ref).map(([ref,spec])=>
+        [ref,Array.isArray(spec?.origin) ? {...spec,origin:toPoint(...spec.origin)} : spec]))};
     }
     if (body.raw && typeof body.raw === 'object') {
       const raw = { ...body.raw };

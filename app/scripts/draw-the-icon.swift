@@ -59,18 +59,14 @@ func icon(pixels: Int, mobile: Bool) -> Data {
         context.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 22 * scale,
                           color: color(0x0e122a, alpha: 0.30))
         context.addPath(shape)
-        context.setFillColor(color(0xfbf7ec))
+        context.setFillColor(color(0x4f9be8))
         context.fillPath()
         context.restoreGState()
     }
     context.addPath(shape)
     context.clip()
-    let paper = CGGradient(colorsSpace: sRGB, colors: [color(0xfffdf6), color(0xf6eed9)] as CFArray,
-                           locations: [0, 1])!
-    context.drawLinearGradient(paper, start: CGPoint(x: tile.midX, y: tile.maxY),
-                               end: CGPoint(x: tile.midX, y: tile.minY), options: [])
-    let inset = tile.width * (mobile ? 0.16 : 0.10)
-    context.draw(artwork, in: tile.insetBy(dx: inset, dy: inset))
+    // The painting fills the tile. Nothing is painted over it.
+    context.draw(artwork, in: tile)
     return NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!
 }
 

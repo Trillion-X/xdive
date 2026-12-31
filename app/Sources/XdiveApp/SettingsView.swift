@@ -159,11 +159,25 @@ enum SettingsHelpCatalog {
         summary: "Press Esc twice at any time to stop everything. That one always stays. Keys your Mac needs itself, such as those for screenshots, can't be used here."
     )
 
-    static let shareScope = SettingHelpContent(
-        id: "settings.share-scope",
-        title: "What they see",
-        summary: "With the whole screen, AIs can help in any window you have open. With one app they see only that app, and everything else is black."
-            + (AIDesktops.areOn ? " An AI with a desktop you gave it still sees that one, and asks you before it opens another app there." : "")
+    static var shareScope: SettingHelpContent {
+        SettingHelpContent(
+            id: "settings.share-scope",
+            title: "What they see",
+            summary: "With the whole screen, AIs can help in any window you have open. With one app they see only that app, and everything else is black."
+                + (AIDesktops.areOn ? " An AI with a desktop you gave it still sees that one, and asks you before it opens another app there." : "")
+        )
+    }
+
+    static let aiDesktops = SettingHelpContent(
+        id: "settings.ai-desktops",
+        title: "Give AIs their own desktops",
+        summary: "On by default. Each AI can work on its own off-screen desktop so your screen and mouse stay yours. Turn this off anytime to keep every AI on your main screen."
+    )
+
+    static let screensInCaptures = SettingHelpContent(
+        id: "settings.screens-in-captures",
+        title: "Show Screens in screenshots and recordings",
+        summary: "Your screenshots and recording apps can see the Screens window, including any computer previews it shows."
     )
 
     static let modelSeesXdive = SettingHelpContent(
@@ -462,6 +476,7 @@ struct SettingsView: View {
             .ignoresSafeArea(.container, edges: .top)
         }
         .onAppear {
+            capabilities.reload()
             let state = self.state
             capabilities.transport = { [weak state] payload in
                 guard let state else { return [:] }
@@ -537,7 +552,7 @@ struct SettingsView: View {
         screens.finished("screen:xdive/pane-safety") { SettingsSafetyPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-shortcuts") { SettingsShortcutsPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-privacy") {
-            SettingsPrivacyPane(state: state, onCompactTitleChange: onCompactTitleChange)
+            SettingsPrivacyPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-about") { SettingsAboutPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         return screens.marked(selectedPane.address)
@@ -948,7 +963,19 @@ struct SettingsModelsPane: View {
 
 struct SettingsPrivacyPane: View {
     @ObservedWhileSeen var state: AppState
+    @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
     var onCompactTitleChange: ((Bool) -> Void)? = nil
+
+    @MainActor
+    init(
+        state: AppState,
+        capabilities: CapabilitiesSettingsStore? = nil,
+        onCompactTitleChange: ((Bool) -> Void)? = nil
+    ) {
+        self.state = state
+        self.capabilities = capabilities ?? CapabilitiesSettingsStore()
+        self.onCompactTitleChange = onCompactTitleChange
+    }
 
     @StateObject private var appNotes = AppNotesModel()
     @ObservedObject private var windowPolicy = WindowPolicyStore.shared
@@ -1001,6 +1028,25 @@ struct SettingsPrivacyPane: View {
                         }
                     }
                 }
+
+                SettingsToggleRow(
+                    title: SettingsHelpCatalog.screensInCaptures.title,
+                    help: SettingsHelpCatalog.screensInCaptures,
+                    isOn: $state.showsScreensInCaptures
+                )
+
+                SettingsToggleRow(
+                    title: "Give AIs their own desktops",
+                    help: SettingsHelpCatalog.aiDesktops,
+                    isOn: Binding(
+                        get: { capabilities.aiDesktopsEnabled },
+                        set: { capabilities.setAIDesktopsEnabled($0) }
+                    )
+                )
+            }
+
+            if let problem = capabilities.problem {
+                NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true, close: { capabilities.problem = nil })
             }
 
             protectedWindowsSection
@@ -1040,7 +1086,10 @@ struct SettingsPrivacyPane: View {
                 }
             }
         }
-        .onAppear { memoryContents = state.memory.load() }
+        .onAppear {
+            capabilities.reload()
+            memoryContents = state.memory.load()
+        }
         .refreshesWhenSeen(askMacOS)
     }
 

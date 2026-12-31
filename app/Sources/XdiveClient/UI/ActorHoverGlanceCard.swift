@@ -971,13 +971,15 @@ public enum ActorSurfaceGlanceCapturer {
         case .virtualDesktop(_, let displayID, let desktopName):
             guard let displayID, CGPreflightScreenCaptureAccess(), !Task.isCancelled else { return nil }
             do {
+                let asked = DispatchTime.now().uptimeNanoseconds
+                let protected = OwnWindows.screensCaptureProtection().ids
                 let content = try await ScreenCapturer.screenContent()
                 guard !Task.isCancelled,
                       let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
                     return nil
                 }
-                let me = ProcessInfo.processInfo.processIdentifier
                 let hiddenWindows = content.windows.filter { w in
+                    if protected.contains(w.windowID) { return true }
                     guard let owner = w.owningApplication else { return false }
                     let target = WindowPolicyTarget.forApp(
                         bundleID: owner.bundleIdentifier.isEmpty ? nil : owner.bundleIdentifier,
@@ -987,6 +989,8 @@ public enum ActorSurfaceGlanceCapturer {
                     )
                     return !WindowPolicyStore.shared.maySee(target: target, actorScope: "owner_ai")
                 }
+                let hiddenIDs = Set(hiddenWindows.map(\.windowID))
+                guard protected.isSubset(of: hiddenIDs) else { return nil }
                 let filter = SCContentFilter(display: scDisplay, excludingWindows: hiddenWindows)
                 let config = SCStreamConfiguration()
                 let srcW = max(1.0, CGFloat(scDisplay.width))
@@ -1000,14 +1004,18 @@ public enum ActorSurfaceGlanceCapturer {
 
                 let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                 guard !Task.isCancelled, !isMostlyBlankOrBlack(cgImage) else { return nil }
-                return ActorGlanceSnapshot(
-                    image: cgImage,
-                    appName: desktopName.isEmpty ? "Desktop" : desktopName,
-                    windowTitle: nil,
-                    windowID: 0,
-                    providerID: "virtual_display",
-                    displayID: displayID
-                )
+                return OwnWindows.publishScreenCapture(at: asked, allowed: {
+                    OwnWindows.screensCaptureProtection().ids.isSubset(of: hiddenIDs)
+                }) {
+                    ActorGlanceSnapshot(
+                        image: cgImage,
+                        appName: desktopName.isEmpty ? "Desktop" : desktopName,
+                        windowTitle: nil,
+                        windowID: 0,
+                        providerID: "virtual_display",
+                        displayID: displayID
+                    )
+                }
             } catch {
                 return nil
             }
@@ -1015,6 +1023,8 @@ public enum ActorSurfaceGlanceCapturer {
         case .attachedWindow(let windowID, _):
             guard CGPreflightScreenCaptureAccess(), !Task.isCancelled else { return nil }
             do {
+                let asked = DispatchTime.now().uptimeNanoseconds
+                guard !OwnWindows.holdsScreensWindow(windowID, captured: asked) else { return nil }
                 let content = try await ScreenCapturer.screenContent(desktop: false)
                 guard !Task.isCancelled,
                       let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
@@ -1036,14 +1046,18 @@ public enum ActorSurfaceGlanceCapturer {
 
                 let appName = scWindow.owningApplication?.applicationName ?? "Window"
                 let trimmedTitle = (scWindow.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                return ActorGlanceSnapshot(
-                    image: cgImage,
-                    appName: appName,
-                    windowTitle: trimmedTitle.isEmpty ? nil : trimmedTitle,
-                    windowID: windowID,
-                    providerID: "desktop_independent_window",
-                    displayID: nil
-                )
+                return OwnWindows.publishScreenCapture(at: asked, allowed: {
+                    !OwnWindows.holdsScreensWindow(windowID, captured: asked)
+                }) {
+                    ActorGlanceSnapshot(
+                        image: cgImage,
+                        appName: appName,
+                        windowTitle: trimmedTitle.isEmpty ? nil : trimmedTitle,
+                        windowID: windowID,
+                        providerID: "desktop_independent_window",
+                        displayID: nil
+                    )
+                }
             } catch {
                 return nil
             }

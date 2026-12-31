@@ -4123,3 +4123,17 @@ div.sl-panel-row > .sl-panel-name {
   .sl-lift { animation: none; transform: none; }
   .sl-ink-offer button { animation: none; }
 }
+
+body.sl-can-take, body.sl-can-take .sl-viewport { cursor: grab !important; }
+body.sl-taking, body.sl-taking * { cursor: grabbing !important; user-select: none; }
+.sl-lift.is-held {
+  animation: none;
+  will-change: translate, rotate;
+  transition: transform 120ms ease-out, filter 120ms ease-out, rotate 90ms ease-out;
+  filter: drop-shadow(0 10px 14px rgb(0 0 0 / 25%));
+}
+.sl-ink-actions .sl-ink-resize { pointer-events: auto; }
+.sl-taking :is(.sl-ink-resize:not(:focus),.sl-ink-focus) { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .sl-lift.is-held { transition: none; }
+}

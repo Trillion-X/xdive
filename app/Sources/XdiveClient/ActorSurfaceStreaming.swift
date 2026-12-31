@@ -121,11 +121,15 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
     public static let shared = CoreGraphicsVirtualDisplayBackend()
 
     private let queue = DispatchQueue(label: "ai.xdive.virtual-display", qos: .utility)
+    private let settingsURL: URL?
 
-    public init() {}
+    public init(settingsURL: URL? = nil) {
+        self.settingsURL = settingsURL
+    }
 
     public var isAvailable: Bool {
-        AIDesktops.areOn
+        let enabled = settingsURL.map { AIDesktops.areOn(at: $0) } ?? AIDesktops.areOn
+        return enabled
             && NSClassFromString("CGVirtualDisplay") != nil
             && NSClassFromString("CGVirtualDisplayDescriptor") != nil
             && NSClassFromString("CGVirtualDisplaySettings") != nil
@@ -630,7 +634,7 @@ public protocol ActorSurfaceBufferCaptureBackend: Sendable {
         candidate: ActorSurfaceWindowCandidate,
         maxEdgePx: Int,
         maxFPS: Int,
-        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken?
     func startDisplayBufferStream(
@@ -640,7 +644,7 @@ public protocol ActorSurfaceBufferCaptureBackend: Sendable {
         maxEdgePx: Int,
         maxFPS: Int,
         keepOut: ScreenKeepOutInputs,
-        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken?
 }
@@ -651,10 +655,11 @@ enum ActorSurfaceOutput {
     case images(@Sendable (ActorSurfaceFrame) -> Void)
     case own(@Sendable (CVPixelBuffer) -> Void)
     /// For others, black where they must not look.
-    case buffers(@Sendable (CVPixelBuffer) -> Void)
+    case buffers(@Sendable (CVPixelBuffer, UInt64) -> Void)
 
     var isBuffers: Bool { onBuffer != nil }
-    var onBuffer: (@Sendable (CVPixelBuffer) -> Void)? { if case .buffers(let onBuffer) = self { onBuffer } else { nil } }
+    var isOwnPreview: Bool { if case .own = self { return true }; return false }
+    var onBuffer: (@Sendable (CVPixelBuffer, UInt64) -> Void)? { if case .buffers(let onBuffer) = self { onBuffer } else { nil } }
 }
 
 /// Dedicated `SCStream` output + delegate that converts only `.complete` dirty frames
@@ -670,6 +675,7 @@ final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate,
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private let output: ActorSurfaceOutput
     private let safe: SafePictures?
+    private let isDisplayFrameHeld: @Sendable (UInt64) -> Bool
     private let onEnded: @Sendable (String) -> Void
 
     private let lock = NSLock()
@@ -686,10 +692,12 @@ final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate,
         isIsolatedSurface: Bool,
         output: ActorSurfaceOutput,
         safe: SafePictures?,
+        isDisplayFrameHeld: @escaping @Sendable (UInt64) -> Bool = { _ in false },
         onEnded: @escaping @Sendable (String) -> Void
     ) {
         self.actorID = actorID
         self.safe = safe
+        self.isDisplayFrameHeld = isDisplayFrameHeld
         self.providerID = providerID
         self.appName = appName
         self.windowTitle = windowTitle
@@ -726,11 +734,13 @@ final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate,
     }
 
     /// A picture of how it looks now. By itself none comes while nothing changes.
-    func getNewer(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async {
+    func getNewer(_ filter: () -> SCContentFilter, _ config: SCStreamConfiguration) async {
         let asked = DispatchTime.now().uptimeNanoseconds
-        guard let still = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled else { return }
+        guard let still = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter(), configuration: config), !Task.isCancelled else { return }
         if let safe { return safe.take(still, asked: asked) }
-        if case .own(let onBuffer) = output, let pixels = CMSampleBufferGetImageBuffer(still) { onBuffer(pixels) }
+        if case .own(let onBuffer) = output, let pixels = CMSampleBufferGetImageBuffer(still) {
+            OwnWindows.publishScreenCapture(at: asked, allowed: { !isDisplayFrameHeld(asked) }) { onBuffer(pixels) }
+        }
     }
 
     /// Nothing more goes out, and whoever shares hears why.
@@ -749,7 +759,8 @@ final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate,
         lock.lock()
         let isStopped = stopped
         lock.unlock()
-        guard !isStopped else { return }
+        let shown = SafePictures.nanoseconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+        guard !isStopped, !OwnWindows.holdsScreensWindow(windowID, captured: shown) else { return }
 
         // Only process complete dirty frames — never emit blank/idle/suspended frames.
         if let attachmentsArray = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
@@ -761,8 +772,11 @@ final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate,
         }
 
         if let safe { return safe.add(sampleBuffer) }
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        if case .own(let onBuffer) = output { return onBuffer(pixelBuffer) }
+        guard !isDisplayFrameHeld(shown), let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if case .own(let onBuffer) = output {
+            OwnWindows.publishScreenCapture(at: shown, allowed: { !isDisplayFrameHeld(shown) }) { onBuffer(pixelBuffer) }
+            return
+        }
         guard case .images(let onFrame) = output else { return }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = ciImage.extent
@@ -785,7 +799,9 @@ final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate,
             capturedAt: Date(),
             isIsolatedSurface: isIsolatedSurface
         )
-        onFrame(frame)
+        OwnWindows.publishScreenCapture(at: shown, allowed: {
+            !isDisplayFrameHeld(shown) && !OwnWindows.holdsScreensWindow(windowID, captured: shown)
+        }) { onFrame(frame) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -854,7 +870,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         candidate: ActorSurfaceWindowCandidate,
         maxEdgePx: Int,
         maxFPS: Int,
-        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
         await startWindow(actorID: actorID, candidate: candidate, maxEdgePx: maxEdgePx, maxFPS: maxFPS, output: .buffers(onBuffer), onEnded: onEnded)
@@ -893,7 +909,11 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
 
             let trimmedTitle = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let queue = DispatchQueue(label: "ai.xdive.surface.window.\(candidate.windowID)", qos: .userInitiated)
-            let safe = output.onBuffer.map { SafePictures(.window(candidate.windowID, of: scWindow.owningApplication?.processID ?? 0), queue: queue, onPicture: $0) }
+            let safe = output.onBuffer.map {
+                SafePictures(.window(candidate.windowID, of: scWindow.owningApplication?.processID ?? 0), queue: queue,
+                             isFromBefore: { OwnWindows.holdsScreensWindow(candidate.windowID, captured: $0) },
+                             onPicture: $0)
+            }
             let adapter = IsolatedSCStreamAdapter(
                 actorID: actorID,
                 providerID: "desktop_independent_window",
@@ -909,7 +929,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
 
             safe?.gate.getNewer = { [weak adapter] isOver in
                 Task {
-                    await adapter?.getNewer(filter, config)
+                    await adapter?.getNewer({ filter }, config)
                     isOver()
                 }
             }
@@ -922,10 +942,13 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             // appear right away even before the window next repaints (still zero focus stealing).
             switch output {
             case .images(let onFrame):
+                let asked = DispatchTime.now().uptimeNanoseconds
                 if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                   !Task.isCancelled,
+                   !Task.isCancelled, !OwnWindows.holdsScreensWindow(candidate.windowID, captured: asked),
                    !ActorSurfaceGlanceCapturer.isMostlyBlankOrBlack(initial) {
-                    onFrame(ActorSurfaceFrame(
+                    OwnWindows.publishScreenCapture(at: asked, allowed: {
+                        !OwnWindows.holdsScreensWindow(candidate.windowID, captured: asked)
+                    }) { onFrame(ActorSurfaceFrame(
                         actorID: actorID,
                         providerID: "desktop_independent_window",
                         image: initial,
@@ -935,10 +958,10 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                         displayID: nil,
                         capturedAt: Date(),
                         isIsolatedSurface: true
-                    ))
+                    )) }
                 }
             case .own, .buffers:
-                await adapter.getNewer(filter, config)
+                await adapter.getNewer({ filter }, config)
             }
 
             guard !Task.isCancelled else {
@@ -974,7 +997,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         maxEdgePx: Int,
         maxFPS: Int,
         keepOut: ScreenKeepOutInputs = ScreenKeepOutInputs(),
-        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
         await startDisplay(actorID: actorID, displayID: displayID, label: label, maxEdgePx: maxEdgePx, maxFPS: maxFPS, keepOut: keepOut, output: .buffers(onBuffer), onEnded: onEnded)
@@ -993,10 +1016,13 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
     /// person's passwords. Something kept out: an including filter over what MAY be shown now, so an app that opens later is not
     /// in the picture until a look has found it. Never the other way round.
     static func shareFilter(
-        display: SCDisplay, content: SCShareableContent, keptOut: ScreenKeepOutInputs, ownProcessID: Int32, isForOthers: Bool = true
+        display: SCDisplay, content: SCShareableContent, keptOut: ScreenKeepOutInputs, ownProcessID: Int32, isForOthers: Bool = true,
+        excludeOwnProcess: Bool = false
     ) -> ShareFilter {
         let managers = isForOthers ? PasswordManagers.among(content.applications.map(\.processID), but: keptOut.shownManagers) : []
         var keptOut = keptOut
+        let protected = OwnWindows.screensCaptureProtection().ids
+        keptOut.windowIDs.formUnion(protected)
         if isForOthers {
             keptOut.bundleIDs.formUnion(content.applications.filter { managers.contains($0.processID) }.map(\.bundleIdentifier))
         }
@@ -1008,15 +1034,18 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             return ScreenKeepOutWindow(windowID: window.windowID, processID: pid, title: window.title ?? "")
         }
         let actorScope = isForOthers ? "share" : "owner_ai"
-        let picture = ScreenKeepOut.picture(apps: apps, windows: windows, keptOut: keptOut, ownProcessID: ownProcessID, actorScope: actorScope)
+        let picture = ScreenKeepOut.picture(apps: apps, windows: windows, keptOut: keptOut, ownProcessID: ownProcessID, actorScope: actorScope,
+                                            excludeOwnProcess: excludeOwnProcess)
         let (may, out) = (Set(picture.shownProcessIDs), Set(picture.leftOutWindowIDs))
         let shown = content.applications.filter { may.contains($0.processID) }
         // A window in exceptingWindows is SHOWN when its app is not in the included list (SCStream.h), so only windows of
         // shown apps are listed here. A kept-out window of a kept-out app is therefore never listed, and its app is not shown.
         let left = content.windows.filter { out.contains($0.windowID) }
+        let covered = may.contains(ownProcessID) ? protected.intersection(out) : protected
         return ShareFilter(
             filter: SCContentFilter(display: display, including: shown, exceptingWindows: left),
-            key: "shown:\(picture.shownProcessIDs)|left:\(picture.leftOutWindowIDs)"
+            key: "shown:\(picture.shownProcessIDs)|left:\(picture.leftOutWindowIDs)|private:\(covered.sorted())",
+            protectedOwnWindows: covered
         ) { !may.contains($0.pid) || out.contains($0.id) }
     }
 
@@ -1027,7 +1056,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
     /// chose something else. One such change at a time, so a late one never brings back what an earlier choice showed.
     /// Returns why it failed; the share then stops, and never goes on with the old filter.
     static func updateShareFilter(
-        stream: SCStream, displayID: CGDirectDisplayID, keptOut: ScreenKeepOutInputs? = nil, ownProcessID: Int32, last: ShareFilterState
+        stream: SCStream, displayID: CGDirectDisplayID, keptOut: ScreenKeepOutInputs? = nil, ownProcessID: Int32, last: ShareFilterState,
+        isForOthers: Bool, excludeOwnProcess: Bool
     ) async -> String? {
         if let keptOut { last.keptOut = keptOut }
         return await last.inTurn {
@@ -1038,7 +1068,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                   let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 return "The screen could not be checked again, so sharing stopped."
             }
-            let built = shareFilter(display: display, content: content, keptOut: keptOut, ownProcessID: ownProcessID)
+            let built = shareFilter(display: display, content: content, keptOut: keptOut, ownProcessID: ownProcessID,
+                                    isForOthers: isForOthers, excludeOwnProcess: excludeOwnProcess)
             guard built.key != last.current().key else { return nil }
             do {
                 try await stream.updateContentFilter(built.filter)
@@ -1102,7 +1133,9 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         }
 
         let me = ProcessInfo.processInfo.processIdentifier
-        let built = Self.shareFilter(display: scDisplay, content: content, keptOut: keepOut, ownProcessID: me, isForOthers: output.isBuffers)
+        // The room displays this very stream. Exclude its process before the room appears, so it cannot feed back into itself.
+        let built = Self.shareFilter(display: scDisplay, content: content, keptOut: keepOut, ownProcessID: me, isForOthers: output.isBuffers,
+                                     excludeOwnProcess: output.isOwnPreview)
         let filter = built.filter
         let shareState = ShareFilterState(built, keptOut: keepOut)
         let config = Self.streamConfiguration(
@@ -1127,6 +1160,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             isIsolatedSurface: true,
             output: output,
             safe: safe,
+            isDisplayFrameHeld: shareState.isFromBefore,
             onEnded: onEnded
         )
 
@@ -1134,24 +1168,27 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
             safe?.gate.getNewer = { [weak adapter] isOver in
                 Task {
-                    await adapter?.getNewer(shareState.current().filter, config)
+                    await adapter?.getNewer({ shareState.current().filter }, config)
                     isOver()
                 }
             }
             shareState.follow = { [weak adapter, weak stream] in
                 guard let adapter, let stream else { return }
-                if let why = await Self.updateShareFilter(stream: stream, displayID: displayID, ownProcessID: me, last: shareState) { return adapter.end(why) }
-                await adapter.getNewer(shareState.current().filter, config)
+                if let why = await Self.updateShareFilter(stream: stream, displayID: displayID, ownProcessID: me, last: shareState,
+                                                          isForOthers: output.isBuffers, excludeOwnProcess: output.isOwnPreview) { return adapter.end(why) }
+                await adapter.getNewer({ shareState.current().filter }, config)
             }
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
 
             switch output {
             case .images(let onFrame):
+                let asked = DispatchTime.now().uptimeNanoseconds
                 if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                   !Task.isCancelled,
+                   !Task.isCancelled, !shareState.isFromBefore(asked),
                    !ActorSurfaceGlanceCapturer.isMostlyBlankOrBlack(initial) {
-                    onFrame(ActorSurfaceFrame(
+                    OwnWindows.publishScreenCapture(at: asked, allowed: { !shareState.isFromBefore(asked) }) {
+                        onFrame(ActorSurfaceFrame(
                         actorID: actorID,
                         providerID: "virtual_display",
                         image: initial,
@@ -1161,10 +1198,10 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                         displayID: displayID,
                         capturedAt: Date(),
                         isIsolatedSurface: true
-                    ))
+                    )) }
                 }
             case .own, .buffers:
-                await adapter.getNewer(filter, config)
+                await adapter.getNewer({ shareState.current().filter }, config)
             }
 
             guard !Task.isCancelled else {
@@ -1179,9 +1216,10 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             // Only a share of a whole screen ever changes its filter; an AI's own display never does.
             token.attachKeepOut({ inputs in
                 await Self.updateShareFilter(
-                    stream: stream, displayID: displayID, keptOut: inputs, ownProcessID: me, last: shareState
+                    stream: stream, displayID: displayID, keptOut: inputs, ownProcessID: me, last: shareState,
+                    isForOthers: output.isBuffers, excludeOwnProcess: output.isOwnPreview
                 )
-            }, still: { await adapter.getNewer(shareState.current().filter, config) })
+            }, still: { await adapter.getNewer({ shareState.current().filter }, config) })
             return token
         } catch {
             adapter.stop()
@@ -1305,6 +1343,9 @@ public final class ActorSurfaceStreamHub: ObservableObject {
     private var activeStreams: [String: ActiveStreamEntry] = [:]
     private var frameTimestamps: [String: [Date]] = [:]
     private var reconcileTask: Task<Void, Never>?
+    private var nextCaptureID: UInt64 = 0
+    /// Includes starts waiting for ScreenCaptureKit as well as active captures.
+    private var captureIDs: [String: UInt64] = [:]
     private var currentTargets: [ActorSeen] = []
     private var currentEverybody: [ActorSeen] = []
     private var currentDesktops: [String] = []
@@ -1344,18 +1385,17 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         let tierMaxFPS = tier.map { $0.maxFPS > 0 ? min(targetFPS, $0.maxFPS) : 0 } ?? targetFPS
         let tierMaxEdge = tier.map { $0.maxEdgePx > 0 ? min(maxEdgePx, $0.maxEdgePx) : maxEdgePx } ?? maxEdgePx
 
+        let shown = Set(actors.map(\.id) + desktopIDs)
+        guard tierEnabled, !shown.isEmpty, tierMaxFPS > 0 else {
+            stopAllStreams()
+            return
+        }
         (currentTargets, currentEverybody) = (actors, everybody)
         currentDesktops = desktopIDs
         currentTierID = tierID
         currentMaxEdgePx = max(120, tierMaxEdge)
-        currentTargetFPS = max(0, tierMaxFPS)
-
-        let shown = Set(actors.map(\.id) + desktopIDs)
-        guard tierEnabled, !shown.isEmpty, currentTargetFPS > 0 else {
-            stopAllStreams()
-            return
-        }
-        for id in activeStreams.keys where !shown.contains(id) { stopStream(for: id) }
+        currentTargetFPS = tierMaxFPS
+        for id in Array(captureIDs.keys) where !shown.contains(id) { stopStream(for: id) }
 
         reconcileTask?.cancel()
         reconcileTask = Task { @MainActor [weak self] in await self?.reconcile() }
@@ -1363,10 +1403,6 @@ public final class ActorSurfaceStreamHub: ObservableObject {
 
     /// Stops every capture at once, and asks no computer any more. The desktops stay, and so does the last picture of each.
     public func stopAll() {
-        (currentTargets, currentEverybody) = ([], [])
-        currentDesktops = []
-        currentTierID = "dormant"
-        currentTargetFPS = 0
         stopAllStreams()
         computers.look(.nobody)
     }
@@ -1480,6 +1516,12 @@ public final class ActorSurfaceStreamHub: ObservableObject {
     }
 
     private func stopAllStreams() {
+        captureIDs.removeAll()
+        (currentTargets, currentEverybody) = ([], [])
+        currentDesktops = []
+        currentTierID = "dormant"
+        currentMaxEdgePx = 0
+        currentTargetFPS = 0
         reconcileTask?.cancel()
         reconcileTask = nil
         for id in Array(activeStreams.keys) { stopStream(for: id) }
@@ -1489,6 +1531,7 @@ public final class ActorSurfaceStreamHub: ObservableObject {
     }
 
     private func stopStream(for id: String) {
+        captureIDs.removeValue(forKey: id)
         activeStreams.removeValue(forKey: id)?.token.stop()
         frameTimestamps.removeValue(forKey: id)
     }
@@ -1570,19 +1613,27 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         stopStream(for: id)
         setState(id, provider, .waitingForFirstFrame, label: label)
         let isDesktop = key.displayID != nil
+        nextCaptureID &+= 1
+        let captureID = nextCaptureID
+        captureIDs[id] = captureID
         let token = await start({ [weak self] frame in
-            Task { @MainActor [weak self] in self?.handleIncomingFrame(frame) }
+            Task { @MainActor [weak self] in
+                guard let self, captureIDs[id] == captureID else { return }
+                handleIncomingFrame(frame)
+            }
         }, { [weak self] reason in
             Task { @MainActor [weak self] in
-                guard self?.activeStreams[id]?.key == key else { return }
+                guard self?.captureIDs[id] == captureID, self?.activeStreams[id]?.key == key else { return }
                 self?.noPicture(id, reason, keepsLast: isDesktop)
             }
         })
-        guard !Task.isCancelled else {
+        guard !Task.isCancelled, captureIDs[id] == captureID else {
+            if captureIDs[id] == captureID { captureIDs.removeValue(forKey: id) }
             token?.stop()
             return
         }
         guard let token else {
+            captureIDs.removeValue(forKey: id)
             noPicture(id, isDesktop ? "This desktop can't be shown right now" : "This window can't be shown", keepsLast: isDesktop)
             return
         }

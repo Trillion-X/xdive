@@ -1690,6 +1690,7 @@ pub(crate) fn dispatch_trigger_operation(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if is_emergency {
+                state.revoke_user_turn();
                 let _ = state.computer_rpc().resolve_confirm_reply("*", false);
                 let _ = state.computer_rpc().op_cancel(&Map::new());
                 state.broadcast_ws(&json!({
@@ -1775,6 +1776,7 @@ pub(crate) fn dispatch_trigger_operation(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if engaged {
+                state.revoke_user_turn();
                 state.voice_runtime().be_quiet();
                 let _ = state.computer_rpc().op_cancel(&Map::new());
             }

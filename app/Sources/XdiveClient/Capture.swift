@@ -30,6 +30,7 @@ public struct CapturedFrame: Sendable {
 
     /// The running copy of the app it shows, nil for a whole screen.
     public var app: ProcessIdentity?
+    var screensCaptureTime: UInt64? = nil
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display, app: app) }
     public var meta: FrameMeta {
@@ -365,12 +366,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             return self.bound.map(self.boundAlive) ?? !self.options.guardsFrames
         }
         let live = LivePictures(screen, gate: gate)
+        live.publish = { [weak self] captured, handOff in
+            OwnWindows.publishScreenCapture(at: captured, allowed: { self?.screensCaptureAllows(captured) == true }, handOff) ?? false
+        }
         live.onApproved = { [weak self] picture, cover in
             guard let self, let visibility = picture.omniVisibility,
                   !stopped, !regionPending, movingTo == nil, leftOut?.isFromBefore(picture.shownAt) != true else { return }
             let area = picture.area
             let sx = area.widthPt / Double(CVPixelBufferGetWidth(picture.pixels))
             let sy = area.heightPt / Double(CVPixelBufferGetHeight(picture.pixels))
+            guard screensCaptureAllows(visibility.filterSelectedAt) else { return }
             let masks = cover.map {
                 CGRect(x: area.x + Double($0.x) * sx, y: area.y + Double($0.y) * sy,
                        width: Double($0.w) * sx, height: Double($0.h) * sy)
@@ -794,7 +799,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         let ownIncluded = !excludedPIDs.contains(me)
         let own = OwnWindowFilter.choose(includeOwn: ownIncluded, drawVisible: layer.visible, drawWindows: layer.ids)
         // Window-level `see: "hide"` rules (e.g. matching a specific window_title or window_id on an otherwise allowed app).
-        var hiddenWindowIDs = Set<UInt32>()
+        let protected = OwnWindows.screensCaptureProtection().ids
+        let found = Set(content.windows.filter {
+            $0.owningApplication?.processID == me && protected.contains($0.windowID)
+        }.map(\.windowID))
+        var hiddenWindowIDs = found
         for window in content.windows {
             guard let owner = window.owningApplication, !excludedPIDs.contains(owner.processID) else { continue }
             let target = WindowPolicyTarget(
@@ -809,12 +818,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
         // An exception is shown when its app is left out, and not shown otherwise (SCStream.h).
         let (out, except): (Set<pid_t>, [UInt32]) = switch own {
-        case .excludeApp(let except): (excludedPIDs.union([me]), except)
+        case .excludeApp(let except): (excludedPIDs.union([me]), except.filter { !protected.contains($0) })
         case .excludeWindows(let ids): (excludedPIDs.subtracting([me]), Array(Set(ids).union(hiddenWindowIDs)).sorted())
         }
         let filter = SCContentFilter(display: d, excludingApplications: content.applications.filter { out.contains($0.processID) },
                                      exceptingWindows: content.windows.filter { except.contains($0.windowID) })
-        return ShareFilter(filter: filter, key: "all but \(out.sorted()), \(own), hideW:\(hiddenWindowIDs.sorted())") {
+        let covered = out.contains(me) ? protected : found
+        return ShareFilter(filter: filter, key: "all but \(out.sorted()), \(own), hideW:\(hiddenWindowIDs.sorted()), private:\(covered.sorted())",
+                           protectedOwnWindows: covered) {
             out.contains($0.pid) || hiddenWindowIDs.contains($0.id)
         }
     }
@@ -951,7 +962,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         guard let pb = sb.imageBuffer else { return }
         // Where macOS says it changed, in pixels.
         let changed = live == nil ? nil : LiveArea.changed(info)
-        process(pb, status: status, displayTime: displayTime, captured: captured, changed: changed)
+        process(pb, status: status, displayTime: displayTime, captured: captured, changed: changed,
+                presentationNs: SafePictures.nanoseconds(sb.presentationTimeStamp))
     }
 
     /// The computer's own clock, on which the service and sound count too.
@@ -1007,6 +1019,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// One picture by itself. `counts`: whether it is still wanted once it is there, asked for then.
     private func takeSnapshot(_ counts: @escaping (Double) -> Bool) {
         guard !stopped, !snapshotPending, !regionPending else { return }
+        let askedNs = DispatchTime.now().uptimeNanoseconds
         let asked = clock.now()
         snapshotPending = true
         let generation = filterGeneration
@@ -1017,7 +1030,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
                 // A filter change since (display move) makes the picture stale.
                 guard let pb, !self.stopped, counts(asked), self.filterGeneration == generation else { return }
                 // The pixels were taken after `asked`: that is the earliest they can date from.
-                self.process(pb, status: nil, displayTime: nil, captured: asked, snapshotNs: acquisitionNs)
+                self.process(pb, status: nil, displayTime: nil, captured: asked, snapshotNs: acquisitionNs, filterSelectedAt: askedNs)
             }
         }
     }
@@ -1041,10 +1054,19 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         watchdog = t
     }
 
+    private func screensCaptureAllows(_ captured: UInt64) -> Bool {
+        let protected = OwnWindows.screensCaptureProtection()
+        guard captured >= protected.since else { return false }
+        if protected.ids.isEmpty { return true }
+        if let leftOut { return leftOut.protectsOwnWindows(protected.ids, at: captured) }
+        // A Private capture is constrained to its bound app; fail closed for xDive itself.
+        return options.guardsFrames && bound.map { $0.pid != getpid() } == true
+    }
+
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
     /// a complete frame. `changed` nil: nobody knows where it changed.
     func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?, changed: [LiveArea]? = nil,
-                 snapshotNs: UInt64? = nil) {
+                 snapshotNs: UInt64? = nil, filterSelectedAt: UInt64? = nil, presentationNs: UInt64? = nil) {
         refreshRegionIfDue()
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else {
@@ -1052,15 +1074,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             return
         }
         let streamNs = displayTime.map(Self.nanoseconds)
-        let shownAt = streamNs ?? UInt64(shown(captured) * 1e9)
+        let shownAt = filterSelectedAt ?? streamNs ?? presentationNs ?? UInt64(shown(captured) * 1e9)
         // An app that keeps passwords may be in it.
-        guard leftOut?.isFromBefore(shownAt) != true else {
+        guard screensCaptureAllows(shownAt), leftOut?.isFromBefore(shownAt) != true else {
             live?.lose()
             return
         }
         let visibility = options.mode == .screen && !options.guardsFrames && !options.isOnlyThatDisplay
             && !stopped && !regionPending && movingTo == nil && (status == .complete || status == nil)
-            ? (streamNs ?? snapshotNs).flatMap { omniCapture?.visibility(acquisitionNs: $0) } : nil
+            ? (streamNs ?? snapshotNs).flatMap { omniCapture?.visibility(acquisitionNs: $0, filterSelectedAt: shownAt) } : nil
         if let live {
             guard status == nil || status == .complete else { return }
             framesSeen += 1
@@ -1070,11 +1092,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         // Only complete frames carry new pixels; idle/blank/suspended do not.
         if let status, status != .complete {
             if status != .idle { return }
-            heartbeatIfDue(pb, area: area, captured: captured)
+            heartbeatIfDue(pb, area: area, captured: captured, shownAt: shownAt)
             return
         }
         framesSeen += 1
-        if let visibility, let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier), captured, nil) {
+        if let visibility, let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier), captured, nil),
+           screensCaptureAllows(visibility.filterSelectedAt) {
             omniCapture?.screen(pb, display: area, visibility: visibility, secureFields: fields)
         }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
@@ -1087,16 +1110,17 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         let changed = gate.feed(grid, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
-            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
+            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured, screensCaptureTime: shownAt)
         }
     }
 
-    func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry, captured: Double? = nil) {
+    func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry, captured: Double? = nil, shownAt: UInt64) {
         guard clock.now() - lastSent >= options.heartbeat else { return }
-        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, captured: captured)
+        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, captured: captured, screensCaptureTime: shownAt)
     }
 
-    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
+    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil,
+              screensCaptureTime: UInt64? = nil) {
         guard !stopped else { return }
         let on = Mapping(shotW: width, shotH: height, display: area)
         let places = changed.map { $0.count < 4 ? [] : [on.place(of: CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]))] }
@@ -1123,7 +1147,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
+        let captureTime = screensCaptureTime ?? UInt64(shown(captured) * 1e9)
+        OwnWindows.publishScreenCapture(at: captureTime, allowed: { screensCaptureAllows(captureTime) }) {
+            send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows,
+                 captured: captured, screensCaptureTime: captureTime)
+        }
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -1279,13 +1307,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil,
+              screensCaptureTime: UInt64? = nil) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured, app: bound))
+                              cropped: area != fullDisplay, windows: windows, captured: captured, app: bound, screensCaptureTime: screensCaptureTime))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

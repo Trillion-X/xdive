@@ -73,7 +73,7 @@ function turnsSharply(a: Sample,b: Sample,c: Sample) {
 }
 
 /** Sparse straight lines need samples between their corners for the pen to breathe. */
-function samples(points: readonly Point[], ink: PenInk) {
+function samples(points: readonly Point[], ink: PenInk, scale:number) {
   const line: Sample[]=[];
   let gone=0;
   for (const {values:[x=0,y=0]} of points) {
@@ -81,13 +81,13 @@ function samples(points: readonly Point[], ink: PenInk) {
     if (a) {
       const length=Math.hypot(x-a.x,y-a.y);
       if (!length) continue;
-      const steps=Math.min(1024,Math.ceil(length/5));
+      const steps=Math.min(1024,Math.ceil(length/(5*scale)));
       for (let j=1;j<steps;j++) line.push({x:a.x+(x-a.x)*j/steps,y:a.y+(y-a.y)*j/steps,gone:gone+length*j/steps,radius:0});
       gone+=length;
     }
     line.push({x,y,gone,radius:0});
   }
-  for (const p of line) p.radius=half(p.gone,gone,ink);
+  for (const p of line) p.radius=half(p.gone/scale,gone/scale,ink);
   return line;
 }
 
@@ -121,10 +121,11 @@ export const penOf=(group: SVGGElement) => pens.get(group);
 
 export function felt(path: Path, points: readonly Point[], ink: PenInk) {
   const style={...ink,width:path.style?.strokeWidth ?? ink.width ?? 3.4};
-  const line=samples(points,style), full=line.at(-1)?.gone ?? 0;
-  const edge=ink.edge_width ?? 1.4, shadow=ink.shadow;
+  const scale=path.scale ?? 1;
+  const line=samples(points,style,scale), full=line.at(-1)?.gone ?? 0;
+  const edge=(ink.edge_width ?? 1.4)*scale, shadow=ink.shadow;
   const outline=colour(ink.edge ?? '#FFFFFF@0.92'), shade=colour(shadow?.colour ?? '#000000@0.3',0.32);
-  const blur=shadow?.radius ?? 3.5, y=shadow?.y ?? 1.25;
+  const blur=(shadow?.radius ?? 3.5)*scale, y=(shadow?.y ?? 1.25)*scale;
   function shape(length:number,wider:number) {
     if (length>=full) return ribbon(line,wider);
     if (length<=0) return '';

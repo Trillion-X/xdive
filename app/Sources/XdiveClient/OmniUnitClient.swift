@@ -139,13 +139,11 @@ struct OmniUnitClient: Sendable {
     }()
 
     static let port = 8765
-    var send: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
-        try await Self.session.data(for: request)
-    }
+    var send: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil
 
     func submit(_ image: DuplexFrameCompositor.Frame, round: UInt64, ownerToken: String,
                 dynamics: DynamicsFrame, target: WindowPolicyTarget?, ax: Facts.Accessibility?,
-                bindingScope: BindingScope? = nil) async throws -> Receipt {
+                bindingScope: BindingScope? = nil, screenCaptureTime: UInt64? = nil) async throws -> Receipt {
         let skew = abs(image.cameraAcquisitionMs - image.screenAcquisitionMs)
         let endMs = max(image.cameraAcquisitionMs, image.screenAcquisitionMs)
         guard image.cameraAcquisitionMs == dynamics.timestampMs, skew <= DuplexFrameCompositor.maximumSkewMs,
@@ -160,7 +158,7 @@ struct OmniUnitClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(unit)
-        let reply = try await response(Reply.self, to: request)
+        let reply = try await response(Reply.self, to: request, screenCaptureTime: screenCaptureTime)
         guard reply.ok else { throw Failure.rejected }
         return reply.receipt
     }
@@ -177,9 +175,42 @@ struct OmniUnitClient: Sendable {
         return request
     }
 
-    private func response<T: Decodable>(_ type: T.Type, to request: URLRequest) async throws -> T {
-        let (data, response) = try await send(request)
+    private func response<T: Decodable>(_ type: T.Type, to request: URLRequest, screenCaptureTime: UInt64? = nil) async throws -> T {
+        let (data, response): (Data, URLResponse)
+        if let send {
+            (data, response) = try await send(request)
+        } else if let screenCaptureTime {
+            (data, response) = try await Self.sendScreenRequest(request, captured: screenCaptureTime)
+        } else {
+            (data, response) = try await Self.session.data(for: request)
+        }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw Failure.rejected }
         return try JSONDecoder().decode(type, from: data)
     }
+
+    /// The local service may receive an already submitted request later. Only the synchronous
+    /// URLSession task handoff is serialized with a Screens protection change.
+    private static func sendScreenRequest(_ request: URLRequest, captured: UInt64) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        let (results, completion) = AsyncThrowingStream<(Data, URLResponse), Error>.makeStream()
+        let task = session.dataTask(with: request) { data, response, error in
+            if let error { completion.finish(throwing: error) }
+            else if let data, let response {
+                completion.yield((data, response))
+                completion.finish()
+            } else { completion.finish(throwing: Failure.rejected) }
+        }
+        completion.onTermination = { _ in task.cancel() }
+        guard OwnWindows.publishScreenCapture(at: captured, {
+            task.resume()
+            return true
+        }) == true else {
+            completion.finish()
+            throw Failure.invalidEvidence
+        }
+        var result = results.makeAsyncIterator()
+        guard let value = try await result.next() else { throw CancellationError() }
+        return value
+    }
+
 }

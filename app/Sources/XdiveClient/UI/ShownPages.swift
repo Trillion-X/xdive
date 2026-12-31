@@ -8,6 +8,8 @@ import XdiveCore
     private var shown: [String: ShownPage] = [:]
     var windows: [String: NSWindow] { shown.mapValues(\.window) }
     var busy = { ShownPages.sincePress() < 15 }
+    /// A page doesn't wait longer than this for your sheet to lie on it.
+    var sheetSeconds = 2.0
     private let port: Int
 
     init(layer: ScreenLayerHostController) {
@@ -102,7 +104,7 @@ import XdiveCore
         }
         page.isMissing = { [weak self] in self?.layer?.stands(id, version: nil) }
         page.loudness = layer.loudness
-        page.begin(sheet: isNew && number == 1 ? item["sheet"] as? [String: Any] : nil)
+        page.begin(sheet: isNew && number == 1 ? item["sheet"] as? [String: Any] : nil, within: sheetSeconds)
     }
 
     func setLoudness(_ share: Double) {
@@ -303,7 +305,7 @@ private final class PressedAtOnce: WKWebView {
         buttons()
     }
 
-    func begin(sheet what: [String: Any]?) {
+    func begin(sheet what: [String: Any]?, within seconds: Double) {
         if let what, let file = Bundle.xdiveClient.file("sheet.html", in: "ScreenLayer") {
             paper = what
             let config = WKWebViewConfiguration(), messages = SheetMessages()
@@ -321,7 +323,7 @@ private final class PressedAtOnce: WKWebView {
             window.initialFirstResponder = view
             view.loadFileURL(file, allowingReadAccessTo: file.deletingLastPathComponent())
             timeout = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(seconds))
                 if !Task.isCancelled { self?.uncover() }
             }
             layout()

@@ -98,12 +98,7 @@ fn parse_args() -> Result<Option<ServiceConfig>, String> {
                     .parse::<u16>()
                     .map_err(|_| format!("invalid --http-port: {raw}"))?;
                 if !explicit_socket && cfg.http_port > 0 {
-                    let home = std::env::var_os("HOME")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| PathBuf::from("/tmp"));
-                    cfg.socket_path = home
-                        .join(".xdive")
-                        .join(format!("control-{}.sock", cfg.http_port));
+                    cfg.socket_path.set_file_name(format!("control-{}.sock", cfg.http_port));
                 }
             }
             "--screen-layer-dir" => {
@@ -377,11 +372,7 @@ fn main() {
                 "--port" => {
                     if let Some(val) = iter.next() {
                         if let Ok(port) = val.parse::<u16>() {
-                            let home = std::env::var_os("HOME")
-                                .map(PathBuf::from)
-                                .unwrap_or_else(|| PathBuf::from("/tmp"));
-                            mcp_cfg.socket_path =
-                                home.join(".xdive").join(format!("control-{port}.sock"));
+                            mcp_cfg.socket_path.set_file_name(format!("control-{port}.sock"));
                         }
                     }
                 }

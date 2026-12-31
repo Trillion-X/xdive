@@ -76,7 +76,9 @@ final class RoomSharedScreen {
         guard backend.hidesPasswords else { return false }
         let chosen = scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // Runs on the capture queue: no main-actor hop, so a busy interface cannot stall the picture.
-        let onBuffer: @Sendable (CVPixelBuffer) -> Void = { [sink] buffer in sink.push(buffer) }
+        let onBuffer: @Sendable (CVPixelBuffer, UInt64) -> Void = { [sink] buffer, captured in
+            sink.push(buffer, captured: captured)
+        }
         let startedWith = keepOutNow
         var token: ActorSurfaceStreamToken?
         if scopeID == "window" {

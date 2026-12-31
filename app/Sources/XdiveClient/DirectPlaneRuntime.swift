@@ -643,7 +643,8 @@ public final class DirectPlaneRuntime: ObservableObject {
         }
         guard let (round, scope) = context else { return nil }
         let receipt = try await client.submit(unit.image, round: round, ownerToken: ownerToken,
-                                              dynamics: unit.dynamics, target: target, ax: target == nil ? nil : unit.ax, bindingScope: scope)
+                                              dynamics: unit.dynamics, target: target, ax: target == nil ? nil : unit.ax,
+                                              bindingScope: scope, screenCaptureTime: unit.screenCaptureTime)
         // The POST returns a receipt. Leases are published over the session and
         // this authenticated readback covers either order of the two responses.
         if let scope, ["installed", "rest"].contains(receipt.lease.status),

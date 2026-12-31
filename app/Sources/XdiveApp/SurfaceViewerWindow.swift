@@ -321,6 +321,7 @@ final class SurfaceViewerController: ObservableObject {
     @Published var query = ""
     @Published var makingNew = false
     @Published private(set) var desktops: [AIDesktop] = []
+    @Published private var aiDesktopsEnabled = AIDesktops.areOn
     @Published var frames: [String: ActorSurfaceFrame] = [:]
     @Published var feedStates: [String: ActorSurfaceFeedState] = [:]
     @Published var attachments: [String: ActorSurfaceAttachment] = [:]
@@ -390,7 +391,7 @@ final class SurfaceViewerController: ObservableObject {
 
     /// The same cursors and marks that stand on the screens.
     var cursors: LiveCursors? { appState?.overlay.cursors }
-    var canOpenDesktops: Bool { surfaceHub.desktops.canOpen }
+    var canOpenDesktops: Bool { aiDesktopsEnabled && surfaceHub.desktops.canOpen }
     var screenRecordingGranted: Bool { surfaceHub.screenRecordingGranted }
     /// A few AIs are always looked at from their side.
     var side: WallOrder { isRoom || !chosenActorIDs.isEmpty ? .everyone : order }
@@ -440,7 +441,7 @@ final class SurfaceViewerController: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] all in
                 guard let self else { return }
-                withAnimation(Theme.Motion.snappy) { self.desktops = all }
+                withAnimation(Theme.Motion.snappy) { self.desktops = self.aiDesktopsEnabled ? all : [] }
                 self.somebodyCameOrWent()
             }
             .store(in: &cancellables)
@@ -779,6 +780,18 @@ final class SurfaceViewerController: ObservableObject {
 
     func closeDesktop(_ id: String) { surfaceHub.desktops.close(id) }
 
+    func setAIDesktopsEnabled(_ enabled: Bool) {
+        guard aiDesktopsEnabled != enabled else { return }
+        aiDesktopsEnabled = enabled
+        if !enabled {
+            let wasOnDesktop = openTile()?.desktop != nil
+            surfaceHub.desktops.closeAll()
+            desktops = []
+            if wasOnDesktop { return showWall() }
+        }
+        if isVisible { syncActiveStreams() }
+    }
+
     // MARK: Handing an app over
 
     /// With no AI and no desktop there is nobody to hand anything to.
@@ -818,7 +831,7 @@ final class SurfaceViewerController: ObservableObject {
 
     /// Moves the window there and tells the AI. An AI without a desktop gets one.
     func give(_ window: PlacedWindow?, home: CGRect, to target: HandOverTarget) async -> Bool {
-        guard let window else { return false }
+        guard canOpenDesktops, let window else { return false }
         let desktops = surfaceHub.desktops
         var made: String?
         let id: String
@@ -1203,6 +1216,8 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
     private let pointer: () -> CGPoint
     private var keepsOut: AnyCancellable?
     private var isOut = true
+    private var isShowingWindow = false
+    private var hasSeparateCaptureProtection = false
     private var saysSoon: Task<Void, Never>?
 
     /// It opened because the pointer rests on its sign, and nobody has done anything in it yet.
@@ -1224,23 +1239,44 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         let share = state.surfaceShare
         // Whoever lets their AIs see xDive too still keeps the screens of their other computers to themselves.
         let seenByAIs = state.$letModelSeeXdive.combineLatest(state.$captureMode, state.$privateApp).map { seesXdive, mode, app in
-            mode == .app ? Apps.find(app)?.processIdentifier == getpid() : seesXdive
+            (sees: mode == .app ? Apps.find(app)?.processIdentifier == getpid() : seesXdive, appOnly: mode == .app)
         }
         let isShared = share.$isSharing.combineLatest(share.$isLinkOnly, share.$sharedInRoom).map { $0 && !$1 || $2 != nil }
-        keepsOut = recording.$now.combineLatest(isShared, seenByAIs).sink { [weak self] uses, isShared, isSeenByAIs in
-            guard let self else { return }
-            isOut = isShared || isSeenByAIs || !uses.isEmpty
-            markWindow()
-            say(DesktopWall.keptOut(of: uses, isShared: isShared, isSeenByAIs: isSeenByAIs), after: saysAfter)
-        }
+        keepsOut = recording.$now.combineLatest(isShared, seenByAIs, state.$showsScreensInCaptures)
+            .sink { [weak self] uses, isShared, aiCapture, showsScreensInCaptures in
+                guard let self else { return }
+                let keptOutOf = showsScreensInCaptures ? [] : uses
+                let systemAIBlock = aiCapture.sees && (aiCapture.appOnly || !showsScreensInCaptures)
+                (isOut, hasSeparateCaptureProtection) = Self.captureExclusion(
+                    externalVisible: showsScreensInCaptures, peersCanSee: isShared,
+                    aiCanSee: aiCapture.sees, appOnly: aiCapture.appOnly, externalIsCapturing: !uses.isEmpty
+                )
+                markWindow()
+                say(DesktopWall.keptOut(of: keptOutOf, isShared: isShared, isSeenByAIs: systemAIBlock), after: saysAfter)
+            }
         controller.windowFrame = { [weak self] in
             guard let window = self?.window, window.isVisible else { return nil }
             return CGRect(origin: Displays.toAppKit(CGPoint(x: window.frame.minX, y: window.frame.maxY)), size: window.frame.size)
         }
     }
 
+    static func captureExclusion(externalVisible: Bool, peersCanSee: Bool, aiCanSee: Bool, appOnly: Bool, externalIsCapturing: Bool) -> (system: Bool, separate: Bool) {
+        let system = peersCanSee || (aiCanSee && (appOnly || !externalVisible)) || (externalIsCapturing && !externalVisible)
+        return (system, externalVisible && !system)
+    }
+
     /// macOS has one mark for both: what a recording doesn't get isn't in the person's own screenshots either. So it is only set while something records.
-    private func markWindow() { window?.sharingType = isOut ? NSWindow.SharingType.none : NSWindow.SharingType.readOnly }
+    private func markWindow() {
+        guard let window else { return }
+        guard let id = CGWindowID(exactly: window.windowNumber), id != 0 else {
+            window.sharingType = .none
+            return
+        }
+        let protectsInternally = isShowingWindow && hasSeparateCaptureProtection
+        if protectsInternally { OwnWindows.protectScreensWindow(id, protected: true) }
+        window.sharingType = isOut ? NSWindow.SharingType.none : NSWindow.SharingType.readOnly
+        if !protectsInternally { OwnWindows.protectScreensWindow(id, protected: false) }
+    }
 
     /// A screenshot looks like the beginning of a film, for up to 0.6 seconds as measured. The window is marked, but nothing is said about it.
     private func say(_ words: KeptOut?, after wait: Duration) {
@@ -1250,6 +1286,11 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
             try? await Task.sleep(for: wait)
             if !Task.isCancelled { self?.controller.keptOut = words }
         }
+    }
+
+    /// Apply the user's preference without changing when the wall is excluded from capture.
+    func syncAIDesktopsEnabled(_ enabled: Bool = AIDesktops.areOn) {
+        controller.setAIDesktopsEnabled(enabled)
     }
 
     func show(actors: [ActorSeen], sharedScreenID: String? = nil) {
@@ -1262,6 +1303,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
             controller.focusTile(.fromShared(screen))
         }
         window.orderFront(nil)
+        markWindow()
         // Never leave automatic initial first-responder focus on the header segmented control on open.
         window.makeFirstResponder(nil)
     }
@@ -1270,10 +1312,12 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
     var appearance: NSAppearance? { state.appearanceMode.nsAppearance }
 
     private func readyWindow() -> NSWindow {
+        isShowingWindow = true
         // Before anybody can see it, it is known whether a recording runs.
         recording.start()
         if let window {
             window.appearance = appearance
+            markWindow()
             return window
         }
         let root = SurfaceViewerView(state: state, controller: controller)
@@ -1296,6 +1340,8 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         controller.dismissHoverGlance()
         // First it's gone from the screen, and only then does nobody watch who films it.
         window?.orderOut(nil)
+        isShowingWindow = false
+        markWindow()
         controller.stop()
         recording.stop()
     }
@@ -1332,6 +1378,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         window.setFrame(ScreenLookHoverPopoverPlacement.compute(bubbleSize: size, triggerRect: there, visibleFrame: room).frame, display: false)
         controller.open(actors: [])
         window.orderFrontRegardless()
+        markWindow()
         window.makeFirstResponder(nil)
         peeking = Task { [weak self, weak group] in
             var away = 0
@@ -1376,6 +1423,8 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         endPeek()
         controller.dismissHoverGlance()
         window?.orderOut(nil)
+        isShowingWindow = false
+        markWindow()
         recording.stop()
         controller.setWindowSeen(true)
     }
@@ -1388,6 +1437,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         controller.chosenActorIDs = was.chosen
         controller.open(was.open)
         window.orderFront(nil)
+        markWindow()
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -1415,45 +1465,29 @@ struct WallSign: View {
     @ObservedObject var group: ScreenLookHoverPopoverGroup
     var title: String? = nil
     let open: () -> Void
-    @ViewState private var place = OnScreen.Place()
+    @ViewState private var anchor = Anchor()
     @Environment(\.isBeingMeasured) private var isBeingMeasured
+
+    @MainActor private final class Anchor { var frame = CGRect.zero }
+
+    private func register() { state.onWallSign?(group) { [anchor] in anchor.frame } }
 
     var body: some View {
         let id = SurfaceViewerWindowController.sign
         ScreenLookMenuRow(label: title ?? "Screens", symbol: "square.grid.2x2", trailingSymbol: "chevron.right", action: open)
-            .background(OnScreen(place: place) { $0 ? group.beginHover(id: id) : group.endHover(id: id) })
-            .onAppear { if !isBeingMeasured { state.onWallSign?(group) { [place] in place.frame } } }
+            .screenLookScreenHover(enabled: !isBeingMeasured) { isInside, frame in
+                if isInside {
+                    guard !frame.isEmpty else { return }
+                    anchor.frame = frame
+                    register()
+                    group.beginHover(id: id)
+                } else {
+                    group.endHover(id: id)
+                }
+            }
+            .onAppear { if !isBeingMeasured { register() } }
             .onDisappear { if !isBeingMeasured { group.unregister(id: id) } }
     }
-}
-
-/// Where a part of a window is on the screen, and whether the pointer is over it, also while another app is in front.
-private struct OnScreen: NSViewRepresentable {
-    @MainActor final class Place {
-        weak var view: NSView?
-        /// Empty while nobody can see it.
-        var frame: CGRect {
-            guard let view, let window = view.window, window.isVisible else { return .zero }
-            return window.convertToScreen(view.convert(view.bounds, to: nil))
-        }
-    }
-
-    final class Watch: NSView {
-        var over: (Bool) -> Void = { _ in }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            trackingAreas.forEach(removeTrackingArea)
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-        }
-        override func mouseEntered(with event: NSEvent) { over(true) }
-        override func mouseExited(with event: NSEvent) { over(false) }
-    }
-
-    let place: Place
-    let over: (Bool) -> Void
-    func makeNSView(context: Context) -> Watch { Watch() }
-    func updateNSView(_ view: Watch, context: Context) { (place.view, view.over) = (view, over) }
 }
 
 // MARK: - What the window shows

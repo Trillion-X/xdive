@@ -31,6 +31,7 @@ impl Within {
         }
         let door = McpSessionContext::new(McpStdioConfig {
             socket_path: state.socket_path().to_path_buf(),
+            data_dir: Some(state.data_dir_resolved()),
             token: state.config().token.clone(),
             client_id: client,
             hold_present: false,
@@ -46,8 +47,11 @@ impl Within {
             kind: self.door.client_kind.clone().or_else(|| Some("within".to_string())),
             we_run_it: true,
             turn_number: None,
+            action_turn: None,
             allowed_tool_globs: None,
-            denied_tool_globs: Vec::new(),
+            denied_tool_globs: crate::shared_tools::desktop_tool_denials(
+                crate::computer_rpc::desks::are_on_in(&self.door.config.data_dir_resolved()),
+            ),
         }
     }
 

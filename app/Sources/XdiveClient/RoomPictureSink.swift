@@ -21,6 +21,8 @@ final class RoomPictureSink: @unchecked Sendable {
     private let lock = NSLock()
     private var deliver: Deliver?
     private var latest: CVPixelBuffer?
+    private var captured: UInt64?
+    private let protection: ScreensCaptureProtection
     /// The longer side of the last picture, in pixels. Kept when the picture is not.
     private var longest: Int?
     private var pacer = StillPicturePacer()
@@ -37,18 +39,18 @@ final class RoomPictureSink: @unchecked Sendable {
     private var sharpening: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "ai.xdive.room-picture-sink", qos: .userInteractive)
 
-    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, deliver: @escaping Deliver) {
-        self.clock = clock
-        self.deliver = deliver
+    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         protection: ScreensCaptureProtection = OwnWindows.screensProtection, deliver: @escaping Deliver) {
+        (self.clock, self.protection, self.deliver) = (clock, protection, deliver)
     }
 
     /// From the capture queue: one new picture. Its timestamp is taken here, when it is handed over.
-    func push(_ buffer: CVPixelBuffer) {
+    func push(_ buffer: CVPixelBuffer, captured: UInt64 = DispatchTime.now().uptimeNanoseconds) {
         lock.lock()
         defer { lock.unlock() }
         pushed += 1
         guard !held, deliver != nil else { return }
-        latest = buffer
+        (latest, self.captured) = (buffer, captured)
         longest = max(CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer))
         send(.new)
         sharpen()
@@ -70,7 +72,7 @@ final class RoomPictureSink: @unchecked Sendable {
         guard let latest, latest === picture else { return true }
         let all = LiveArea(x: 0, y: 0, w: Int32(CVPixelBufferGetWidth(latest)), h: Int32(CVPixelBufferGetHeight(latest)))
         guard let black = Blackener().copy(of: latest, black: [all]) else { return false }
-        self.latest = black
+        (self.latest, captured) = (black, nil)
         send(.new)
         sharpen()
         return true
@@ -86,11 +88,22 @@ final class RoomPictureSink: @unchecked Sendable {
     /// Holding the lock. Its time is that of its sending, so pictures are never older than the one before.
     private func send(_ reason: Reason) {
         guard !held, let deliver, let latest else { return }
-        if reason != .sharper {
-            pacer.noteSent(now: clock())
-            handed += 1
+        func handOff() {
+            if reason != .sharper {
+                pacer.noteSent(now: clock())
+                handed += 1
+            }
+            deliver(latest, Int64(DispatchTime.now().uptimeNanoseconds), reason)
         }
-        deliver(latest, Int64(DispatchTime.now().uptimeNanoseconds), reason)
+        if let captured {
+            let admitted = protection.publish(at: captured, allowed: { true }) {
+                handOff()
+                return true
+            }
+            if admitted == nil { (self.latest, self.captured) = (nil, nil) }
+        } else {
+            handOff()
+        }
     }
 
     // MARK: Sharper
@@ -158,7 +171,7 @@ final class RoomPictureSink: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         held = true
-        latest = nil
+        (latest, captured) = (nil, nil)
     }
 
     /// The new filter is in: pictures flow again.
@@ -173,7 +186,7 @@ final class RoomPictureSink: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         deliver = nil
-        latest = nil
+        (latest, captured) = (nil, nil)
         sharpening?.cancel()
         sharpening = nil
         tellWaiting()

@@ -168,3 +168,31 @@ private final class Counter: @unchecked Sendable {
         #expect(screen == (1920, 1080))
     }
 }
+
+
+@Test func registerAndReopenPreventRoomFromResendingAnOldPicture() {
+    let protection = ScreensCaptureProtection(now: { 20 })
+    let counter = Counter()
+    let clock = FakeClock()
+    let sink = RoomPictureSink(clock: { clock.now }, protection: protection) { counter.add($2) }
+    defer { sink.close() }
+
+    sink.push(picture(), captured: 19)
+    #expect(counter.delivered == 1)
+
+    protection.change(71, protected: true)
+    clock.now += 0.6
+    sink.resendIfDue()
+    #expect(counter.delivered == 1)
+    #expect(sink.latestPicture() == nil)
+
+    protection.change(71, protected: false)
+    protection.change(72, protected: true)
+    sink.push(picture(), captured: 20)
+    sink.restartStill()
+    sink.resendIfDue()
+    #expect(counter.delivered == 1)
+
+    sink.push(picture(), captured: 21)
+    #expect(counter.delivered == 2)
+}

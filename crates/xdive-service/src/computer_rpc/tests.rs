@@ -496,6 +496,17 @@ fn what_only_the_picture_shows_is_clicked_and_then_typed_into() {
 }
 
 #[test]
+fn detailed_actions_report_the_apps_route_even_when_a_named_control_falls_back() {
+    let app = App::open(bank());
+    for (line, via) in [("click Next", "pid-events"), ("click Next", "ax-press"), ("wait 1", "noop")] {
+        app.is().answers = [json!({"ok": true, "observed": {"via": via}})].into();
+        let reply = app.call(json!({"client": "a", "lines": [line], "detailed": true}));
+        assert_eq!(reply["executed_rung_id"], via, "{reply}");
+        assert_eq!(reply["attempts"].as_array().unwrap().last().unwrap()["tier_or_rung"], via);
+    }
+}
+
+#[test]
 fn a_thing_that_changed_in_that_moment_is_found_again_once() {
     let app = App::open(bank());
     let stale = || json!({ "ok": false, "error": "stale_target" });
@@ -505,6 +516,7 @@ fn a_thing_that_changed_in_that_moment_is_found_again_once() {
     app.is().then = Some(moved);
     let answer = app.call(json!({ "client": "a", "lines": ["click Next"], "detailed": true }));
     assert_eq!(app.seen(), ["press #2 of e1", "press #3 of e2"]);
+    assert!(answer["executed_rung_id"].is_null());
     assert_eq!((&answer["ok"], &answer["landed"], &answer["fallback_reasons"][0]["reason"]), (&json!(true), &json!(true), &json!("stale_target_retry")));
 
     app.is().answers = [stale(), stale(), stale()].into();
@@ -1402,6 +1414,24 @@ fn a_box_counts_from_the_corner_of_their_drawing() {
     assert_eq!(marks[1]["at"][0]["of"], json!([1000, 800]));
     assert_eq!(marks[2]["to"], part);
     assert_eq!(marks[2]["at"][0]["w"], 80);
+}
+
+#[test]
+fn a_stroke_uses_the_whole_picture_when_it_extends_past_the_sheet() {
+    let app = App::open(bank());
+    let id = "drawing:ab12cd34";
+    let pose = json!({ "ref": "stroke:set:0", "offset": [90, 100], "scale": 2, "angle": 90 });
+    app.state.upsert_board_item(json!({
+        "kind": "drawing", "id": id, "x": 100, "y": 100, "width": 400, "height": 300,
+        "data": { "picture_place": { "x": 90, "y": 100, "width": 500, "height": 300 }, "picture_pose": pose }
+    }));
+    let (_, drew) = app.mark(json!({ "at": id, "draw": "M 450 50 L 475 50" }));
+    assert_eq!(drew.len(), 1);
+    let mark = &app.is().marks[0];
+    assert_eq!(mark["at"][0], json!({
+        "drawing": id, "drawing_pose": pose, "x": 90.0, "y": 100.0, "w": 500.0, "h": 300.0
+    }));
+    assert_eq!(mark["view"], json!([500.0, 300.0]));
 }
 
 #[test]
@@ -2308,4 +2338,230 @@ fn at_the_lock_screen_an_ai_hears_that_the_computer_is_locked() {
     assert!(locked.starts_with("This computer is locked"), "{locked}");
     assert!(!locked.contains("Accessibility"), "{locked}");
     assert!(super::things::why_nothing(false).contains("Accessibility"));
+}
+
+/// Exercise the socket tool gate and count actual commands at the in-memory app.
+fn turn_action(app: &App, connection: &str, claimed: u64) -> Result<Value, ServiceError> {
+    turn_lines(app, connection, claimed, &["click Next"])
+}
+
+fn turn_lines(app: &App, connection: &str, claimed: u64, lines: &[&str]) -> Result<Value, ServiceError> {
+    let req = json!({
+        "tool": "xdive_act", "arguments": { "lines": lines },
+        "turn_number": claimed, "actor_id": "peer:other", "we_run_it": true
+    });
+    crate::socket::dispatch_op(&app.state, "tool_exec", req.as_object().unwrap(), Some(connection), None)
+}
+
+fn refused_turn(app: &App, connection: &str, claimed: u64) {
+    let answer = turn_action(app, connection, claimed).unwrap();
+    assert_eq!(answer["isError"], true);
+    assert_eq!(answer["content"][0]["text"], "Blocked: stale turn. This request is older than xDive’s current turn.");
+    assert!(app.seen().is_empty());
+}
+
+#[test]
+fn action_turn_stop_and_same_actor_supersession_keep_the_original_binding() {
+    let app = App::open(bank());
+    let state = &app.state;
+    let actor = "peer:first";
+    let first = state.open_user_turn(&[actor.into()], false, false);
+    let old = state.grants.for_turn(actor, first);
+    let newer = state.open_user_turn(&[actor.into()], false, false);
+    refused_turn(&app, &old.connection, newer);
+    let fresh = state.grants.for_turn(actor, newer);
+    assert_eq!(turn_action(&app, &fresh.connection, first).unwrap()["isError"], false);
+    assert_eq!(app.seen(), ["press #2 of e1"]);
+    let stop = state.revoke_user_turn();
+    refused_turn(&app, &fresh.connection, stop);
+}
+
+#[test]
+fn action_turn_expired_connection_cannot_fall_back_to_a_claimed_current_turn() {
+    let app = App::open(bank());
+    let actor = "peer:first";
+    let first = app.state.open_user_turn(&[actor.into()], false, false);
+    let child = app.state.grants.for_turn(actor, first);
+    let connection = child.connection.clone();
+    drop(child);
+    assert!(matches!(turn_action(&app, &connection, first), Err(ServiceError::Forbidden(_))));
+    assert!(app.seen().is_empty());
+}
+
+#[test]
+fn action_turn_unrelated_actor_allows_only_the_bound_child_until_global_stop() {
+    let app = App::open(bank());
+    let state = &app.state;
+    let actor = "peer:first";
+    let first = state.open_user_turn(&[actor.into()], false, false);
+    let child = state.grants.for_turn(actor, first);
+    let other = state.open_user_turn(&["peer:other".into()], false, false);
+    assert!(!state.has_newer_words(actor, first));
+    assert_eq!(turn_action(&app, &child.connection, other).unwrap()["isError"], false);
+    assert_eq!(app.seen(), ["press #2 of e1"]);
+    refused_turn(&app, actor, other);
+    refused_turn(&app, "unknown", first);
+    let stop = state.revoke_user_turn();
+    // Speech history and child liveness alone would still allow A.
+    assert!(!state.has_newer_words(actor, first));
+    assert!(state.grants.turn(&child.connection).is_some());
+    refused_turn(&app, &child.connection, stop);
+}
+
+#[test]
+fn action_turn_confirmation_rechecks_stop_expiry_and_supersession() {
+    for event in ["other", "stop", "expired", "same", "session", "completed"] {
+        let app = App::open(bank());
+        let state = &app.state;
+        let actor = "peer:first";
+        let first = state.open_user_turn_for_session(Some("voice"), &[actor.into()], true, true);
+        let child = state.grants.for_turn(actor, first);
+        let connection = child.connection.clone();
+        app.is().is_busy = true;
+        thread::scope(|scope| {
+            let step = scope.spawn(|| turn_lines(&app, &connection, first, &["click \"Delete account\""]).unwrap());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.is().seen.is_empty() {
+                assert!(!step.is_finished() && Instant::now() < deadline, "{event}: no question");
+                thread::yield_now();
+            }
+            assert_eq!(app.seen(), ["Press \"Delete account\"?"]);
+            state.open_user_turn(&["peer:other".into()], true, true);
+            assert!(!state.has_user_turn_grant(Some(actor), Some(first), true, true));
+            match event {
+                "stop" => { state.revoke_user_turn(); }
+                "expired" => drop(child),
+                "same" => { state.open_user_turn(&[actor.into()], false, false); }
+                "session" => {
+                    state.rekey_live_session("voice", "renamed");
+                    state.revoke_user_turn_for_session("renamed");
+                }
+                "completed" => assert!(state.complete_actor_turn_number(actor, first)),
+                _ => state.revoke_user_turn_for_session("elsewhere"),
+            }
+            let hub = state.computer_rpc();
+            let id = hub.lock().pending_confirm_waiters.keys().next().unwrap().clone();
+            app.is().is_busy = false;
+            assert!(hub.resolve_confirm_reply(&id, Some(true)));
+            let answer = step.join().unwrap();
+            let seen = app.seen();
+            assert_eq!(answer["isError"], event != "other", "{event}: {answer}");
+            if event == "other" {
+                assert_eq!(seen.len(), 1);
+                assert!(seen[0].starts_with("press #1 of "), "{seen:?}");
+            } else {
+                assert!(seen.is_empty(), "{event}: {seen:?}");
+            }
+            assert!(hub.lock().pending_cmd_waiters.is_empty());
+        });
+    }
+}
+
+#[test]
+fn action_turn_stop_at_enqueue_blocks_first_and_subsequent_commands() {
+    for before_first in [true, false] {
+        let app = App::open(bank());
+        let state = &app.state;
+        let first = state.open_user_turn(&["peer:first".into()], false, false);
+        let child = state.grants.for_turn("peer:first", first);
+        state.open_user_turn(&["peer:other".into()], false, false);
+        let service = state.clone();
+        let stop = Box::new(move || { service.revoke_user_turn(); });
+        super::act::BEFORE_ENQUEUE.set(Some(if before_first { stop } else {
+            Box::new(move || super::act::BEFORE_ENQUEUE.set(Some(stop)))
+        }));
+        let answer = turn_lines(&app, &child.connection, first, &["click Next", "click Next"]).unwrap();
+        assert_eq!(answer["isError"], true, "{answer}");
+        assert_eq!(answer["content"][0]["text"], crate::state::STALE_TURN);
+        let seen = app.seen();
+        if before_first { assert!(seen.is_empty()); } else { assert_eq!(seen, ["press #2 of e1"]); }
+        assert!(state.computer_rpc().lock().pending_cmd_waiters.is_empty());
+    }
+}
+
+#[test]
+fn action_turn_missing_owner_history_and_late_registration_never_authorize() {
+    let app = App::open(bank());
+    let state = &app.state;
+    let first = state.open_user_turn(&["peer:first".into()], true, true);
+    let unknown = state.grants.for_turn("peer:unknown", first);
+    state.record_actor_turn_number("peer:unknown", first);
+    let newer = state.open_user_turn(&["peer:other".into()], true, true);
+    refused_turn(&app, &unknown.connection, newer);
+    state.revoke_user_turn();
+    let late = state.grants.for_turn("peer:first", first);
+    let next = state.open_user_turn(&["peer:third".into()], false, false);
+    refused_turn(&app, &late.connection, next);
+    let fresh = state.grants.for_turn("peer:third", next);
+    assert_eq!(turn_action(&app, &fresh.connection, first).unwrap()["isError"], false);
+    assert_eq!(app.seen(), ["press #2 of e1"]);
+}
+
+#[test]
+fn action_turn_interrupted_sound_needs_a_known_new_target_and_keeps_call_control_strict() {
+    let app = App::open(bank());
+    let state = &app.state;
+    let first = state.open_user_turn(&["peer:first".into()], true, true);
+    let child = state.grants.for_turn("peer:first", first);
+    let sound = state.a_sound_cuts_off();
+    refused_turn(&app, &child.connection, sound);
+    state.words_came();
+    refused_turn(&app, &child.connection, sound);
+    let other = state.open_user_turn(&["peer:other".into()], true, true);
+    assert_eq!(turn_action(&app, &child.connection, other).unwrap()["isError"], false);
+    assert_eq!(app.seen(), ["press #2 of e1"]);
+    let end = json!({"tool":"xdive_end_call", "turn_number":other, "arguments":{}});
+    let refused = crate::socket::dispatch_op(state, "tool_exec", end.as_object().unwrap(), Some(&child.connection), None).unwrap();
+    assert_eq!(refused["isError"], true);
+    assert_eq!(refused["content"][0]["text"], crate::state::STALE_TURN);
+    let unknown = state.open_user_turn(&["a display name".into()], false, false);
+    refused_turn(&app, &child.connection, unknown);
+    let name = state.grants.for_turn("a display name", unknown);
+    let another = state.open_user_turn(&["peer:another".into()], false, false);
+    refused_turn(&app, &name.connection, another);
+    refused_turn(&app, &child.connection, another);
+}
+
+#[test]
+fn action_turn_owner_stop_and_emergency_end_old_grants_on_every_actor() {
+    for emergency in [false, true] {
+        let app = App::open(bank());
+        let state = &app.state;
+        let a = state.open_user_turn(&["peer:a".into()], false, false);
+        let first = state.grants.for_turn("peer:a", a);
+        let b = state.open_user_turn(&["peer:b".into()], false, false);
+        let second = state.grants.for_turn("peer:b", b);
+        if emergency {
+            assert!(crate::sound_gestures::dispatch_sound_gesture_operation(state, "emergency_stop", &json!({})));
+        } else {
+            crate::socket::dispatch_op(state, "stop", &Map::new(), None, None).unwrap();
+        }
+        let after = state.open_user_turn(&["peer:c".into()], false, false);
+        for child in [first, second] {
+            refused_turn(&app, &child.connection, after);
+            let direct = json!({"lines":["click Next"], "turn_number":after});
+            assert!(matches!(crate::socket::dispatch_op(state, "act", direct.as_object().unwrap(), Some(&child.connection), None), Err(ServiceError::Forbidden(_))));
+        }
+        assert!(app.seen().is_empty());
+    }
+}
+
+#[test]
+fn action_turn_old_session_release_cannot_revoke_a_new_grant_or_revive_a_retired_one() {
+    let app = App::open(bank());
+    let state = &app.state;
+    let actor = "peer:first";
+    let first = state.open_user_turn_for_session(Some("old"), &[actor.into()], false, false);
+    let old = state.grants.for_turn(actor, first);
+    let second = state.open_user_turn_for_session(Some("next"), &[actor.into()], false, false);
+    let new = state.grants.for_turn(actor, second);
+    let other = state.open_user_turn(&["peer:other".into()], false, false);
+    state.revoke_user_turn_for_session("old");
+    state.release_actor_user_turn_grant(actor, first);
+    refused_turn(&app, &old.connection, other);
+    assert_eq!(turn_action(&app, &new.connection, other).unwrap()["isError"], false);
+    assert_eq!(app.seen(), ["press #2 of e1"]);
+    state.clear_actor_turn_numbers(actor);
+    state.begin_heard_turn(actor, second);
+    refused_turn(&app, &new.connection, other);
 }

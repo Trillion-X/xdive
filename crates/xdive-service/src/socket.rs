@@ -404,7 +404,7 @@ pub fn dispatch_op(
     client: Option<&str>,
     kind: Option<&str>,
 ) -> Result<Value, ServiceError> {
-    dispatch_op_inner(state, op, req, client, kind, false)
+    dispatch_op_inner(state, op, req, client, kind, false, None)
 }
 
 pub(crate) fn dispatch_speech_reply(
@@ -413,32 +413,41 @@ pub(crate) fn dispatch_speech_reply(
     actor: &str,
     voice_requested: bool,
 ) -> Result<Value, ServiceError> {
-    dispatch_op_inner(state, "say", req, Some(actor), None, voice_requested)
+    dispatch_op_inner(state, "say", req, Some(actor), None, voice_requested, None)
 }
 
-fn dispatch_op_inner(
+pub(crate) fn dispatch_op_inner(
     state: &ServiceState,
     op: &str,
     req: &Map<String, Value>,
     client: Option<&str>,
     kind: Option<&str>,
     voice_requested: bool,
+    action: Option<crate::state::ActionTurn>,
 ) -> Result<Value, ServiceError> {
     use crate::grants::{resolve_user_session, Grant};
     let session = resolve_user_session(state, client);
-    let tool_caller = || {
+    let tool_caller = || -> Result<_, ServiceError> {
         let turn = client.and_then(|id| state.grants.turn(id));
+        // A child can finish after the socket check. Never downgrade its expired
+        // connection to an ordinary caller with a request-supplied turn.
+        if turn.is_none() && client.is_some_and(|id| id.starts_with("turn:")) {
+            return Err(ServiceError::Forbidden("This connection is no longer active.".into()));
+        }
+        let child = client.zip(turn.as_ref().map(|(id, _)| id.as_str()));
         let session_turn = turn.as_ref().map(|(_, number)| *number);
         let client = turn.as_ref().map(|(id, _)| id.as_str()).or(client);
-        crate::shared_tools::ToolCaller {
+        let turn_number = session_turn.or_else(|| client.and_then(|id| state.actor_turn_number(id))).or_else(|| crate::state::requested_turn_number(req));
+        Ok(crate::shared_tools::ToolCaller {
             client_id: client.map(String::from),
             actor_key: client.map(|id| state.chats().key_of(id).unwrap_or_else(|| id.to_owned())),
             kind: kind.map(String::from),
             we_run_it: client.is_some_and(|id| crate::within::is_one(id) || state.chats().is_ours(id) == Some(true)),
-            turn_number: session_turn.or_else(|| client.and_then(|id| state.actor_turn_number(id))).or_else(|| crate::state::requested_turn_number(req)),
+            turn_number,
+            action_turn: Some(state.action_turn(turn_number, child)),
             allowed_tool_globs: None,
-            denied_tool_globs: Vec::new(),
-        }
+            denied_tool_globs: crate::shared_tools::desktop_tool_denials(state.ai_desktops_enabled()),
+        })
     };
     match op {
         "set_participant_permissions" => {
@@ -462,6 +471,12 @@ fn dispatch_op_inner(
         // It says which company reads what the person's new chats are called.
         "capabilities_set_preferences" if !session.may(Grant::EditLists) && req.contains_key(crate::lists::arrive::SORTED_BY) => {
             Err(ServiceError::Forbidden("Only the person says who sorts new chats.".to_string()))
+        }
+        // A participant cannot change the user's desktop preference.
+        "capabilities_set_preferences"
+            if client.is_some() && req.contains_key(crate::computer_rpc::desks::AI_DESKTOPS_SETTING_KEY) =>
+        {
+            Err(ServiceError::Forbidden("Only the person can turn AI desktops on or off.".to_string()))
         }
         "lists_undo" | "lists_redo" | "lists_remove" if !session.may(Grant::EditLists) => {
             Err(ServiceError::Forbidden("Only the person takes something out of the list or takes a change back here. Use xdive_organize.".to_string()))
@@ -1039,6 +1054,11 @@ fn dispatch_op_inner(
             Ok(json!({ "ok": state.computer_rpc().resolve_confirm_reply(id, req.get("approved").and_then(Value::as_bool)) }))
         }
         "observe" | "find" | "elements" | "act" | "mark" | "cursor" => {
+            // A direct act and a tool use the same server binding. Never recover it from arguments.
+            let direct = if op == "act" && action.is_none() { Some(tool_caller()?) } else { None };
+            let client = direct.as_ref().and_then(|caller| caller.client_id.as_deref()).or(client);
+            let action = action.as_ref().or_else(|| direct.as_ref()?.action_turn.as_ref());
+            if let Some(turn) = action { state.with_action(turn, || ())?; }
             // Whom the person sent away neither sees the screen nor touches it.
             if state.is_kicked_request(client, req) {
                 return Err(ServiceError::Forbidden(crate::hub_ops::KICKED_REFUSAL_ERROR.to_string()));
@@ -1063,11 +1083,11 @@ fn dispatch_op_inner(
                 "mark" => screen.op_mark(state, &asked),
                 // The cursors are on the person's own screen.
                 "cursor" => state.computer_rpc().op_cursor(state, &asked),
-                _ => screen.op_act(state, &asked),
+                _ => screen.act_on_turn(state, &asked, action.expect("act resolved its caller")),
             }
         }
-        // Also for an AI whose list of tools is from before.
-        "virtual_display" if !crate::computer_rpc::desks::are_on() => Err(ServiceError::BadRequest(crate::computer_rpc::desks::NOT_IN_THIS_VERSION.to_string())),
+        // Per-user data switch in capabilities-settings.json (`ai_desktops_enabled`, default true).
+        "virtual_display" if !state.ai_desktops_enabled() => Err(ServiceError::BadRequest(crate::computer_rpc::desks::DISABLED_BY_USER.to_string())),
         "check" | "decide" | "virtual_display" => {
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));
@@ -1092,6 +1112,7 @@ fn dispatch_op_inner(
         "capabilities" => crate::activity_field::op_capabilities(state, req),
         "mode" | "set_mode" => crate::user_settings::op_public_mode(state, req),
         "cancel" | "stop" => {
+            if client.is_none() { state.revoke_user_turn(); }
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));
             state.computer_rpc().op_cancel(&asked)
@@ -1112,7 +1133,6 @@ fn dispatch_op_inner(
         | "surface_acl"
         | "share_grant"
         | "share_revoke"
-        | "share_access"
         | "share_list" => {
             let mut prepared = req.clone();
             if op == "surface_publish" && !prepared.contains_key("kind") {
@@ -1472,7 +1492,7 @@ fn dispatch_op_inner(
         "kicked_actors" | "actors_kicked" => Ok(state.list_kicked_actors()),
         "capabilities_set_preferences" => {
             let reply = state.save_capabilities_preferences(req);
-            if req.contains_key(crate::lists::arrive::SORTED_BY) {
+            if reply["ok"] == true && req.contains_key(crate::lists::arrive::SORTED_BY) {
                 crate::lists::arrive::tell_sorting(state);
             }
             Ok(reply)
@@ -1662,7 +1682,7 @@ fn dispatch_op_inner(
                 .and_then(Value::as_str)
                 .unwrap_or("mcp_jsonrpc");
             let wire_fmt = crate::shared_tools::wire_format_by_name(wire_name);
-            let caller = tool_caller();
+            let caller = tool_caller()?;
             let formatted = crate::shared_tools::format_tools(
                 crate::shared_tools::catalog(),
                 &wire_fmt,
@@ -1698,7 +1718,7 @@ fn dispatch_op_inner(
                 .get("wire_format")
                 .and_then(Value::as_str)
                 .unwrap_or("mcp_jsonrpc");
-            let caller = tool_caller();
+            let caller = tool_caller()?;
             let outcome = crate::shared_tools::run_tool(state, &caller, tool_name, &raw_args);
             Ok(crate::shared_tools::format_tool_result(&outcome, wire_name))
         }
@@ -2091,6 +2111,44 @@ mod tests {
         state.kick_actor(json!({ "actor_id": "builder" }).as_object().unwrap());
         assert_eq!(chime("build failed").unwrap()["sent"], false, "someone removed from the room");
         assert!(told().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ai_client_cannot_change_ai_desktops_enabled_while_user_app_can() {
+        let (state, dir) = temp_state("ai-desktops-authz");
+        let set = |client: Option<&str>, asked: Value| {
+            dispatch_op(
+                &state,
+                "capabilities_set_preferences",
+                asked.as_object().unwrap(),
+                client,
+                None,
+            )
+        };
+
+        // User's Mac app (non-AI client) turns AI desktops OFF.
+        let off = set(None, json!({ "ai_desktops_enabled": false })).unwrap();
+        assert_eq!(off["ok"], json!(true));
+        assert!(!state.ai_desktops_enabled());
+
+        // An AI client cannot re-enable or toggle ai_desktops_enabled.
+        let blocked_on = set(Some("mcp_rust_1"), json!({ "ai_desktops_enabled": true }));
+        assert!(matches!(blocked_on, Err(ServiceError::Forbidden(_))), "{blocked_on:?}");
+        let blocked_off = set(Some("mcp_nova"), json!({ "ai_desktops_enabled": false }));
+        assert!(matches!(blocked_off, Err(ServiceError::Forbidden(_))), "{blocked_off:?}");
+        assert!(!state.ai_desktops_enabled(), "AI attempt must not mutate setting");
+
+        // AI client can still set non-restricted preferences without touching ai_desktops_enabled.
+        let allowed = set(Some("mcp_rust_1"), json!({ "remember_quiet_turns": true })).unwrap();
+        assert_eq!(allowed["ok"], json!(true));
+        assert!(!state.ai_desktops_enabled(), "ai_desktops_enabled must stay false");
+
+        // User's Mac app can turn AI desktops back ON.
+        let on = set(None, json!({ "ai_desktops_enabled": true })).unwrap();
+        assert_eq!(on["ok"], json!(true));
+        assert!(state.ai_desktops_enabled());
+
         let _ = fs::remove_dir_all(dir);
     }
 

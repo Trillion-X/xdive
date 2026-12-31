@@ -19,15 +19,44 @@ const REST_AFTER: Duration = Duration::from_secs(90);
 pub(super) const LONGEST_QUESTION: Duration = Duration::from_secs(45);
 const DID_NOT_OPEN: &str = "Your own desktop didn't answer. Try again in a moment. Nothing was done, and nothing reached the person's screen.";
 
-/// Whether AIs get desktops in this version. The app reads the same file.
-pub fn are_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        serde_json::from_str::<Value>(include_str!("../../../../app/Sources/XdiveClient/Resources/Tokens/ai-desktops.json")).is_ok_and(|file| file["are_on"] == true)
-    })
+/// Per-user setting key in `~/.xdive/capabilities-settings.json`. Absent or omitted defaults to `true` (ON).
+pub const AI_DESKTOPS_SETTING_KEY: &str = "ai_desktops_enabled";
+
+/// Default user data directory (`$XDIVE_DATA_DIR`, else `$HOME/.xdive`).
+pub fn default_data_dir() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os("XDIVE_DATA_DIR").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(dir);
+    }
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+        .join(".xdive")
 }
 
-pub(crate) const NOT_IN_THIS_VERSION: &str = "AIs can't have a desktop of their own in this version. Work on the person's screen.";
+/// A missing file or omitted key is a fresh preference. A read or parse failure cannot re-enable desktops.
+pub fn are_on_in(data_dir: &std::path::Path) -> bool {
+    use std::io::ErrorKind;
+
+    let path = data_dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return std::fs::symlink_metadata(&path)
+                .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+        }
+        Err(_) => return false,
+    };
+
+    let Ok(Value::Object(preferences)) = serde_json::from_slice(&bytes) else { return false };
+    preferences.get(AI_DESKTOPS_SETTING_KEY).map_or(true, |value| value.as_bool() == Some(true))
+}
+
+/// Whether AIs may use their own desktops for the current user.
+pub fn are_on() -> bool {
+    are_on_in(&default_data_dir())
+}
+
+pub(crate) const DISABLED_BY_USER: &str = "AI desktops are off. Check the desktop preference in xDive Settings.";
 
 pub(super) struct Desk {
     id: String,
@@ -148,6 +177,9 @@ impl ComputerRpcHub {
 
     /// The desktop of whoever asks, when they have one.
     pub(super) fn desk_of(&self, state: &ServiceState, req: &Map<String, Value>) -> Option<String> {
+        if !are_on_in(&state.data_dir_resolved()) {
+            return None;
+        }
         // Who really calls comes first: nobody gets another AI's desktop by naming it.
         let names = match text(req, "client") {
             Some(client) => {
@@ -161,6 +193,9 @@ impl ComputerRpcHub {
 
     /// The screen of whoever asks: their own desktop when they have one, else the one everybody shares.
     pub fn screen_of(self: &Arc<Self>, state: &ServiceState, req: &Map<String, Value>) -> Result<Arc<ComputerRpcHub>, ServiceError> {
+        if !are_on_in(&state.data_dir_resolved()) {
+            return Ok(Arc::clone(self));
+        }
         let Some(id) = self.desk_of(state, req) else { return Ok(Arc::clone(self)) };
         // "One app" is the person's word that AIs see nothing else. Only a desktop they gave themselves stays open then.
         if !self.desks().iter().any(|desk| desk.id == id && desk.is_theirs) {
@@ -302,7 +337,11 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("xdive-desks-{}-{}", std::process::id(), NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&folder).unwrap();
         std::env::set_var("XDIVE_LITERT_DISABLE", "1"); // no model on this computer in tests
-        let config = ServiceConfig { auto_approve_rules_path: folder.join("rules.json"), enable_native_engines: true, ..ServiceConfig::default() };
+        let config = ServiceConfig {
+            auto_approve_rules_path: folder.join("rules.json"),
+            enable_native_engines: true,
+            ..ServiceConfig::default()
+        };
         let state = Arc::new(ServiceState::new(config));
         let (tell, told) = mpsc::channel::<String>();
         let (heard, seen) = mpsc::channel::<String>();
@@ -388,12 +427,33 @@ mod tests {
         assert_eq!([sees(&state, "mcp_first"), sees(&state, "mcp_second"), sees(&state, "mcp_other")], [Ok(11), Ok(11), Ok(1)]);
     }
 
-    /// An AI whose list of tools is from before still asks. When desktops are ready this test goes.
     #[test]
-    fn whoever_asks_for_one_hears_that_there_are_none_yet() {
+    fn fresh_user_has_ai_desktops_on_by_default_and_can_toggle_live_in_data() {
         let (state, _seen) = app(false);
-        let answer = crate::socket::dispatch_op(&state, "virtual_display", json!({ "action": "attach" }).as_object().unwrap(), Some("mcp_nova"), None);
-        assert_eq!(answer.unwrap_err().message(), NOT_IN_THIS_VERSION);
+        let data_dir = state.data_dir_resolved();
+
+        // (a) Default for a fresh user (no capabilities-settings.json yet) is ON (true).
+        assert!(!data_dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME).exists());
+        assert!(are_on_in(&data_dir));
+        assert!(state.ai_desktops_enabled());
+        let status_on = crate::socket::dispatch_op(&state, "virtual_display", json!({ "action": "status" }).as_object().unwrap(), Some("mcp_nova"), None);
+        assert!(status_on.is_ok(), "fresh user should allow virtual_display by default: {status_on:?}");
+
+        // (b) User explicitly toggles AI desktops OFF in per-user data without recompiling.
+        let saved_off = crate::socket::dispatch_op(&state, "capabilities_set_preferences", json!({ "ai_desktops_enabled": false }).as_object().unwrap(), None, None).unwrap();
+        assert_eq!(saved_off["preferences"]["ai_desktops_enabled"], json!(false));
+        assert!(!are_on_in(&data_dir));
+        assert!(!state.ai_desktops_enabled());
+        let blocked = crate::socket::dispatch_op(&state, "virtual_display", json!({ "action": "attach" }).as_object().unwrap(), Some("mcp_nova"), None);
+        assert_eq!(blocked.unwrap_err().message(), DISABLED_BY_USER);
+
+        // (c) User toggles AI desktops back ON in per-user data; takes effect immediately.
+        let saved_on = crate::socket::dispatch_op(&state, "capabilities_set_preferences", json!({ "ai_desktops_enabled": true }).as_object().unwrap(), None, None).unwrap();
+        assert_eq!(saved_on["preferences"]["ai_desktops_enabled"], json!(true));
+        assert!(are_on_in(&data_dir));
+        assert!(state.ai_desktops_enabled());
+        let re_enabled = crate::socket::dispatch_op(&state, "virtual_display", json!({ "action": "status" }).as_object().unwrap(), Some("mcp_nova"), None);
+        assert!(re_enabled.is_ok(), "re-enabling ai_desktops_enabled must work immediately: {re_enabled:?}");
     }
 
     #[test]
@@ -461,5 +521,121 @@ mod tests {
         // Whoever made it, the AI is told the same.
         let told = |client: &str| all.op_virtual_display(&state, json!({ "client": client, "action": "status" }).as_object().unwrap()).unwrap().to_string();
         assert!(told("mcp_kai").contains("a desktop of your own.") && told("mcp_nova").contains("no desktop"));
+    }
+
+    #[test]
+    fn toggling_ai_desktops_off_stops_routing_observe_and_act_to_stale_desktops() {
+        let (state, _seen) = app(false);
+        let all = state.computer_rpc();
+        // While ON, Nova sees her desktop (frame seq 11).
+        assert_eq!(sees(&state, "mcp_nova"), Ok(11));
+
+        // User turns AI desktops OFF while stale desktop entries remain in memory.
+        let saved_off = crate::socket::dispatch_op(
+            &state,
+            "capabilities_set_preferences",
+            json!({ "ai_desktops_enabled": false }).as_object().unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(saved_off["ok"], json!(true));
+        let ask = json!({ "client": "mcp_nova" });
+        let ask_obj = ask.as_object().unwrap();
+        assert!(all.desk_of(&state, ask_obj).is_none(), "desk_of must return None when disabled");
+        let screen = all.screen_of(&state, ask_obj).unwrap();
+        assert!(Arc::ptr_eq(&screen, all), "screen_of must not route to stale AI desktop when disabled");
+        assert_eq!(sees(&state, "mcp_nova"), Ok(1), "observe falls back to shared screen, never stale AI desktop");
+
+        // User turns AI desktops back ON -> routes to desktop again.
+        let saved_on = crate::socket::dispatch_op(
+            &state,
+            "capabilities_set_preferences",
+            json!({ "ai_desktops_enabled": true }).as_object().unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(saved_on["ok"], json!(true));
+        assert_eq!(sees(&state, "mcp_nova"), Ok(11));
+    }
+
+    #[test]
+    fn invalid_desktop_preferences_stay_off_until_the_profile_recovers() {
+        let dir = std::env::temp_dir().join(format!("xdive-desks-fallback-{}-{}", std::process::id(), NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+
+        for raw in [
+            "",
+            "{",
+            r#"{"ai_desktops_enabled": fals"#,
+            "not json at all",
+            "[]",
+            "false",
+            r#"{"ai_desktops_enabled": "false"}"#,
+            r#"{"ai_desktops_enabled": 0}"#,
+            r#"{"ai_desktops_enabled": null}"#,
+            r#"{"ai_desktops_enabled": []}"#,
+            r#"{"ai_desktops_enabled": {}}"#,
+        ] {
+            std::fs::write(&settings, raw).unwrap();
+            assert!(!are_on_in(&dir), "invalid payload `{raw}` must stay off");
+        }
+        std::fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink(dir.join("missing.json"), &settings).unwrap();
+        assert!(!are_on_in(&dir), "an unreadable settings link must stay off");
+        std::fs::remove_file(&settings).unwrap();
+        std::fs::write(&settings, r#"{"ai_desktops_enabled": false}"#).unwrap();
+        assert!(!are_on_in(&dir));
+        std::fs::write(&settings, r#"{"other_key": false}"#).unwrap();
+        assert!(are_on_in(&dir), "an omitted key in a valid profile defaults to on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_capabilities_preferences_is_atomic_preserves_siblings_and_propagates_write_errors() {
+        let (state, _seen) = app(false);
+        let data_dir = state.data_dir_resolved();
+
+        // Concurrent writers updating distinct keys must not clobber each other.
+        let s1 = Arc::clone(&state);
+        let s2 = Arc::clone(&state);
+        let t1 = thread::spawn(move || {
+            for i in 0..20 {
+                let res = s1.save_capabilities_preferences(
+                    json!({ "ai_desktops_enabled": i % 2 == 0 }).as_object().unwrap(),
+                );
+                assert_eq!(res["ok"], json!(true), "{res}");
+            }
+        });
+        let t2 = thread::spawn(move || {
+            for i in 0..20 {
+                let res = s2.save_capabilities_preferences(
+                    json!({ "livestream_camera_quiet_mode": i % 2 == 1 }).as_object().unwrap(),
+                );
+                assert_eq!(res["ok"], json!(true), "{res}");
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let raw = std::fs::read_to_string(data_dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME)).unwrap();
+        let doc: Value = serde_json::from_str(&raw).unwrap();
+        assert!(doc["ai_desktops_enabled"].is_boolean(), "ai_desktops_enabled preserved: {doc}");
+        assert!(doc["livestream_camera_quiet_mode"].is_boolean(), "livestream_camera_quiet_mode preserved: {doc}");
+
+        // Write failure must return ok: false with an error message (never silently swallowed).
+        let bad_dir = std::env::temp_dir().join(format!("xdive-desks-bad-{}-{}", std::process::id(), NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(bad_dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME)).unwrap();
+        let bad_state = ServiceState::new(ServiceConfig {
+            auto_approve_rules_path: bad_dir.join("rules.json"),
+            enable_native_engines: false,
+            ..ServiceConfig::default()
+        });
+        let failed = bad_state.save_capabilities_preferences(json!({ "ai_desktops_enabled": false }).as_object().unwrap());
+        assert_eq!(failed["ok"], json!(false), "write over a directory must report ok:false: {failed}");
+        assert!(failed["error"].as_str().is_some_and(|e| !e.is_empty()), "must include error message: {failed}");
+        let _ = std::fs::remove_dir_all(&bad_dir);
     }
 }

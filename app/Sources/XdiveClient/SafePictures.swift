@@ -23,7 +23,7 @@ final class SafePictures: @unchecked Sendable {
     let gate: PictureGate
     /// A picture that the screen showed then may have something in it that is kept out.
     private let isFromBefore: (UInt64) -> Bool
-    private let onPicture: (CVPixelBuffer) -> Void
+    private let onPicture: (CVPixelBuffer, UInt64) -> Void
     private let frame: (CGWindowID) -> CGRect?
     private let display: (CGDirectDisplayID) -> DisplayGeometry?
     private let black = Blackener()
@@ -35,7 +35,7 @@ final class SafePictures: @unchecked Sendable {
          windows: @escaping (pid_t) -> [PictureGate.Window] = { ScreenCapturer.windowBounds(pid: $0) },
          frame: @escaping (CGWindowID) -> CGRect? = { RoomVideoSender.windowFrame($0) },
          display: @escaping (CGDirectDisplayID) -> DisplayGeometry? = { Displays.geometry(for: $0) },
-         isFromBefore: @escaping (UInt64) -> Bool = { _ in false }, onPicture: @escaping (CVPixelBuffer) -> Void) {
+         isFromBefore: @escaping (UInt64) -> Bool = { _ in false }, onPicture: @escaping (CVPixelBuffer, UInt64) -> Void) {
         (self.shared, self.queue, self.frame, self.display, self.isFromBefore, self.onPicture) = (shared, queue, frame, display, isFromBefore, onPicture)
         let look = look ?? { mask.look($0, since: $1, changed: $2, without: $3) }
         gate = PictureGate(queue: queue, mask: mask, isForPeople: true, ask: { now, shown, changed in
@@ -68,16 +68,16 @@ final class SafePictures: @unchecked Sendable {
 
     /// A picture as it came from ScreenCaptureKit, from any thread but `queue`. `asked`: when somebody asked for it, on the computer's own
     /// clock. The screen didn't show it before that.
-    func take(_ sample: CMSampleBuffer, asked: UInt64 = 0) { queue.async { self.add(sample, asked: asked) } }
+    func take(_ sample: CMSampleBuffer, asked: UInt64? = nil) { queue.async { self.add(sample, asked: asked) } }
 
     /// The same, on `queue`.
-    func add(_ sample: CMSampleBuffer, asked: UInt64 = 0) {
+    func add(_ sample: CMSampleBuffer, asked: UInt64? = nil) {
         guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         let (w, h) = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
         let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         guard w >= 2, h >= 2, let area = area(info, w, h) else { return }
         let shown = CMSampleBufferGetPresentationTimeStamp(sample)
-        gate.take(.init(pixels: pixels, area: area, shownAt: max(asked, Self.nanoseconds(shown)), changed: LiveArea.changed(info)))
+        gate.take(.init(pixels: pixels, area: area, shownAt: asked ?? Self.nanoseconds(shown), changed: LiveArea.changed(info)))
     }
 
     /// Nobody gets anything after this.
@@ -91,14 +91,14 @@ final class SafePictures: @unchecked Sendable {
     /// False: nobody gets it.
     private func hand(_ picture: PictureGate.Picture, _ cover: [LiveArea]) -> Bool {
         guard !isFromBefore(picture.shownAt), let safe = cover.isEmpty ? picture.pixels : black.copy(of: picture.pixels, black: cover) else { return false }
-        onPicture(safe)
+        onPicture(safe, picture.shownAt)
         return true
     }
 
-    /// The computer's own clock. A time that is none counts as now.
+    /// The computer's own clock. An unknown time cannot prove the picture used a newer filter.
     static func nanoseconds(_ time: CMTime) -> UInt64 {
         let ns = CMTimeConvertScale(time, timescale: 1_000_000_000, method: .default)
-        return ns.isNumeric && ns.value > 0 ? UInt64(ns.value) : ScreenCapturer.nanoseconds(mach_absolute_time())
+        return ns.isNumeric && ns.value > 0 ? UInt64(ns.value) : 0
     }
 
     // MARK: Where a picture is

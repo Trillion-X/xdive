@@ -52,7 +52,7 @@ import Testing
             let safe = SafePictures(share == .window ? .window(7, of: 42) : .display(1), queue: queue, mask: mask,
                                     isLeftOut: { [share] in share == .oneApp && $0.pid != 42 }, windows: { _ in [] },
                                     frame: { [weak self] _ in self?.now(\.window.rect) }, display: { [area] _ in area },
-                                    onPicture: { [weak self] in self?.gets($0) })
+                                    onPicture: { [weak self] picture, _ in self?.gets(picture) })
             safe.gate.moment = { .init(front: 42, isSecret: false) }
             safe.gate.getNewer = { [weak self] isOver in
                 DispatchQueue.global(qos: .userInitiated).async {

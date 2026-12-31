@@ -613,7 +613,8 @@ impl Drawing<'_> {
                 return Err("Give the drawing's name as it was sent, like drawing:ab12cd34.".into());
             }
             let drawing = crate::shown::drawing(self.by.state, Some(id), self.client).map_err(|why| why.message().to_string())?;
-            let [Some(x), Some(y), Some(w), Some(h)] = ["x", "y", "width", "height"].map(|key| drawing[key].as_f64()) else {
+            let place = crate::shown::drawing_place(&drawing);
+            let [Some(x), Some(y), Some(w), Some(h)] = ["x", "y", "width", "height"].map(|key| place[key].as_f64()) else {
                 return Err("Their drawing has no place on the screen.".into());
             };
             let view = [w, h].map(|n| n.round().max(1.0));
@@ -632,7 +633,10 @@ impl Drawing<'_> {
             } else {
                 [x, y, w, h]
             };
-            let wire = json!({ "x": x, "y": y, "w": w, "h": h, "drawing": id });
+            let mut wire = json!({ "x": x, "y": y, "w": w, "h": h, "drawing": id });
+            if let Some(pose) = drawing["data"].get("picture_pose").filter(|pose| pose.is_object()) {
+                wire["drawing_pose"] = pose.clone();
+            }
             let said = if part.is_some() { "that part of their drawing" } else { "their drawing" };
             return Ok(Spot { wire, said: said.into(), app: None, view: mark.path.as_ref().map(|_| view) });
         }

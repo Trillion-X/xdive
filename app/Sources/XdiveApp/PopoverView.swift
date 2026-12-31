@@ -381,6 +381,7 @@ struct PopoverView: View {
     @ViewState private var choosing = false
     @ViewState private var choseRoom = false
     @ViewState private var suggestedID: String?
+    @ViewState private var aiDesktopsEnabled = AIDesktops.areOn
     var openSettings: () -> Void = {}
     var openHarnessesSettings: ((String?) -> Void)? = nil
     /// The tallest the box may be on the screen it opens on (`CommandBox.maxHeight`);
@@ -999,10 +1000,14 @@ struct PopoverView: View {
                 }
             }
             .onAppear {
+                aiDesktopsEnabled = AIDesktops.areOn
                 registerCloseInFront? { [hoverPopoverGroup] in Self.closeInFront(of: hoverPopoverGroup) }
                 state.setRoomChatExpanded(coordinatorChatExpanded)
                 answerRequestedPeer(peerReply.message)
                 if let words = state.takeWhatWasLeft() { inlineChatDraft = words }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AIDesktops.didChangeNotification)) { _ in
+                aiDesktopsEnabled = AIDesktops.areOn
             }
             .onChange(of: peerReply.message) { _, message in
                 answerRequestedPeer(message)
@@ -1813,11 +1818,11 @@ struct PopoverView: View {
                 onSelectTargets: chooseHearers,
                 opensMicrophone: { inlineChatDraft.isEmpty && state.aPressOpensTheMicrophone },
                 onFollow: { syncTargetedActorsToBrain($0) },
-                onViewSurface: AIDesktops.areOn ? { actor in
+                onViewSurface: aiDesktopsEnabled ? { actor in
                     openSurfaceViewer([actor])
                 } : nil,
                 // Read when it is asked for: a tile that wasn't built again still has the menu it was built with.
-                onViewAllSurfaces: AIDesktops.areOn ? {
+                onViewAllSurfaces: aiDesktopsEnabled ? {
                     let shown = RoomKindFilter.filter(state.liveAgents, selectedKind: selectedKindFilter)
                     openSurfaceViewer(RoomKindFilter.orderedForVoiceMode(shown, mode: state.voiceCaptureMode))
                 } : nil,
@@ -1902,7 +1907,7 @@ struct PopoverView: View {
     }
 
     private func hasLiveScreen(_ actor: ActorSeen) -> Bool {
-        AIDesktops.areOn && state.actorSurfaceHub.screenTruth(for: actor).hasOwnScreen
+        aiDesktopsEnabled && state.actorSurfaceHub.screenTruth(for: actor).hasOwnScreen
     }
 
     private func pressPerson(_ key: String) {

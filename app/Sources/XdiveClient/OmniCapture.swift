@@ -8,6 +8,7 @@ import XdiveCore
 final class OmniCapture: @unchecked Sendable {
     struct Visibility {
         let acquisitionNs: UInt64
+        let filterSelectedAt: UInt64
         let measuredMs: Double
         let windows: [DuplexFrameCompositor.Window]
         let policy: WindowPolicyDocument
@@ -21,6 +22,7 @@ final class OmniCapture: @unchecked Sendable {
         var target: WindowPolicyTarget? = nil
         var ax: OmniUnitClient.Facts.Accessibility? = nil
         let policy: WindowPolicyDocument
+        var screenCaptureTime: UInt64? = nil
     }
 
     private let compositor = DuplexFrameCompositor()
@@ -102,7 +104,7 @@ final class OmniCapture: @unchecked Sendable {
         return visible
     }
 
-    func visibility(acquisitionNs: UInt64) -> Visibility? {
+    func visibility(acquisitionNs: UInt64, filterSelectedAt: UInt64) -> Visibility? {
         guard wantsPicture(at: acquisitionNs) else { return nil }
         let captureMs = Double(acquisitionNs) / 1_000_000
         let before = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
@@ -113,6 +115,7 @@ final class OmniCapture: @unchecked Sendable {
         let policy = WindowPolicyStore.shared.current
         return Visibility(
             acquisitionNs: acquisitionNs,
+            filterSelectedAt: filterSelectedAt,
             measuredMs: measuredMs,
             windows: visible,
             policy: policy,
@@ -165,7 +168,8 @@ final class OmniCapture: @unchecked Sendable {
                 }
             }
         }
-        let unit = Unit(image: image, dynamics: observation.dynamics, display: display, target: target, ax: ax, policy: visibility.policy)
+        let unit = Unit(image: image, dynamics: observation.dynamics, display: display, target: target, ax: ax, policy: visibility.policy,
+                        screenCaptureTime: visibility.filterSelectedAt)
         Task { [self] in
             defer { lock.withLock { busy = false } }
             guard lock.withLock({ !closed }) else { return }

@@ -137,6 +137,9 @@ export interface MarkToolRecord {
 }
 
 export interface MarkMaterialPath {
+  offset?: [number, number];
+  scale?: number;
+  cuts?: {rub: MarkMaterialPath; offset?: [number, number]; scale?: number; angle?: number}[];
   group?: string;
   ref: string;
   targetKey: string;
@@ -762,7 +765,7 @@ function applyReferenceEffects(
     const dy = Number.isFinite(offsets[1]) ? offsets[1]! : 0;
     if (dx === 0 && dy === 0) continue;
       pathsByRef.set(ref, {
-        ...path,
+        ...path, offset: [(path.offset?.[0] ?? 0) + dx, (path.offset?.[1] ?? 0) + dy],
         coordinateSet: {
           ...path.coordinateSet,
           points: path.coordinateSet.points.map((point) => ({
@@ -802,8 +805,15 @@ function applyReferenceEffects(
     const rad = (rotDeg * Math.PI) / 180;
     const cosA = Math.cos(rad);
     const sinA = Math.sin(rad);
+    const [x,y] = path.offset ?? [0,0];
+    const factor = sx === sy && sx>0 ? sx : 1;
+    const exact = (n:number) => Math.round(n*1e10)/1e10;
     pathsByRef.set(ref, {
       ...path,
+      offset: [exact(ox+(x-ox)*sx*cosA-(y-oy)*sy*sinA),exact(oy+(x-ox)*sx*sinA+(y-oy)*sy*cosA)],
+      scale: exact((path.scale ?? 1)*factor),
+      ...(path.head ? {head:{...path.head,length:exact(path.head.length*factor)}} : {}),
+      ...(path.style ? {style:{...path.style,strokeWidth:exact((path.style.strokeWidth ?? 3)*factor)}} : {}),
       rotationDeg: ((path.rotationDeg ?? 0) + rotDeg) % 360,
       coordinateSet: {
         ...path.coordinateSet,
@@ -1031,9 +1041,20 @@ export function materializeMarkRecords(options: MarkMaterialOptions): MarkMateri
           : {}),
       });
     });
+    // A rub belongs to the paint that was there then. Remember where each line was when it was rubbed.
+    if (operation.body.raw.rubs) operation.body.coordinateSets.forEach((set, index) => {
+      const rub = pathsByRef.get(set.refs?.[0] ?? operation.id + ':set:' + index)!;
+      for (const path of pathsByRef.values()) {
+        if (!path.operation.body.raw.brush || path.operation.body.raw.rubs || hiddenRefs.has(path.ref) || hiddenRefs.has(path.operation.id)) continue;
+        (path.cuts ??= []).push({rub, offset: path.offset, scale:path.scale, angle:path.rotationDeg});
+      }
+    });
     applyReferenceEffects(pathsByRef, hiddenRefs, styles, operation.body.effects);
   }
 
+  for (const path of pathsByRef.values()) {
+    if (path.cuts) path.cuts = path.cuts.filter(({rub}) => !hiddenRefs.has(rub.ref) && !hiddenRefs.has(rub.operation.id));
+  }
   const paths = [...pathsByRef.values()]
     // The name of a whole mark hides every path in it.
     .filter((path) => options.includeHidden || (!hiddenRefs.has(path.ref) && !hiddenRefs.has(path.operation.id)))

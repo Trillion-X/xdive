@@ -95,9 +95,11 @@ public enum ScreenKeepOut {
         keptOut: ScreenKeepOutInputs,
         ownProcessID: Int32,
         policy: WindowPolicyStore = .shared,
-        actorScope: String = "share"
+        actorScope: String = "share",
+        excludeOwnProcess: Bool = false
     ) -> ScreenKeepOutPicture {
         let shown = apps.filter { app in
+            if excludeOwnProcess && app.processID == ownProcessID { return false }
             if let bundleID = app.bundleID, keptOut.bundleIDs.contains(bundleID) { return false }
             let target = WindowPolicyTarget.forApp(bundleID: app.bundleID, appName: app.name)
             let decision = policy.evaluate(target: target, actorScope: actorScope)
@@ -212,6 +214,7 @@ public final class ScreenKeepOutApplier {
 struct ShareFilter: @unchecked Sendable {
     var filter: SCContentFilter
     var key: String
+    var protectedOwnWindows: Set<CGWindowID> = []
     var isLeftOut: (SecureFieldMask.Window) -> Bool
 }
 
@@ -268,14 +271,26 @@ final class ShareFilterState: @unchecked Sendable {
     /// On the queue of the pictures. Also when a password manager may be in it, that opened its first window during the share: macOS
     /// leaves out only apps that have one already. No picture goes out then until the filter has followed.
     @Sendable func isFromBefore(_ captured: UInt64) -> Bool {
+        let protected = OwnWindows.screensCaptureProtection()
+        guard captured >= protected.since, protectsOwnWindows(protected.ids, at: captured) else { return true }
         guard watch.mayShowOne() else { return lock.withLock { captured < since } }
+        requestFollow()
+        return true
+    }
+
+    func protectsOwnWindows(_ ids: Set<CGWindowID>, at captured: UInt64) -> Bool {
+        let (covered, fresh) = lock.withLock { (ids.isSubset(of: now.protectedOwnWindows), captured >= since) }
+        if !covered { requestFollow() }
+        return covered && fresh
+    }
+
+    private func requestFollow() {
         if lock.withLock({ defer { isFollowing = true }; return !isFollowing }) {
             Task {
                 await follow()
                 lock.withLock { isFollowing = false }
             }
         }
-        return true
     }
 }
 

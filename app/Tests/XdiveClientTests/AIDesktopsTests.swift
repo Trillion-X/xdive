@@ -366,12 +366,63 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(AIDesktops.fit(CGSize(width: 2560, height: 1400), in: screen) == CGRect(x: -1280, y: 32, width: 1280, height: 768))
     }
 
-    /// Too many screens that come and go hold up the whole Mac (Dec 24 2026). When they are ready, `ai-desktops.json` says so and
-    /// this test goes.
-    @Test func noReleaseMakesAScreenBeforeDesktopsAreReady() {
-        let mac = CoreGraphicsVirtualDisplayBackend()
-        #expect(!AIDesktops.areOn && !mac.isAvailable)
+    @Test func aiDesktopsDefaultOnForFreshUserAndToggleLiveInPerUserData() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-ai-desktops-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settingsURL = dir.appendingPathComponent("capabilities-settings.json")
+        let mac = CoreGraphicsVirtualDisplayBackend(settingsURL: settingsURL)
+
+        // (a) Default for a fresh user (no settings file) is ON (true).
+        #expect(AIDesktops.areOn(at: settingsURL) == true)
+        let hasPrivateCGClasses = NSClassFromString("CGVirtualDisplay") != nil
+            && NSClassFromString("CGVirtualDisplayDescriptor") != nil
+            && NSClassFromString("CGVirtualDisplaySettings") != nil
+            && NSClassFromString("CGVirtualDisplayMode") != nil
+        #expect(mac.isAvailable == hasPrivateCGClasses)
+
+        // (b) User explicitly toggles OFF in per-user data without recompiling.
+        try Data(#"{"ai_desktops_enabled": false}"#.utf8).write(to: settingsURL)
+        #expect(AIDesktops.areOn(at: settingsURL) == false)
+        #expect(!mac.isAvailable)
         #expect(mac.createDisplay(actorID: "nova", spec: VirtualDisplaySpec(name: "x", width: 1280, height: 800, serialNumber: 1)) == nil)
+
+        // (c) User toggles back ON in per-user data -> immediately available again.
+        try Data(#"{"ai_desktops_enabled": true}"#.utf8).write(to: settingsURL)
+        #expect(AIDesktops.areOn(at: settingsURL) == true)
+        #expect(mac.isAvailable == hasPrivateCGClasses)
+    }
+
+    @Test func invalidDesktopPreferencesStayOffUntilTheProfileRecovers() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-ai-desktops-fallback-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settingsURL = dir.appendingPathComponent("capabilities-settings.json")
+
+        for raw in [
+            "",
+            "{",
+            #"{"ai_desktops_enabled": fals"#,
+            "not json at all",
+            "[]",
+            "false",
+            #"{"ai_desktops_enabled": "false"}"#,
+            #"{"ai_desktops_enabled": 0}"#,
+            #"{"ai_desktops_enabled": 1}"#,
+            #"{"ai_desktops_enabled": null}"#,
+            #"{"ai_desktops_enabled": []}"#,
+            #"{"ai_desktops_enabled": {}}"#,
+        ] {
+            try Data(raw.utf8).write(to: settingsURL)
+            #expect(!AIDesktops.areOn(at: settingsURL), "invalid payload `\(raw)` must stay off")
+        }
+
+        try FileManager.default.removeItem(at: settingsURL)
+        try FileManager.default.createSymbolicLink(at: settingsURL, withDestinationURL: dir.appendingPathComponent("missing.json"))
+        #expect(!AIDesktops.areOn(at: settingsURL))
+        try FileManager.default.removeItem(at: settingsURL)
+        try Data(#"{"other_key": false}"#.utf8).write(to: settingsURL)
+        #expect(AIDesktops.areOn(at: settingsURL))
     }
 
     @Test func theRightWindowIsKnownByItsPlaceAndThenItsTitle() {

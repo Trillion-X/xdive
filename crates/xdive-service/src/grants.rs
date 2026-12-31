@@ -87,6 +87,15 @@ impl GrantSet {
         }
     }
 
+    /// Dropping the child takes the write lock, so expiry cannot split this
+    /// check from the nonblocking command send.
+    pub(crate) fn while_connected<T>(&self, id: &str, number: u64, send: impl FnOnce() -> T) -> Result<T, crate::state::ServiceError> {
+        if let Ok(turns) = self.turns.read() {
+            if turns.get(id).is_some_and(|(_, n)| *n == number) { return Ok(send()); }
+        }
+        Err(crate::state::ServiceError::Forbidden("This connection is no longer active.".into()))
+    }
+
     pub(crate) fn turn(&self, id: &str) -> Option<(String, u64)> {
         self.turns.read().ok()?.get(id).cloned()
     }

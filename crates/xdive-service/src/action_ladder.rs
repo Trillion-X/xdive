@@ -20,83 +20,8 @@ pub const ACTION_LADDER_REL_PATH: &str =
 pub const BUNDLE_ACTION_LADDER_REL_PATH: &str =
     "Contents/Resources/brain/tools/route-model-calls/read-data/action-execution-ladder.json";
 
-pub const DEFAULT_ACTION_LADDER_JSON: &str = r#"{
-  "version": "1.1.0",
-  "policy": {
-    "structured_first": true,
-    "screen_only_on_fallback": true,
-    "fallback_on_structured_failure": true,
-    "screen_rung_id": "screen_pixel",
-    "require_landed_proof": true,
-    "os_ax_center_click_micro_fallback": true,
-    "budget": {
-      "max_attempts": 5,
-      "max_cost_usd": 0.05,
-      "max_total_ms": 15000
-    }
-  },
-  "default_ladder": ["cli", "mcp", "app_api", "os_ax", "screen_pixel"],
-  "rungs": {
-    "cli": { "label": "Command Line / Shell", "structured": true, "is_screen_fallback": false, "default_rank": 10, "typical_latency_ms": 5, "timeout_ms": 10000, "cost_usd": 0.0, "valid_if": "exit_code_zero_and_readback_ok" },
-    "mcp": { "label": "MCP / Registered Tool", "structured": true, "is_screen_fallback": false, "default_rank": 20, "typical_latency_ms": 25, "timeout_ms": 10000, "cost_usd": 0.0, "valid_if": "tool_ok_and_postcondition_ok" },
-    "app_api": { "label": "Native App API / AppleScript / IPC / URL Scheme", "structured": true, "is_screen_fallback": false, "default_rank": 30, "typical_latency_ms": 35, "timeout_ms": 8000, "cost_usd": 0.0, "valid_if": "ipc_ok_and_state_readback_ok" },
-    "os_ax": { "label": "OS Accessibility / Keyboard Shortcut", "structured": true, "is_screen_fallback": false, "default_rank": 40, "typical_latency_ms": 4, "timeout_ms": 2000, "cost_usd": 0.0, "valid_if": "ax_delta_or_focus_or_value_changed", "micro_fallback": "ax_bbox_center_click_before_vlm" },
-    "screen_pixel": { "label": "Screen / Pixel Vision Control (Fallback Only)", "structured": false, "is_screen_fallback": true, "default_rank": 100, "typical_latency_ms": 550, "timeout_ms": 8000, "cost_usd": 0.005, "valid_if": "post_action_frame_or_ax_delta_or_check_verifier" }
-  },
-  "domains": {
-    "filesystem": {
-      "keywords": ["rename", "move", "mv", "copy", "cp", "delete", "rm", "mkdir", "chmod", "tar", "zip", "unzip", "rsync", "symlink", "organize", "sort"],
-      "context_keywords": ["file", "files", "folder", "folders", "dir", "directory", "directories", "downloads", "desktop", "documents"],
-      "ladder": ["cli", "mcp", "app_api", "os_ax", "screen_pixel"],
-      "preferred_tools": ["mv", "python3", "find", "rsync", "tool:your-files"]
-    },
-    "git_and_code": {
-      "keywords": ["git", "commit", "rebase", "cherry-pick", "checkout", "branch", "merge", "pull request", "pytest", "cargo", "npm", "pnpm", "swift build", "ripgrep", "grep", "diff"],
-      "ladder": ["cli", "mcp", "app_api", "os_ax", "screen_pixel"],
-      "preferred_tools": ["git", "rg", "pytest", "cargo", "gh"]
-    },
-    "database_and_data": {
-      "keywords": ["sql", "postgres", "psql", "sqlite", "query", "database", "schema", "migration", "csv", "json", "jq"],
-      "ladder": ["mcp", "cli", "app_api", "os_ax", "screen_pixel"],
-      "preferred_tools": ["tool:run-sql-in-my-database", "psql", "jq", "python3"]
-    },
-    "browser_and_web": {
-      "keywords": ["url", "website", "webpage", "http://", "https://", "browser", "tab", "tabs", "bookmark", "dom", "fetch", "api endpoint"],
-      "ladder": ["mcp", "app_api", "cli", "os_ax", "screen_pixel"],
-      "preferred_tools": ["tool:read-a-page-in-a-browser", "open"]
-    },
-    "macos_apps": {
-      "keywords": ["finder", "mail", "notes", "calendar", "reminders", "safari", "messages", "music", "spotify", "xcode", "system settings", "applescript", "osascript"],
-      "ladder": ["app_api", "cli", "mcp", "os_ax", "screen_pixel"],
-      "preferred_tools": ["osascript", "open", "defaults", "shortcuts"]
-    },
-    "canvas_and_drawing": {
-      "keywords": ["draw", "sketch", "paint", "brush", "freehand", "whiteboard", "canvas", "lasso", "bezier"],
-      "ladder": ["app_api", "os_ax", "screen_pixel"],
-      "preferred_tools": ["os_ax", "screen_pixel"]
-    },
-    "general": {
-      "keywords": [],
-      "ladder": ["cli", "mcp", "app_api", "os_ax", "screen_pixel"],
-      "preferred_tools": []
-    }
-  },
-  "apps": {
-    "com.apple.finder": { "aliases": ["finder", "Finder"], "domain": "filesystem", "ladder": ["cli", "app_api", "os_ax", "screen_pixel"] },
-    "com.apple.safari": { "aliases": ["safari", "Safari"], "domain": "browser_and_web", "ladder": ["mcp", "app_api", "cli", "os_ax", "screen_pixel"] },
-    "company.thebrowser.dia": { "aliases": ["dia", "Dia"], "domain": "browser_and_web", "ladder": ["mcp", "app_api", "cli", "os_ax", "screen_pixel"] },
-    "com.apple.terminal": { "aliases": ["terminal", "Terminal", "iterm", "iTerm2", "ghostty", "Ghostty"], "domain": "git_and_code", "ladder": ["cli", "mcp", "app_api", "os_ax", "screen_pixel"] },
-    "com.apple.mail": { "aliases": ["mail", "Mail"], "domain": "macos_apps", "ladder": ["mcp", "app_api", "os_ax", "screen_pixel"] },
-    "com.apple.notes": { "aliases": ["notes", "Notes"], "domain": "macos_apps", "ladder": ["app_api", "mcp", "os_ax", "screen_pixel"] },
-    "com.tinyspeck.slackmacgap": { "aliases": ["slack", "Slack"], "domain": "macos_apps", "ladder": ["mcp", "app_api", "os_ax", "screen_pixel"] },
-    "com.figma.desktop": { "aliases": ["figma", "Figma"], "domain": "canvas_and_drawing", "ladder": ["mcp", "app_api", "os_ax", "screen_pixel"] }
-  },
-  "planner_guidance": {
-    "header": "Action Execution Ladder (structured interfaces BEFORE screen pixels):",
-    "structured_rule": "Prefer {selected_label} ({selected_id}) first; ordered ladder: {ordered_ids}. Use screen pixel coordinates ONLY if no structured interface exists or the structured call fails.",
-    "fallback_rule": "No structured interface is available for this action ({fallback_summary}); screen fallback ({selected_id}) is authorized."
-  }
-}"#;
+pub const DEFAULT_ACTION_LADDER_JSON: &str =
+    include_str!("../../../tools/route-model-calls/read-data/action-execution-ladder.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LadderBudget {
@@ -187,12 +112,6 @@ fn default_timeout_ms() -> u64 { 8000 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomainDescriptor {
     #[serde(default)]
-    pub patterns: Vec<String>,
-    #[serde(default)]
-    pub keywords: Vec<String>,
-    #[serde(default)]
-    pub context_keywords: Vec<String>,
-    #[serde(default)]
     pub ladder: Vec<String>,
     #[serde(default)]
     pub preferred_tools: Vec<String>,
@@ -212,16 +131,6 @@ pub struct AppDescriptor {
     pub interfaces: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PlannerGuidance {
-    #[serde(default)]
-    pub header: String,
-    #[serde(default)]
-    pub structured_rule: String,
-    #[serde(default)]
-    pub fallback_rule: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LadderConfig {
     #[serde(default = "default_version")]
@@ -236,8 +145,6 @@ pub struct LadderConfig {
     pub domains: BTreeMap<String, DomainDescriptor>,
     #[serde(default)]
     pub apps: BTreeMap<String, AppDescriptor>,
-    #[serde(default)]
-    pub planner_guidance: PlannerGuidance,
 }
 
 fn default_version() -> String { "1.1.0".to_string() }
@@ -372,151 +279,6 @@ pub struct RungExecResult {
     pub reason: Option<String>,
 }
 
-/// Pure-Rust zero-dependency pattern matcher for `action-execution-ladder.json`
-/// domain patterns (`\b(?:a|b|c)\b.{0,80}\b(?:x|y)\b`) plus simple keywords.
-fn matches_domain_pattern(pattern: &str, text_lc: &str) -> bool {
-    let pat_lc = pattern.to_ascii_lowercase();
-    // Split on `.{0,N}` wildcard segments so each literal/alternation group is checked in order.
-    let mut groups: Vec<(Option<usize>, Vec<String>)> = Vec::new();
-    let mut rest = pat_lc.as_str();
-    let mut max_gap: Option<usize> = None;
-
-    loop {
-        if let Some(dot_pos) = rest.find(".{0,") {
-            let before = &rest[..dot_pos];
-            let alts = extract_group_alternatives(before);
-            if !alts.is_empty() {
-                groups.push((max_gap, alts));
-            }
-            let after_open = &rest[dot_pos + 4..];
-            if let Some(close_pos) = after_open.find('}') {
-                max_gap = after_open[..close_pos].parse::<usize>().ok();
-                rest = &after_open[close_pos + 1..];
-                continue;
-            }
-            break;
-        } else {
-            let alts = extract_group_alternatives(rest);
-            if !alts.is_empty() {
-                groups.push((max_gap, alts));
-            }
-            break;
-        }
-    }
-
-    if groups.is_empty() {
-        return false;
-    }
-
-    let mut search_from = 0usize;
-    for (gap_opt, alts) in &groups {
-        let mut window_end = match gap_opt {
-            Some(g) => search_from.saturating_add(*g).saturating_add(48).min(text_lc.len()),
-            None => text_lc.len(),
-        };
-        while window_end < text_lc.len() && !text_lc.is_char_boundary(window_end) {
-            window_end += 1;
-        }
-        let slice = &text_lc[search_from..window_end];
-        let mut matched_end: Option<usize> = None;
-        for alt in alts {
-            if let Some(pos) = find_word_boundary(slice, alt) {
-                let end = search_from + pos + alt.len();
-                matched_end = Some(matched_end.map_or(end, |prev| prev.min(end)));
-            }
-        }
-        match matched_end {
-            Some(e) => search_from = e,
-            None => return false,
-        }
-    }
-    true
-}
-
-fn extract_group_alternatives(chunk: &str) -> Vec<String> {
-    let mut s = chunk.replace("\\b", "");
-    s = s.replace("\\s+", " ");
-    s = s.replace("\\s*", " ");
-    // Strip outer `(?:...)`
-    let mut out = Vec::new();
-    let mut rem = s.as_str();
-    while let Some(start) = rem.find("(?:") {
-        let inner = &rem[start + 3..];
-        let mut depth = 1usize;
-        let mut end = inner.len();
-        for (i, ch) in inner.char_indices() {
-            if ch == '(' {
-                depth += 1;
-            } else if ch == ')' {
-                depth -= 1;
-                if depth == 0 {
-                    end = i;
-                    break;
-                }
-            }
-        }
-        let body = &inner[..end];
-        for alt in body.split('|') {
-            let cleaned = alt
-                .replace("(?:of)?", "")
-                .replace("(?:the)?", "")
-                .replace('?', "")
-                .replace('(', "")
-                .replace(')', "")
-                .trim()
-                .to_string();
-            if !cleaned.is_empty() {
-                out.push(cleaned);
-            }
-        }
-        if end < inner.len() {
-            rem = &inner[end + 1..];
-        } else {
-            break;
-        }
-    }
-    if out.is_empty() {
-        let cleaned = s
-            .replace('(', "")
-            .replace(')', "")
-            .replace('?', "")
-            .trim()
-            .to_string();
-        if !cleaned.is_empty() {
-            out.push(cleaned);
-        }
-    }
-    out
-}
-
-fn find_word_boundary(haystack: &str, needle: &str) -> Option<usize> {
-    if needle.is_empty() {
-        return None;
-    }
-    let mut start = 0usize;
-    while let Some(rel) = haystack[start..].find(needle) {
-        let pos = start + rel;
-        let end = pos + needle.len();
-        let left_ok = pos == 0
-            || !haystack[..pos]
-                .chars()
-                .next_back()
-                .map(|c| c.is_alphanumeric() || c == '_')
-                .unwrap_or(false);
-        let right_ok = end == haystack.len()
-            || !haystack[end..]
-                .chars()
-                .next()
-                .map(|c| c.is_alphanumeric() || c == '_')
-                .unwrap_or(false);
-        if left_ok && right_ok {
-            return Some(pos);
-        }
-        start = pos + needle.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-    }
-    None
-}
-
 fn rung_is_screen(config: &LadderConfig, rung_id: &str) -> bool {
     if rung_id == config.policy.screen_rung_id {
         return true;
@@ -531,13 +293,12 @@ fn rung_is_screen(config: &LadderConfig, rung_id: &str) -> bool {
 /// Resolve the ordered `V68` action execution ladder for `(task, app, domain, available, extra_rungs)`.
 pub fn resolve_ladder(
     config: &LadderConfig,
-    task: &str,
+    _task: &str,
     app: Option<&str>,
     explicit_domain: Option<&str>,
     available_interfaces: Option<&[String]>,
     extra_rungs: &[String],
 ) -> LadderResolution {
-    let task_lc = task.to_ascii_lowercase();
     let app_lc = app.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
 
     // 1. Match app override by bundle ID or alias
@@ -548,71 +309,18 @@ pub fn resolve_ladder(
         })
     });
 
-    // 2. Determine domain (explicit -> app -> pattern/keyword score -> "general")
-    let matched_domain_id = explicit_domain
-        .map(|s| s.trim().to_string())
-        .filter(|s| config.domains.contains_key(s))
-        .or_else(|| {
-            matched_app_entry
-                .and_then(|(_, desc)| desc.domain.clone())
-                .filter(|d| config.domains.contains_key(d))
-        })
-        .or_else(|| {
-            let mut best: Option<(String, usize)> = None;
-            for (dom_id, desc) in &config.domains {
-                if dom_id == "general" {
-                    continue;
-                }
-                let mut score = 0usize;
-                for pat in &desc.patterns {
-                    if matches_domain_pattern(pat, &task_lc) {
-                        score += 2;
-                    }
-                }
-                if !desc.keywords.is_empty() {
-                    let kw_hits = desc
-                        .keywords
-                        .iter()
-                        .filter(|kw| find_word_boundary(&task_lc, &kw.to_ascii_lowercase()).is_some())
-                        .count();
-                    let ctx_ok = desc.context_keywords.is_empty()
-                        || desc.context_keywords.iter().any(|ck| {
-                            find_word_boundary(&task_lc, &ck.to_ascii_lowercase()).is_some()
-                        });
-                    if kw_hits > 0 && ctx_ok {
-                        score += kw_hits;
-                    }
-                }
-                if score > 0 && best.as_ref().map(|(_, b)| score > *b).unwrap_or(true) {
-                    best = Some((dom_id.clone(), score));
-                }
-            }
-            best.map(|(id, _)| id)
-        })
-        .unwrap_or_else(|| "general".to_string());
+    // Only explicit selections and configured app preferences inform a preview.
+    let app = matched_app_entry.map(|(_, desc)| desc);
+    let domain = explicit_domain.map(str::trim).filter(|id| config.domains.contains_key(*id));
+    let matched_domain_id = domain
+        .or_else(|| app.and_then(|d| d.domain.as_deref()).filter(|id| config.domains.contains_key(*id)))
+        .unwrap_or("general").to_string();
+    let mut ladder = app.filter(|_| domain.is_none())
+        .map(|d| &d.ladder).filter(|order| !order.is_empty())
+        .or_else(|| config.domains.get(&matched_domain_id).map(|d| &d.ladder).filter(|order| !order.is_empty()))
+        .unwrap_or(&config.default_ladder).clone();
 
-    // 3. Base ladder order: app override -> domain -> default_ladder
-    let mut ladder: Vec<String> = if let Some((_, app_desc)) = matched_app_entry {
-        if !app_desc.ladder.is_empty() {
-            app_desc.ladder.clone()
-        } else {
-            config
-                .domains
-                .get(&matched_domain_id)
-                .map(|d| d.ladder.clone())
-                .filter(|l| !l.is_empty())
-                .unwrap_or_else(|| config.default_ladder.clone())
-        }
-    } else {
-        config
-            .domains
-            .get(&matched_domain_id)
-            .map(|d| d.ladder.clone())
-            .filter(|l| !l.is_empty())
-            .unwrap_or_else(|| config.default_ladder.clone())
-    };
-
-    // 4. Inject extra/custom open-DATA rungs (e.g. "cdp") before screen_pixel!
+    // Inject extra/custom open-DATA rungs (e.g. "cdp") before screen_pixel!
     let mut seen: HashSet<String> = ladder.iter().cloned().collect();
     for extra in extra_rungs {
         let trimmed = extra.trim();
@@ -630,14 +338,12 @@ pub fn resolve_ladder(
         }
     }
 
-    // 5. Enforce structured_first invariant: sort `(is_screen_fallback as u8, original_index)`
+    // Stable ordering preserves preferences within each group.
     if config.policy.structured_first {
-        let mut indexed: Vec<(usize, String)> = ladder.into_iter().enumerate().collect();
-        indexed.sort_by_key(|(idx, id)| (rung_is_screen(config, id) as u8, *idx));
-        ladder = indexed.into_iter().map(|(_, id)| id).collect();
+        ladder.sort_by_key(|id| rung_is_screen(config, id));
     }
 
-    // 6. Filter by available_interfaces if caller declared them
+    // Filter by available_interfaces if caller declared them
     if let Some(avail) = available_interfaces {
         let allow: HashSet<String> = avail.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
         ladder.retain(|id| allow.contains(&id.to_ascii_lowercase()));
@@ -654,26 +360,10 @@ pub fn resolve_ladder(
         .map(|d| d.preferred_tools.clone())
         .unwrap_or_default();
 
-    let ordered_ids = ladder.join(" -> ");
-    let selected_id = selected.as_deref().unwrap_or("none");
-    let selected_label = config
-        .rungs
-        .get(selected_id)
-        .map(|r| r.label.as_str())
-        .unwrap_or(selected_id);
-    let guidance = if used_fallback_to_screen {
-        config
-            .planner_guidance
-            .fallback_rule
-            .replace("{selected_id}", selected_id)
-            .replace("{fallback_summary}", "no structured rung available")
+    let guidance = if ladder.is_empty() {
+        "No matching interface is available.".to_string()
     } else {
-        config
-            .planner_guidance
-            .structured_rule
-            .replace("{selected_label}", selected_label)
-            .replace("{selected_id}", selected_id)
-            .replace("{ordered_ids}", &ordered_ids)
+        format!("Available order of preference: {}. This preview grants no permission.", ladder.join(" -> "))
     };
 
     LadderResolution {
@@ -855,8 +545,8 @@ mod tests {
         let screen_idx = res.ordered_rungs.iter().position(|r| r == "screen_pixel").unwrap();
         assert!(cdp_idx < screen_idx, "structured_first must keep cdp ahead of screen_pixel");
 
-        // File task resolves to cli first, never screen_pixel
-        let fs_res = resolve_ladder(&cfg, "rename 20 files in folder", None, None, None, &[]);
+        // Explicit file preference takes precedence even in a browser.
+        let fs_res = resolve_ladder(&cfg, "rename 20 files in folder", Some("Safari"), Some("filesystem"), None, &[]);
         assert_eq!(fs_res.selected_rung_id.as_deref(), Some("cli"));
         assert!(!fs_res.used_fallback_to_screen);
 
@@ -960,13 +650,14 @@ mod tests {
     }
 
     #[test]
-    fn hostile_multibyte_utf8_in_pattern_window_never_panics() {
-        let text = format!("prefix {} 🚀🚀🚀 ———— {} suffix", "αβγδεζηθικλμνξοπ", "🎯🔥✨🎉🎊");
-        // Gap=20 places window_end directly inside multi-byte UTF-8 sequence; must NOT panic.
-        assert!(!matches_domain_pattern(r"(?:prefix).{0,20}(?:suffix)", &text));
-        assert!(matches_domain_pattern(r"(?:prefix).{0,60}(?:suffix)", &text));
-        let cfg = load_ladder_config();
-        let res = resolve_ladder(&cfg, &text, None, None, None, &[]);
-        assert!(!res.ordered_rungs.is_empty());
+    fn text_is_neither_a_route_nor_permission() {
+        let cfg = LadderConfig::default();
+        for words in ["do not open a website", "draw a git branch", "🧑🏽‍💻 SQL", ""] {
+            let res = resolve_ladder(&cfg, words, None, None, Some(&["mcp".into()]), &[]);
+            assert_eq!(res.matched_domain.as_deref(), Some("general"));
+            assert_eq!(res.ordered_rungs, ["mcp"]);
+        }
+        let none = resolve_ladder(&cfg, "rename files", None, None, Some(&[]), &[]);
+        assert!(none.selected_rung_id.is_none());
     }
 }

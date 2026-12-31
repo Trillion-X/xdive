@@ -13,13 +13,14 @@
 //! privacy-safe BLAKE3 (`1f:<hex>`) `ORG_GAP_UNMATCHED_DOMAIN` record (`GAPS`) so adding a new branch retroactively matches
 //! queued chats.
 
-use super::{kept_up, opened, room_list, same_ai, tell, there, There, ALL, FILE, GAP_DETECTED};
+use super::{kept_up, opened, room_list, same_ai, same_of, tell, there, There, ALL, FILE, GAP_DETECTED};
 use crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME;
 use crate::state::ServiceState;
 use crate::wake;
 use keep_lists_of_rows::{Ask, Lists};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::Path;
@@ -693,10 +694,18 @@ pub(crate) fn start(state: Arc<ServiceState>, shutdown: Arc<AtomicBool>) -> io::
                 continue;
             }
             let here = there(&state.list_actors(None)["actors"]);
-            let came = |key: &str| state.identities().get_identity(key).map(|who| who.created_at_ms);
-            round(&state, &here, &came, &ask, &mut memory);
+            round(&state, &here, &came(&state, &here), &ask, &mut memory);
         }
     })
+}
+
+/// When each of these came. The store is asked once, and only when somebody wants to know.
+fn came<'a>(state: &'a ServiceState, here: &'a [There]) -> impl Fn(&str) -> Option<i64> + 'a {
+    let all = OnceCell::new();
+    move |key| {
+        let all = all.get_or_init(|| state.identities().who_are(here.iter().map(|there| there.key.trim_start_matches("ai:"))));
+        all.get(key).map(|who| who.created_at_ms)
+    }
 }
 
 fn is_of_ais(list: &str) -> bool {
@@ -1080,7 +1089,7 @@ fn round(state: &ServiceState, here: &[There], came: &dyn Fn(&str) -> Option<i64
     let (immediate_helpers, delayed_helpers, new, user_resolved_gaps) = {
         let mut held = state.lists.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(open) = opened(state, &mut held) else { return };
-        without_a_place(&open.lists, here, came, &same_ai(state), memory, &unsorted_ids, &left_alone)
+        without_a_place(&open.lists, here, came, &same_of(state, here.iter().map(|there| there.key.as_str())), memory, &unsorted_ids, &left_alone)
     };
     for (list, key_hash) in user_resolved_gaps {
         if memory.resolve_gap(state, &list, &key_hash, "resolved_by_user", None) {
@@ -1496,6 +1505,7 @@ fn let_in_quiet(state: &ServiceState, here: &[There], goes: &[Goes]) {
 mod tests {
     use super::super::tests::{folder, start};
     use super::*;
+    use crate::identities::ResolveIdentityReq;
     use serde_json::json;
     use std::cell::RefCell;
 
@@ -1569,6 +1579,26 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.folder);
         }
+    }
+
+    /// It looks every two seconds, also when nobody comes.
+    #[test]
+    fn a_round_with_fifty_asks_the_identities_as_often_as_one_with_ten() {
+        let mut world = World::new("arrive-fifty");
+        world.sorted_by(json!(false));
+        let mut asked = |count: usize| {
+            let chats: Vec<Value> = (0..count).map(|n| chat(&format!("t3:thread-{n}"), "Taxes")).collect();
+            for n in 0..count {
+                let req = ResolveIdentityReq { canonical_key: format!("t3:thread-{n}"), ..Default::default() };
+                world.state.identities().resolve_or_assign(req).unwrap();
+            }
+            world.come(&chats);
+            let before = world.state.identities().times_asked();
+            round(&world.state, &world.here, &came(&world.state, &world.here), &|_, _| Err(String::new()), &mut world.memory);
+            world.state.identities().times_asked() - before
+        };
+        let (ten, fifty) = (asked(10), asked(50));
+        assert!(ten == fifty && ten > 0, "{ten} times for ten, {fifty} for fifty");
     }
 
     #[test]

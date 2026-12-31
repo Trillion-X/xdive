@@ -100,7 +100,6 @@ const SHARED_SURFACE_OPS: &[&str] = &[
     "surface_revoke",
     "share_grant",
     "share_revoke",
-    "share_access",
     "share_list",
 ];
 

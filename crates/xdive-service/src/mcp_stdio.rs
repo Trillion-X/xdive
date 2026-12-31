@@ -20,6 +20,9 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 #[derive(Debug, Clone)]
 pub struct McpStdioConfig {
     pub socket_path: PathBuf,
+    /// Optional explicit user data directory (e.g. from `ServiceState::data_dir_resolved()` or tests).
+    /// When `None`, resolves live from `desks::default_data_dir()` (`$XDIVE_DATA_DIR` or `~/.xdive`).
+    pub data_dir: Option<PathBuf>,
     pub token: Option<String>,
     pub client_id: String,
     pub hold_present: bool,
@@ -27,21 +30,26 @@ pub struct McpStdioConfig {
 }
 
 impl McpStdioConfig {
+    pub fn data_dir_resolved(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(crate::computer_rpc::desks::default_data_dir)
+    }
+
     pub fn default_from_env() -> Self {
         let port: u16 = std::env::var("XDIVE_PORT")
             .ok()
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(8765);
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let data_dir = crate::computer_rpc::desks::default_data_dir();
         let env_map: Map<String, Value> = std::env::vars()
             .map(|(k, v)| (k, Value::String(v)))
             .collect();
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
         let where_map = Value::Object(crate::wake::where_of(&env_map, &rules, &catalog));
         Self {
-            socket_path: home.join(".xdive").join(format!("control-{port}.sock")),
+            socket_path: data_dir.join(format!("control-{port}.sock")),
+            data_dir: None,
             token: None,
             client_id: format!("mcp_rust_{:x}_{}", now_unix_ms(), std::process::id()),
             hold_present: true,
@@ -398,7 +406,8 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
             ctx.wait_until_here();
             // Claude Code ends at once when the tool it was told to ask with isn't on the list. So only a clear answer leaves it out, not a
             // service that is slow to say who this is.
-            Some(jsonrpc_ok(req_id, json!({ "tools": definitions_for(!ctx.is_not_ours.load(Ordering::Acquire)) })))
+            let data_dir = ctx.config.data_dir_resolved();
+            Some(jsonrpc_ok(req_id, json!({ "tools": definitions_for_in(!ctx.is_not_ours.load(Ordering::Acquire), &data_dir) })))
         }
         "resources/list" => Some(jsonrpc_ok(
             req_id,
@@ -457,10 +466,10 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
 
 /// Does what a tool is for: its row in `tools.json` names the op, and what goes with it whatever the AI says.
 pub(crate) fn dispatch_tool_call(ctx: &McpSessionContext, tool_name: &str, args: &Map<String, Value>) -> Value {
+    if tool_name == DESKTOP && !crate::computer_rpc::desks::are_on_in(&ctx.config.data_dir_resolved()) {
+        return tool_error_result(crate::computer_rpc::desks::DISABLED_BY_USER);
+    }
     if manifest().find(tool_name).is_none() {
-        if tool_name == DESKTOP {
-            return tool_error_result(crate::computer_rpc::desks::NOT_IN_THIS_VERSION);
-        }
         // A chat that was open before an update still has the old name in its list.
         let instead = manifest().moved.get(tool_name).cloned();
         return tool_error_result(&instead.unwrap_or_else(|| format!("There is no tool called {tool_name}. Look at the list of tools again.")));
@@ -524,7 +533,8 @@ pub(crate) fn migrate_saved_catalog(data_dir: &Path) -> Result<(), String> {
 
 
 pub(crate) fn tools_for(we_run_it: bool) -> impl Iterator<Item = &'static ServiceToolEntry> {
-    manifest().tools.iter().filter(move |tool| we_run_it || tool.id != MAY_I)
+    let desktops_on = crate::computer_rpc::desks::are_on();
+    manifest().tools.iter().filter(move |tool| (we_run_it || tool.id != MAY_I) && (tool.id != DESKTOP || desktops_on))
 }
 
 pub fn tool_definitions() -> Vec<Value> {
@@ -532,9 +542,16 @@ pub fn tool_definitions() -> Vec<Value> {
 }
 
 fn definitions_for(we_run_it: bool) -> Vec<Value> {
+    definitions_for_in(we_run_it, &crate::computer_rpc::desks::default_data_dir())
+}
+
+pub(crate) fn definitions_for_in(we_run_it: bool, data_dir: &Path) -> Vec<Value> {
     let fmt = crate::shared_tools::wire_format_by_name("mcp_jsonrpc");
     let caller = crate::shared_tools::ToolCaller {
         we_run_it,
+        denied_tool_globs: crate::shared_tools::desktop_tool_denials(
+            crate::computer_rpc::desks::are_on_in(data_dir),
+        ),
         ..crate::shared_tools::ToolCaller::default()
     };
     crate::shared_tools::format_tools(crate::shared_tools::catalog(), &fmt, &caller, None)
@@ -565,12 +582,51 @@ mod tests {
     }
 
     #[test]
-    fn no_release_offers_an_ai_a_desktop_before_they_are_ready() {
-        assert!(!crate::computer_rpc::desks::are_on());
-        assert!(!tool_definitions().iter().any(|tool| tool["name"] == DESKTOP));
-        let nowhere = McpStdioConfig { socket_path: PathBuf::from("/nonexistent/xdive.sock"), hold_present: false, ..McpStdioConfig::default_from_env() };
-        let answer = dispatch_tool_call(&McpSessionContext::new(nowhere), DESKTOP, &Map::new());
-        assert_eq!((&answer["content"][0]["text"], &answer["isError"]), (&json!(crate::computer_rpc::desks::NOT_IN_THIS_VERSION), &json!(true)));
+    fn ai_desktops_tool_defaults_on_and_follows_user_capabilities_settings_live() {
+        let dir = std::env::temp_dir().join(format!("xdive-mcp-desktops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join(crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+        let mut ctx = McpSessionContext::new(McpStdioConfig {
+            socket_path: PathBuf::from("/nonexistent/xdive.sock"),
+            data_dir: Some(dir.clone()),
+            hold_present: false,
+            ..McpStdioConfig::default_from_env()
+        });
+
+        let has_desktop_tool = |ctx: &mut McpSessionContext| {
+            let list = handle_jsonrpc_message(&json!({ "id": 1, "method": "tools/list" }), ctx).unwrap();
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == DESKTOP)
+        };
+
+        // Fresh user: no file yet -> default ON (true), tool exposed.
+        assert!(crate::computer_rpc::desks::are_on_in(&dir));
+        assert!(has_desktop_tool(&mut ctx));
+
+        // User explicitly turns AI desktops OFF in capabilities-settings.json -> tool hidden AND dispatch_tool_call returns DISABLED_BY_USER.
+        std::fs::write(&settings, r#"{"ai_desktops_enabled": false}"#).unwrap();
+        assert!(!crate::computer_rpc::desks::are_on_in(&dir));
+        assert!(!has_desktop_tool(&mut ctx));
+        let refused = dispatch_tool_call(&ctx, DESKTOP, &Map::new());
+        assert_eq!(refused["isError"], json!(true));
+        assert_eq!(refused["content"][0]["text"], json!(crate::computer_rpc::desks::DISABLED_BY_USER));
+
+        // An invalid settings file cannot re-expose the tool.
+        for raw in [r#"{"ai_desktops_enabled": fal"#, r#"{"ai_desktops_enabled": "false"}"#, r#"{"ai_desktops_enabled": 0}"#, r#"{"ai_desktops_enabled": null}"#] {
+            std::fs::write(&settings, raw).unwrap();
+            assert!(!crate::computer_rpc::desks::are_on_in(&dir), "fail closed for `{raw}`");
+            assert!(!has_desktop_tool(&mut ctx), "tool stays hidden for `{raw}`");
+        }
+
+        // User turns AI desktops back ON -> tool exposed again live.
+        std::fs::write(&settings, r#"{"ai_desktops_enabled": true}"#).unwrap();
+        assert!(crate::computer_rpc::desks::are_on_in(&dir));
+        assert!(has_desktop_tool(&mut ctx));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

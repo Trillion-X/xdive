@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 
 /// xdive's own windows as the drive-mode click check sees them. AppKit
@@ -7,6 +8,29 @@ import Foundation
 /// ask main. The overlay publishes here instead and the check reads a copy.
 public enum OwnWindows {
     private static let lock = NSLock()
+    static let screensProtection = ScreensCaptureProtection()
+
+    public static func protectScreensWindow(_ id: CGWindowID, protected: Bool) {
+        screensProtection.change(id, protected: protected)
+    }
+
+    static func screensCaptureProtection() -> ScreensCaptureProtection.Snapshot {
+        screensProtection.snapshot()
+    }
+
+    static func holdsScreensWindow(_ id: CGWindowID, captured: UInt64) -> Bool {
+        let now = screensProtection.snapshot()
+        return id != 0 && (now.ids.contains(id) || captured < now.since)
+    }
+
+    /// Serialize the pixel handoff with visibility registration. Work that can block, such as filtering
+    /// or encoding, belongs in `allowed` or before this call, outside the registration lock.
+    static func publishScreenCapture<T>(
+        at captured: UInt64, allowed: () -> Bool = { true }, _ handOff: () -> T
+    ) -> T? {
+        screensProtection.publish(at: captured, allowed: allowed, handOff)
+    }
+
     private static var clickThrough: Set<Int> = []
     private static var takingClicks: [String: [CGRect]] = [:]
 
@@ -78,5 +102,44 @@ public enum OwnWindows {
         defer { lock.unlock() }
         let combined = Array(Set(drawWindows).union(overlayWindows)).sorted()
         return (combined, drawVisible)
+    }
+}
+
+
+/// A frame is admitted to a sink against one capture protection revision.
+/// The handoff must synchronously insert into that sink and must not re-enter protection.
+final class ScreensCaptureProtection: @unchecked Sendable {
+    struct Snapshot: Sendable {
+        var ids: Set<CGWindowID> = []
+        var since: UInt64 = 0
+        fileprivate var revision: UInt64 = 0
+    }
+
+    private let lock = NSLock()
+    private var current = Snapshot()
+    private let now: @Sendable () -> UInt64
+
+    init(now: @escaping @Sendable () -> UInt64 = { ScreenCapturer.nanoseconds(mach_absolute_time()) }) {
+        self.now = now
+    }
+
+    func change(_ id: CGWindowID, protected: Bool) {
+        guard id != 0 else { return }
+        lock.withLock {
+            guard protected ? current.ids.insert(id).inserted : current.ids.remove(id) != nil else { return }
+            current.since = now()
+            current.revision &+= 1
+        }
+    }
+
+    func snapshot() -> Snapshot { lock.withLock { current } }
+
+    func publish<T>(at captured: UInt64, allowed: () -> Bool, _ handOff: () -> T) -> T? {
+        let before = snapshot()
+        guard (before.revision == 0 || captured > before.since), allowed() else { return nil }
+        return lock.withLock {
+            guard current.revision == before.revision else { return nil }
+            return handOff()
+        }
     }
 }

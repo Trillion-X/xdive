@@ -162,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var surfaceViewerController: SurfaceViewerWindowController?
     private var handOver: HandOver?
     private var stepBack: StepBack?
+    private var aiDesktopsObserver: AnyCancellable?
     private var firstMinute: (guide: FirstMinuteGuide, window: GuideWindow, looks: Looks)?
     private var firstAI: Task<Void, Never>?
     private var theatre: ShowTheatre?
@@ -339,11 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toggleScreenLayerInteractive()
         }
         MainActor.assumeIsolated {
-            if AIDesktops.areOn {
-                handOver = HandOver(viewer: surfaceViewer.controller)
-                handOver?.start()
-            }
-            let stepBack = StepBack(window: surfaceViewer, desktops: surfaceViewer.controller, overlay: state.overlay, handOver: handOver)
+            let stepBack = StepBack(window: surfaceViewer, desktops: surfaceViewer.controller, overlay: state.overlay, handOver: nil)
             state.overlay.cursors.onEverybody = { [weak stepBack] in stepBack?.open() }
             stepBack.addAnAI = { [weak self, weak stepBack] in
                 stepBack?.goHome()
@@ -351,6 +348,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.openCommandBox()
             }
             self.stepBack = stepBack
+            syncAIDesktopsLiveState()
+            aiDesktopsObserver = NotificationCenter.default.publisher(for: AIDesktops.didChangeNotification)
+                .sink { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.syncAIDesktopsLiveState()
+                    }
+                }
         }
         state.onPickVoice = { [weak self] key in
             Task { @MainActor in
@@ -1031,9 +1035,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return viewer
     }
 
+    @MainActor func syncAIDesktopsLiveState(_ enabled: Bool = AIDesktops.areOn) {
+        if enabled {
+            if handOver == nil {
+                handOver = HandOver(viewer: surfaceViewer.controller)
+            }
+            handOver?.start()
+            stepBack?.setHandOver(handOver)
+            surfaceViewerController?.syncAIDesktopsEnabled(true)
+        } else {
+            handOver?.stop()
+            handOver = nil
+            stepBack?.setHandOver(nil)
+            surfaceViewerController?.syncAIDesktopsEnabled(false)
+        }
+    }
+
     func openSurfaceViewer(actors: [ActorSeen], sharedScreenID: String? = nil) {
         // Without desktops of their own, a jump to one AI goes to its chat.
-        if !AIDesktops.areOn, actors.count == 1, let actor = actors.first {
+        if sharedScreenID == nil, !AIDesktops.areOn, actors.count == 1, let actor = actors.first {
             Task { @MainActor [state] in
                 if let its = await state.cachedHarnesses(for: actor).first { state.openActor(actor, in: its) }
             }

@@ -351,9 +351,12 @@ public final class ClientSession {
 
     /// One Esc: stop talking and leave drawing, or take off the marks the AIs show you. What was put on the drawing panel stays.
     /// Esc twice still stops everything.
-    func escapePressed() {
+    func escapePressed() { escapePressed(nil) }
+
+    func escapePressed(_ keyTime: UInt64?) {
+        if overlay?.screenLayer.escapePutsInkBack(keyTime) == true { return }
         beQuiet()
-        if overlay?.screenLayer.escapeLeaves() != true { takeMarksOff() }
+        if overlay?.screenLayer.escapeLeaves(keyTime) != true { takeMarksOff() }
     }
 
     private func takeMarksOff() {
@@ -399,8 +402,8 @@ public final class ClientSession {
             t.onDecision = { [weak self] d, _ in
                 DispatchQueue.main.async { self?.userInput(d) }
             }
-            t.onEscape = { [weak self] in
-                DispatchQueue.main.async { self?.escapePressed() }
+            t.onEscape = { [weak self] keyTime in
+                DispatchQueue.main.async { self?.escapePressed(keyTime) }
             }
             if !t.start() {
                 if config.mode == .drive {
@@ -1134,11 +1137,18 @@ public final class ClientSession {
 
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen, mayTalk else { return }
+        if let captured = f.screensCaptureTime {
+            guard OwnWindows.publishScreenCapture(at: captured, {
+                connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+                return true
+            }) == true else { return }
+        } else {
+            connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+        }
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         sees(f.seq, f.mapping)
-        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         events.frame(f)
     }
@@ -2247,7 +2257,8 @@ public final class ClientSession {
         insertPending = false
         if scope == .escape {
             voice.flush()
-            escapePressed()
+            beQuiet()
+            _ = overlay?.screenLayer.escapeLeaves()
             takeMarksOff()
         }
         inFlight = nil

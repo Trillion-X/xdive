@@ -356,7 +356,7 @@ import WebKit
 }
 
 extension DrawingPageTests {
-    @Test func aRestingPenOnAnotherDesktopTakesOnlyButtonClicks() async throws {
+    @Test func aRestingPenOnAnotherDesktopLeavesTheAppItsButtons() async throws {
         let layer = ScreenLayerHostController()
         var here = true
         layer.opensWindows = false
@@ -371,6 +371,8 @@ extension DrawingPageTests {
         layer.inkFrame([["by":"pen", "name":"Blue", "id":"one", "lines":[[[-900,-500],[-750,-500]]],
                         "width":5, "color":"#3399aa", "part":1, "alpha":1, "save":true]])
         let line = CGPoint(x: -830, y: -500)
+        // A button of the app below lies under the drawing: that press belongs to the app.
+        panel.inkPress.under.controlBeneath = { _ in CGRect(x: line.x - 20, y: line.y - 10, width: 40, height: 20) }
         for _ in 0..<50 {
             layer.step(pointer: line, pressed: false)
             try await Task.sleep(for: .milliseconds(10))
@@ -387,6 +389,14 @@ extension DrawingPageTests {
         #expect(!panel.ignoresMouseEvents && !panel.canBecomeKey && layer.hostedPanels[0].ignoresMouseEvents)
         layer.step(pointer: line, pressed: false)
         #expect(panel.ignoresMouseEvents)
+        // With nothing of the app below under it, the drawing can be taken in the hand.
+        panel.inkPress.under.controlBeneath = { _ in nil }
+        let bare = CGPoint(x: -780, y: -500)
+        for _ in 0..<300 where panel.ignoresMouseEvents {
+            layer.step(pointer: bare, pressed: false)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!panel.ignoresMouseEvents && !layer.isInteractive)
         layer.step(pointer: press, pressed: false)
         here = false
         layer.step(pointer: press, pressed: false)

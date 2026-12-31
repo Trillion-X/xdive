@@ -10,6 +10,8 @@ public struct MarkSpotWire: Codable, Equatable, Sendable {
     public var of: [Double]?
     /// The name of their drawing. Its rectangle is already in the points all screens share.
     public var drawing: String?
+    /// The pose in the copy that supplied these coordinates.
+    public var drawing_pose: DrawingPicturePose?
     /// A shared surface has already mapped this spot to display points.
     public var global: Bool?
     /// The table and number of the thing the rectangle is on. The rectangle may be only a part of that thing.
@@ -17,6 +19,13 @@ public struct MarkSpotWire: Codable, Equatable, Sendable {
     public var n: Int?
     /// Only these words of the thing's text are meant.
     public var words: String?
+}
+
+public struct DrawingPicturePose: Codable, Equatable, Sendable {
+    public let ref: String
+    public let offset: [Double]
+    public let scale: Double
+    public let angle: Double
 }
 
 /// The kinds of mark an AI can ask for.

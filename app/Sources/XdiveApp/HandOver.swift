@@ -32,6 +32,8 @@ final class HandOver {
         self.shelf = shelf ? HandOverShelfPanel() : nil
     }
 
+    var isRunning: Bool { !monitors.isEmpty }
+
     func start() {
         guard monitors.isEmpty else { return }
         let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
@@ -47,6 +49,15 @@ final class HandOver {
             }
         }
         monitors = [monitor].compactMap { $0 }
+    }
+
+    func stop() {
+        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        monitors.removeAll()
+        drag = nil
+        viewer.landing = nil
+        viewer.handOverWords = [:]
+        closeShelf()
     }
 
     // MARK: The drag

@@ -150,7 +150,7 @@ import Testing
         // One Esc from the user (not ours) reaches onEscape; our own does not.
         let tap = UserInputTap(clock: SessionClock())
         var escapes = 0
-        tap.onEscape = { escapes += 1 }
+        tap.onEscape = { _ in escapes += 1 }
         tap.handle(ObservedInput(kind: .keyDown, keyCode: 53, userData: 0, time: 1))
         tap.handle(ObservedInput(kind: .keyDown, keyCode: 53, userData: Xdive.eventTag, time: 3))
         tap.handle(ObservedInput(kind: .keyDown, keyCode: 0, userData: 0, time: 5))

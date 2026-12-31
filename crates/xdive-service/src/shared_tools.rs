@@ -154,10 +154,7 @@ impl ToolsCatalog {
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let mut all: ToolsCatalog =
             serde_json::from_str(raw).map_err(|e| format!("invalid tools catalog JSON: {e}"))?;
-        all.tools.retain(|tool| {
-            tool.mcp_exposed
-                && (tool.id != VIRTUAL_DISPLAY_TOOL_NAME || crate::computer_rpc::desks::are_on())
-        });
+        all.tools.retain(|tool| tool.mcp_exposed);
         Ok(all)
     }
 
@@ -300,8 +297,13 @@ pub struct ToolCaller {
     pub kind: Option<String>,
     pub we_run_it: bool,
     pub turn_number: Option<u64>,
+    pub action_turn: Option<crate::state::ActionTurn>,
     pub allowed_tool_globs: Option<Vec<String>>,
     pub denied_tool_globs: Vec<String>,
+}
+
+pub(crate) fn desktop_tool_denials(enabled: bool) -> Vec<String> {
+    if enabled { Vec::new() } else { vec![VIRTUAL_DISPLAY_TOOL_NAME.to_string()] }
 }
 
 impl ToolCaller {
@@ -609,12 +611,13 @@ pub fn format_tools(
         .max_enum_budget_chars
         .unwrap_or(usize::MAX);
 
-    let mut all_formatted: Vec<(String, Value, LiveToolSpec, Value)> = Vec::with_capacity(permitted.len());
+    let mut all_formatted = Vec::with_capacity(permitted.len());
     let mut total_bytes = 0usize;
     for entry in &permitted {
         let (wire_decl, spec, lowered) = format_single_tool(entry, wire_format, &mut enum_budget_left);
-        total_bytes += serde_json::to_vec(&wire_decl).map(|v| v.len()).unwrap_or(0);
-        all_formatted.push((entry.id.clone(), wire_decl, spec, lowered));
+        let size = wire_format.max_schema_bytes.map_or(0, |_| serde_json::to_vec(&wire_decl).map_or(0, |v| v.len()));
+        total_bytes += size;
+        all_formatted.push((entry.id.clone(), wire_decl, spec, lowered, size));
     }
 
     let exceeds_count = wire_format
@@ -650,10 +653,9 @@ pub fn format_tools(
             .unwrap_or(usize::MAX);
 
         let mut used_bytes = 0usize;
-        for (id, wire_decl, spec, lowered) in all_formatted {
-            tool_schemas_by_name.insert(id.clone(), lowered);
+        for (id, wire_decl, spec, lowered, sz) in all_formatted {
+            tool_schemas_by_name.insert(id, lowered);
             if wire_tools.len() < count_limit {
-                let sz = serde_json::to_vec(&wire_decl).map(|v| v.len()).unwrap_or(0);
                 if used_bytes.saturating_add(sz) <= byte_limit {
                     used_bytes += sz;
                     wire_tools.push(wire_decl);
@@ -671,7 +673,7 @@ pub fn format_tools(
             mutating_tool_names.push(RUN_TOOL_NAME.to_string());
         }
     } else {
-        for (id, wire_decl, spec, lowered) in all_formatted {
+        for (id, wire_decl, spec, lowered, _) in all_formatted {
             tool_schemas_by_name.insert(id, lowered);
             wire_tools.push(wire_decl);
             live_specs.push(spec);
@@ -715,6 +717,12 @@ pub fn lower_json_schema(
     rules: &SchemaLoweringRules,
     enum_budget_left: &mut usize,
 ) -> Value {
+    // An unconstrained transport can use the original schema, including nested unions.
+    if !rules.flatten_type_arrays && !rules.flatten_any_of && !rules.strip_additional_properties
+        && !rules.strict_all_required && rules.max_enum_budget_chars.is_none()
+    {
+        return schema.clone();
+    }
     let Some(src) = schema.as_object() else {
         return schema.clone();
     };
@@ -1005,10 +1013,14 @@ pub fn coerce_tool_args(raw_args: &Value, input_schema: &Value) -> Map<String, V
 
     let mut out = Map::new();
     for (k, v) in parsed_obj {
-        if v.is_null() && !required.contains(k.as_str()) {
+        // Dropping an explicit null for a nonempty selector can widen a filtered read.
+        let field = props.and_then(|p| p.get(&k));
+        if v.is_null() && !required.contains(k.as_str())
+            && !field.is_some_and(|f| f["minLength"].as_u64().is_some_and(|n| n > 0))
+        {
             continue;
         }
-        let coerced = match props.and_then(|p| p.get(&k)) {
+        let coerced = match field {
             Some(field_schema) => coerce_value_to_schema(v, field_schema),
             None => v,
         };
@@ -1194,6 +1206,16 @@ pub fn run_tool_with_catalog(
 ) -> ToolRunOutcome {
     let started = Instant::now();
 
+    // A running chat can have an offered tool list from before the preference changed.
+    if tool_name == VIRTUAL_DISPLAY_TOOL_NAME && !state.ai_desktops_enabled() {
+        return error_outcome(
+            tool_name,
+            crate::computer_rpc::desks::DISABLED_BY_USER.to_string(),
+            true,
+            started,
+        );
+    }
+
     // Progressive discovery meta-tool: search permitted tools in catalog.
     if tool_name == FIND_TOOLS_NAME {
         let coerced = coerce_tool_args(raw_args, &find_tools_entry().input_schema);
@@ -1275,14 +1297,6 @@ pub fn run_tool_with_catalog(
     }
 
     let Some(tool) = cat.find(tool_name) else {
-        if tool_name == VIRTUAL_DISPLAY_TOOL_NAME {
-            return error_outcome(
-                tool_name,
-                crate::computer_rpc::desks::NOT_IN_THIS_VERSION.to_string(),
-                false,
-                started,
-            );
-        }
         return error_outcome(
             tool_name,
             format!("There is no tool called {tool_name}. Look at the list of tools again."),
@@ -1318,15 +1332,6 @@ pub fn run_tool_with_catalog(
         }
     }
 
-    if tool.is_mutating() && caller.turn_number.is_some() && state.is_turn_number_stale(caller.turn_number) {
-        return error_outcome(
-            tool_name,
-            "Blocked: stale turn after user interruption.".to_string(),
-            true,
-            started,
-        );
-    }
-
     let coerce_start = Instant::now();
     let mut ask = coerce_tool_args(raw_args, &tool.input_schema);
     let coerce_us = coerce_start.elapsed().as_micros() as u64;
@@ -1337,6 +1342,11 @@ pub fn run_tool_with_catalog(
         Err(why) => return error_outcome(tool_name, why, false, started),
     };
 
+    // Only computer actions have an actor-scoped grant. Call control and all
+    // other mutations retain their global turn check.
+    if op != "act" && tool.is_mutating() && state.is_turn_number_stale(caller.turn_number) {
+        return error_outcome(tool_name, crate::state::STALE_TURN.into(), true, started);
+    }
     let client = caller.client_id.as_deref();
     let kind = caller.kind.as_deref();
 
@@ -1345,6 +1355,10 @@ pub fn run_tool_with_catalog(
             .map(|heard| format_listen_result(&heard)),
         "xdive_say" => run_say_tool(state, ask, client, kind),
         "xdive_decisions" => run_decisions_tool(state, &ask, client, kind),
+        _ if op == "act" => {
+            let turn = caller.action_turn.clone().unwrap_or_else(|| state.action_turn(caller.turn_number, None));
+            crate::socket::dispatch_op_inner(state, &op, &ask, client, kind, false, Some(turn))
+        }
         _ => crate::socket::dispatch_op(state, &op, &ask, client, kind),
     };
 

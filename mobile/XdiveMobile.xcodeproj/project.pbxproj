@@ -361,7 +361,7 @@
 			inputFileListPaths = (
 			);
 			inputPaths = (
-				"$(SRCROOT)/../app/Sources/XdiveRoomKit/Resources/xdive-mark.png",
+				"$(SRCROOT)/../app/Resources/app-icon.png",
 				"$(SRCROOT)/../app/scripts/make_icon.py",
 				"$(SRCROOT)/../app/scripts/draw-the-icon.swift",
 			);

@@ -58,6 +58,98 @@ import WebKit
         #expect(started == false)
     }
 
+    @MainActor private func readyDrawingPages(_ layer: ScreenLayerHostController) async throws -> [WKWebView] {
+        layer.opensWindows = false
+        layer.rebuild(on: [DrawingPage.left, DrawingPage.right], service: nil)
+        let pages = layer.hostedWebViews
+        try #require(pages.count == 2)
+        for page in pages {
+            try await waitForDrawing(page, "!!window.xdiveLayerBridge")
+        }
+        return pages
+    }
+
+    @MainActor private func waitForDrawing(_ page: WKWebView, _ check: String) async throws {
+        for _ in 0..<200 {
+            if (try? await page.evaluateJavaScript(check) as? Bool) == true { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("The drawing page did not reach: \(check)")
+    }
+
+    @MainActor private func startDrawingAcrossTheSeam(_ layer: ScreenLayerHostController, _ pages: [WKWebView]) async throws {
+        layer.inkFrame([["id": "across", "by": "pen", "name": "Pen", "color": "#3478ea", "width": 4,
+                         "lines": [[[1060, 200], [1180, 200]]], "part": 1, "alpha": 1, "save": true]])
+        for page in pages {
+            try await waitForDrawing(page, "window.xdiveLayerBridge.getState().operations.some(row=>row.id==='across')")
+        }
+        _ = try await pages[0].evaluateJavaScript("""
+            window.xdiveLayerBridge.pullInk('down',1100,200,0);
+            window.xdiveLayerBridge.pullInk('move',1200,200,200);
+            0
+            """)
+    }
+
+    @MainActor @Test func escapePutsBackTheDrawingAndLeavesWhatTheAIsShow() async throws {
+        let overlay = OverlayController(), layer = overlay.screenLayer
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        var quiet = 0
+        session.beQuiet = { quiet += 1 }
+        let now = BuddyModel.now
+        overlay.marks.show([MarkDay.circle("ring", at: MarkDay.spot(150, 300))], now: now)
+        defer { layer.hide() }
+        let pages = try await readyDrawingPages(layer)
+        let left = pages[0]
+        try await startDrawingAcrossTheSeam(layer, pages)
+        try await waitForDrawing(left, "!!document.querySelector('.sl-lift.is-held')")
+        session.escapePressed()
+        #expect(quiet == 0)
+        overlay.marks.step(now: now + 0.5)
+        #expect(overlay.marks.shown.map(\.id) == ["ring"])
+        #expect(!layer.isInteractive)
+        try await waitForDrawing(left, "!document.querySelector('.sl-lift.is-held')")
+        _ = try await left.evaluateJavaScript("window.xdiveLayerBridge.pullInk('up',1300,200,600);0")
+        try await waitForDrawing(left, "window.xdiveLayerBridge.editInk('pen',{action:'read'})[0]?.box[0] === 1060")
+        #expect(!layer.escapeLeaves())
+    }
+
+    @MainActor @Test func reloadingEitherDisplayPutsBackTheHandOnTheOther() async throws {
+        for index in 0...1 {
+            let layer = ScreenLayerHostController()
+            defer { layer.hide() }
+            let pages = try await readyDrawingPages(layer)
+            try await startDrawingAcrossTheSeam(layer, pages)
+            try await waitForDrawing(pages[1], "!!document.querySelector('.sl-lift.is-held')")
+            pages[index].reload()
+            try await waitForDrawing(pages[1-index], "!document.querySelector('.sl-lift.is-held')")
+        }
+    }
+
+    @MainActor @Test func undoOnEitherDisplayFollowsTheSameOrderAcrossTheSeam() async throws {
+        let layer = ScreenLayerHostController()
+        defer { layer.hide() }
+        let pages = try await readyDrawingPages(layer)
+        let left = pages[0], right = pages[1]
+        _ = try await right.evaluateJavaScript("""
+            const b = window.xdiveLayerBridge;
+            b.inkFrame([{id:'other',by:b.getState().actor,name:'Pen',color:'#3478ea',width:4,
+              lines:[[[1400,320],[1500,320]]],part:1,alpha:1,save:true}]);0
+            """)
+        try await startDrawingAcrossTheSeam(layer, pages)
+        _ = try await left.evaluateJavaScript("window.xdiveLayerBridge.pullInk('up',1300,200,600);0")
+        let read = "window.xdiveLayerBridge.editInk('pen',{action:'read'})"
+        try await waitForDrawing(right, "\(read).some(row=>row.ref==='across:set:0' && row.box[0]===1260)")
+        _ = try await right.evaluateJavaScript("window.xdiveLayerBridge.undo();0")
+        try await waitForDrawing(left, "\(read).some(row=>row.ref==='across:set:0' && row.box[0]===1060)")
+        try await waitForDrawing(right, "\(read).some(row=>row.ref==='other:set:0')")
+        _ = try await left.evaluateJavaScript("window.xdiveLayerBridge.undo();0")
+        try await waitForDrawing(right, "!\(read).some(row=>row.ref==='other:set:0')")
+        _ = try await right.evaluateJavaScript("window.xdiveLayerBridge.redo();0")
+        try await waitForDrawing(right, "\(read).some(row=>row.ref==='other:set:0')")
+        _ = try await left.evaluateJavaScript("window.xdiveLayerBridge.redo();0")
+        try await waitForDrawing(right, "\(read).some(row=>row.ref==='across:set:0' && row.box[0]===1260)")
+    }
+
     @MainActor
     @Test func transparentPanelDefaultsToClickThroughAndNonActivating() {
         let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)

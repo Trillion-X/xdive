@@ -4,7 +4,7 @@
 //! Replaces legacy Python shared-surface hooks in `xdive-service` with zero Python `:8767` dependency:
 //! - Shared-surface ops: `surface_share`, `surface_list`, `surface_routes`, `surface_stop`,
 //!   `surface_revoke`, `surface_publish`, `surface_join`, `share_grant`,
-//!   `share_revoke`, `share_access`, `share_list`
+//!   `share_revoke`, `share_list`
 //! - Party/Roster/Drop ops: `party_status`, `party_set_mode`, `party_knock`, `party_respond`,
 //!   `roster_list`, `roster_upsert`, `roster_presence`, `drop_send`, `drop_list`, `drop_ack`
 //! - Open DATA-driven global reachability ladder (`share-transports.json`), fail-closed
@@ -1176,8 +1176,7 @@ impl SurfacesPartyStore {
             }
             "share_grant" => self.op_share_grant(req),
             "share_revoke" => self.op_share_revoke(req),
-            "share_access" => self.op_share_access(req),
-            "share_list" => self.op_share_list(),
+            "share_list" => self.op_share_list(req),
             _ => Err(ServiceError::BadRequest(format!("unknown surface op: {op}"))),
         }
     }
@@ -2976,17 +2975,14 @@ impl SurfacesPartyStore {
         }))
     }
 
-    fn op_share_access(&self, req: &Map<String, Value>) -> Result<Value, ServiceError> {
-        let grant_addr = req
-            .get("grant")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ServiceError::BadRequest("share_access requires grant".to_string()))?;
-        let g = self
-            .inner
-            .lock()
+    fn op_share_list(&self, req: &Map<String, Value>) -> Result<Value, ServiceError> {
+        let g = self.inner.lock()
             .map_err(|_| ServiceError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let Some(grant) = req.get("grant") else {
+            return Ok(json!({ "grants": list_grants_locked(&g) }));
+        };
+        let grant_addr = grant.as_str().map(str::trim).filter(|s| !s.is_empty())
+            .ok_or_else(|| ServiceError::BadRequest("Give a nonempty grant or omit it to list all permissions.".into()))?;
         if let Some(rec) = g.grants.get(grant_addr) {
             Ok(grant_record_to_access_json(rec))
         } else {
@@ -2998,16 +2994,6 @@ impl SurfacesPartyStore {
                 "actor_capabilities": {},
             }))
         }
-    }
-
-    fn op_share_list(&self) -> Result<Value, ServiceError> {
-        let g = self
-            .inner
-            .lock()
-            .map_err(|_| ServiceError::Internal("surfaces_party lock poisoned".to_string()))?;
-        Ok(json!({
-            "grants": list_grants_locked(&g),
-        }))
     }
 
     /// The room the person is in. A running share has an address of its own (`room_<hex>`): nobody is in that one, and no

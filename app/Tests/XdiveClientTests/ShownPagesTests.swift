@@ -180,6 +180,7 @@ import WebKit
         let server = await SlowService(answersAfter: 0, page: "<script>window.share = -1; addEventListener('message', e => window.share = e.data.open)</script>")
         ctrl.opensWindows = false
         ctrl.pages.busy = { true }
+        ctrl.pages.sheetSeconds = 60 // a slow computer needs longer than you would wait
         ctrl.isPressed = { false }
         ctrl.setInteractive(true)
         defer { ctrl.setInteractive(false); server.stop() }

@@ -33,6 +33,10 @@ final class PretendMac: VirtualDisplayBackend, ActorSurfaceCaptureBackend, Surfa
     private var send: [String: @Sendable (ActorSurfaceFrame) -> Void] = [:]
     var windowRequests: Int { lock.withLock { lists } }
     func show(_ frame: ActorSurfaceFrame) { lock.withLock { send[frame.actorID] }?(frame) }
+    func captureCallback(for id: String) -> (@Sendable (ActorSurfaceFrame) -> Void)? {
+        lock.withLock { send[id] }
+    }
+
     /// The pictures are asked for on other threads while a test looks here.
     var asked: [(id: String, edge: Int, fps: Int)] { lock.withLock { asks } }
     var running: Int { lock.withLock { asks.count - stopped } }
@@ -129,6 +133,33 @@ extension PlacedWindow {
     private func until(_ done: () -> Bool) async throws {
         for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(5)) }
         try #require(done())
+    }
+
+    @Test func turningOffAIDesktopsDiscardsQueuedPicturesAndLeavesTheWallOpen() async throws {
+        let nova = ai("Nova", "Reviewing")
+        let (state, existing, desktops, mac, done) = make([nova])
+        defer { done() }
+        let wall = SurfaceViewerWindowController(state: state, surfaceHub: existing.surfaceHub)
+        let viewer = wall.controller
+        defer { viewer.stop() }
+        wall.syncAIDesktopsEnabled(true)
+        let id = viewer.newDesktop(name: "Review", owner: nova)
+        _ = await desktops.ready(id)
+        try await until { viewer.desktops.first?.displayID != nil }
+        let display = try #require(viewer.desktops.first?.displayID)
+        viewer.open(actors: [nova])
+        try await until { mac.running == 1 && viewer.surfaceHub.frames[id] != nil }
+        let before = try #require(viewer.surfaceHub.frames[id])
+        let oldCapture = try #require(mac.captureCallback(for: id))
+        let late = ActorSurfaceFrame(actorID: id, providerID: "virtual_display", image: PretendMac.picture("Late"),
+                                     appName: "Late", displayID: display)
+        oldCapture(late)
+        wall.syncAIDesktopsEnabled(false)
+        await Task { @MainActor in }.value
+        #expect(viewer.isVisible && viewer.openTileID == nil)
+        #expect(viewer.desktops.isEmpty && desktops.all.isEmpty)
+        #expect(!viewer.canOpenDesktops && mac.running == 0)
+        #expect(viewer.surfaceHub.frames[id]?.capturedAt == before.capturedAt)
     }
 
     @Test func timesAreSaidAsAPersonSaysThem() {
@@ -685,6 +716,46 @@ extension PlacedWindow {
         viewer.comeBack()
         #expect(window.isVisible && watch.now == [.recording] && window.sharingType == NSWindow.SharingType.none)
         #expect(!seen.isEmpty && !seen.contains(true))
+    }
+
+    @Test func screensCaptureVisibilitySeparatesExternalFromAIAndPeers() {
+        let excluded = SurfaceViewerWindowController.captureExclusion
+        #expect(excluded(false, false, false, false, true).system)
+        #expect(excluded(false, false, true, false, false).system)
+        #expect(!excluded(false, false, false, false, false).system)
+        #expect(excluded(true, false, false, false, true).separate)
+        #expect(excluded(true, false, true, false, true).separate)
+        #expect(excluded(true, false, true, true, true).system)
+        #expect(excluded(true, true, false, false, true).system)
+    }
+
+    @Test func screensCanAppearInRecordingsWithoutChangingAIPrivacy() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("18:32:03.390: ==== Streaming Start ====\n".utf8)
+            .write(to: folder.appendingPathComponent("2026-12-28 18-32-03.txt"))
+        let watch = RecordingWatch(logs: folder, running: { [.distantPast] })
+        let (state, wall, _, _, done) = make([])
+        defer { done() }
+        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub, recording: watch, saysAfter: .zero)
+        let hide = offscreen(viewer)
+        defer { viewer.close(); hide.cancel() }
+        viewer.show(actors: [])
+        let window = try #require(viewer.window)
+        try await until { watch.now == [.stream] }
+        #expect(window.sharingType == .none)
+        state.showsScreensInCaptures = true
+        #expect(window.sharingType == .readOnly)
+        #expect(state.defaults.bool(forKey: AppState.showsScreensInCapturesKey))
+        state.letModelSeeXdive = true
+        #expect(window.sharingType == .readOnly, "the full-display AI filter protects the panel separately")
+        let windowID = try #require(CGWindowID(exactly: window.windowNumber))
+        #expect(OwnWindows.screensCaptureProtection().ids.contains(windowID))
+        state.letModelSeeXdive = false
+        #expect(window.sharingType == .readOnly)
+        state.showsScreensInCaptures = false
+        #expect(window.sharingType == .none)
     }
 
     /// macOS lists whoever takes a screenshot for a moment, like somebody who begins to film.

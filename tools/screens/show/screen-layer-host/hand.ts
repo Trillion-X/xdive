@@ -4,6 +4,7 @@ import { el, iconButton, wordButton } from './parts.ts';
 import type { Ink, Stroke } from './ink.ts';
 import type { Box } from './types.ts';
 import { cut, inPaintOrder, penOf } from './ribbon.ts';
+import { bounds, flight, type Pair, type Turn, type Sample } from './motion.ts';
 import { areaShare } from './pen.ts';
 
 type Point = readonly number[];
@@ -47,6 +48,7 @@ function near(first: Line, second: Line, reach: number) {
   // A cover hides something from friends. Nothing else takes it along.
   if (a.operation.raw.cover || b.operation.raw.cover) return a.operation.id === b.operation.id;
   if (a.operation.id === b.operation.id || a.group && a.group === b.group) return true;
+  if (a.group || b.group) return false;
   if (a.madeBy !== b.madeBy || gap(first.box,second.box) > reach) return false;
   const elapsed = Date.parse(a.operation.createdAt ?? '') - Date.parse(b.operation.createdAt ?? '');
   if (!(Math.abs(elapsed) <= 60000)) return false;
@@ -151,8 +153,9 @@ function unwind(lift: HTMLElement, wipe?: (part: number) => void) {
     return {p,len,drawn:parseFloat(p.parentElement?.getAttribute('stroke-dasharray') ?? '') || len};
   }));
   const words = lift.querySelectorAll('text, rect, [data-mark-ref] > path[stroke][fill]:not([fill="none"])');
-  const start = performance.now();
+  let start: number | undefined;
   const step = (now: number) => {
+    start ??= now;
     const part = 1-(now-start)/240;
     if (part <= 0) lift.remove();
     if (!lift.isConnected) return;
@@ -165,7 +168,19 @@ function unwind(lift: HTMLElement, wipe?: (part: number) => void) {
   requestAnimationFrame(step);
 }
 
+export type Carry = {
+  offer?: {point:Pair; id:string; all?:string};
+  answer?: {id:string; all:boolean};
+  angle?:number; scale?:number; refs?: string[]; origin?: [number,number]; dx?: number; dy?: number; lean?: number; end?: boolean};
+
 interface Editor {
+  atRest(): boolean;
+  open(at?: [number,number]): void;
+  keep(paths: Path[]): void;
+  move(paths: Path[],dx: number,dy: number,pose?:Turn): void;
+  screens(): readonly Box[];
+  select(ref:string): void;
+  carry(move: Carry): void;
   ink: Ink;
   world: HTMLElement;
   viewport: HTMLElement;
@@ -197,8 +212,354 @@ export class DrawingHand {
 
   constructor(private editor: Editor) {
     editor.viewport.append(this.controls);
+    this.listen();
     this.controls.addEventListener('focusin',() => this.report());
     this.controls.addEventListener('focusout',() => this.report());
+  }
+
+  private open?: [number,number];
+  private drag?: {
+    start: [number,number]; last: [number,number]; at: number; id: number; ref: string;
+    paths: Path[]; pulling: boolean; lean: number; samples:Sample[];
+    pick?:string; corner?:Pair; origin?:Pair; pose?:Turn;
+  };
+  private settle = 0;
+  private suppress = false;
+  private mirror = false;
+  private away?: {id:string; restore: (()=>void)[]; more?:()=>()=>void};
+
+  private handle = el('div','sl-item-resize sl-ink-resize',{
+    role:'button', tabIndex:0, 'aria-label':'Make it bigger or turn it',
+  });
+  private selected?: string;
+  private corner?: Pair;
+  private flying = 0;
+  private timer = 0;
+  private wheelScale = 1;
+
+  private extent(refs: Set<string>): Box {
+    const {zoom,pan_x,pan_y}=this.editor.camera();
+    return bounds(this.lines.filter(l=>refs.has(l.path.ref)).map(l=>{
+      const [x,y,w,h]=l.box, pad=halfWidth(l,zoom);
+      return [x*zoom+pan_x-pad,y*zoom+pan_y-pad,w*zoom+2*pad,h*zoom+2*pad];
+    }));
+  }
+
+  private selection() {
+    const line=this.lines.find(l=>l.path.ref===this.selected);
+    const refs=line && this.together(line);
+    if (!refs || !this.available(this.paths(refs))) {
+      this.handle.remove();
+      return;
+    }
+    const [x,y,w,h]=this.extent(refs);
+    this.corner=[x,y];
+    this.handle.style.left=x+w+4+'px';
+    this.handle.style.top=y+h+4+'px';
+    if (!this.handle.isConnected) this.controls.append(this.handle);
+  }
+
+  pick(e: PointerEvent,ref:string) {
+    this.pull('down',e.clientX,e.clientY,e.timeStamp,e.pointerId,ref);
+    return this.busy;
+  }
+
+  private begin(d: NonNullable<DrawingHand['drag']>) {
+    const line=this.lines.find(l=>l.path.ref===d.ref);
+    if (!line) { this.drag=undefined; return false }
+    const {zoom,pan_x,pan_y}=this.editor.camera();
+    const [x,y]=d.corner ?? d.start;
+    if (!this.held?.refs.has(d.ref)) {
+      this.drop();
+      this.held={ref:d.ref,refs:this.together(line),x,y};
+    }
+    d.pulling=true;
+    this.editor.keep(d.paths);
+    if (!this.lift) this.raise(this.held.refs);
+    this.close?.remove();
+    this.offer.replaceChildren();
+    this.showHand();
+    document.body.classList.add('sl-taking');
+    this.report();
+    d.origin=[(x-pan_x)/zoom,(y-pan_y)/zoom];
+    this.display({refs:[...this.held.refs],origin:d.origin});
+    return true;
+  }
+
+  private display(move:Carry) {
+    this.pose(move);
+    this.editor.carry(move);
+  }
+
+  /** Native magnification and WebKit gestures both measure from the two fingers coming down. */
+  gesture(kind:string, scale=1, angle=0) {
+    if (kind==='start') {
+      if (!this.open || this.busy) return false;
+      this.pull('down',...this.open,performance.now(),-2);
+    }
+    const d=this.drag;
+    if (!d || d.id!==-2) return false;
+    if (kind==='change' && Number.isFinite(scale+angle)) {
+      if (!d.pulling && !this.begin(d)) return false;
+      this.transform(d,scale,angle);
+    }
+    if (kind==='end') this.pull('up',...d.start,performance.now(),-2);
+    return true;
+  }
+
+  private transform(d: NonNullable<DrawingHand['drag']>,scale:number,angle:number) {
+    const size=d.paths[0]?.scale ?? 1;
+    scale=Math.min(5,Math.max(0.2,scale*size))/size;
+    const total=angle+(d.paths[0]?.rotationDeg ?? 0);
+    const off=total-Math.round(total/360)*360;
+    if (Math.abs(off)<=3) angle-=off;
+    d.pose={origin:d.origin!,scale,angle};
+    this.display({scale,angle});
+  }
+
+  private throwOut(d: NonNullable<DrawingHand['drag']>,dx:number,dy:number) {
+    if (d.pose || !this.held || d.samples.length<2) return false;
+    const {zoom,pan_x,pan_y}=this.editor.camera();
+    const screens=this.editor.screens().map(([x,y,w,h]):Box=>[x*zoom+pan_x,y*zoom+pan_y,w*zoom,h*zoom]);
+    const [x,y,w,h]=this.extent(this.held.refs);
+    const ray=flight(d.samples,[x+dx*zoom,y+dy*zoom,w,h],screens);
+    if (!ray) return false;
+    const {vx,vy,gone,edge}=ray;
+    const start=performance.now();
+    clearTimeout(this.settle);
+    document.body.classList.remove('sl-taking');
+    const fly=(now:number)=>{
+      const t=Math.max(0,now-start);
+      if (t<gone && !reduced()) {
+        this.display({dx:dx+vx*t/zoom,dy:dy+vy*t/zoom,lean:0});
+        this.flying=requestAnimationFrame(fly);
+        return;
+      }
+      this.flying=0;
+      this.editor.carry({end:true});
+      this.take(edge);
+    };
+    this.flying=requestAnimationFrame(fly);
+    return true;
+  }
+
+  get busy() { return !!this.drag || !!this.flying }
+
+  get overInk() { return !!this.open || !!this.until }
+
+  private available(paths: Path[]) {
+    return paths.length > 0 && paths.every(p => !p.windowAnchor && !p.operation.raw.follows &&
+      !p.operation.raw.cover && Number(p.operation.raw.part ?? 1) >= 1);
+  }
+
+  private paths(refs: Set<string>) {
+    return this.lines.filter(l => refs.has(l.path.ref)).map(l => l.path);
+  }
+
+  private blocked(x: number,y: number) {
+    return !!document.elementFromPoint(x,y)?.closest('button,a,input,textarea,select,[role="button"],[role="slider"],[role="link"],[contenteditable="true"],.sl-toolbar-shell');
+  }
+
+  private showHand(at?: [number,number]) {
+    if (!at && !this.open) return;
+    this.open = at;
+    document.body.classList.toggle('sl-can-take',!!at);
+    this.editor.open(at);
+  }
+
+  private offerHand(x: number, y: number) {
+    const held = this.held;
+    this.showHand(held && !this.blocked(x,y) && this.available(this.paths(held.refs)) ? [x,y] : undefined);
+  }
+
+  /** The app sends only real pulls. In a browser the original click goes to the page. */
+  pull(kind: string, x: number, y: number, at: number, id = -1, pick?:string, corner?:Pair) {
+    if (kind === 'down') {
+      if (this.busy || (!pick && this.blocked(x,y))) return;
+      const line = pick ? this.lines.find(l=>l.path.ref===pick) : this.hit(x,y,8);
+      if (!line) return;
+      const paths = this.paths(this.together(line));
+      if (!this.available(paths)) return;
+      this.forget();
+      this.stay();
+      this.drag = {start:[x,y],last:[x,y],at,id,ref:line.path.ref,paths,pulling:false,lean:0,pick,corner,samples:[{x,y,at}]};
+      return;
+    }
+    const d = this.drag;
+    if (!d || d.id !== id) return;
+    const [u,v] = d.start;
+    const {zoom} = this.editor.camera();
+    let dx = (x-u)/zoom, dy = (y-v)/zoom;
+    if (!d.pulling && Math.hypot(x-u,y-v) >= 4 && !this.begin(d)) return;
+    if (d.pulling && d.corner && d.id!==-3) {
+      const [a,b]=d.corner;
+      this.transform(d,Math.hypot(x-a,y-b)/Math.max(1,Math.hypot(u-a,v-b)),0);
+      dx=dy=0;
+    } else if (d.pulling && !d.pose) {
+      d.samples.push({x,y,at});
+      while (d.samples.length>2 && d.samples[1]!.at<=at-80) d.samples.shift();
+      const elapsed = Math.max(1,at-d.at);
+      const speed = (x-d.last[0])/elapsed;
+      d.lean += (Math.max(-5,Math.min(5,speed*4))-d.lean)*(1-Math.exp(-elapsed/90));
+      d.at = at;
+      d.last = [x,y];
+      const move = {dx,dy,lean:reduced() ? 0 : d.lean};
+      this.display(move);
+      clearTimeout(this.settle);
+      this.settle = window.setTimeout(() => {
+        d.lean = 0;
+        this.display({lean:0});
+      },60);
+    }
+    if (kind !== 'up') return;
+    this.drag = undefined;
+    if (!d.pulling) {
+      if (d.pick) this.editor.select(d.pick);
+      return;
+    }
+    this.suppress = true;
+    window.setTimeout(() => { this.suppress = false },0);
+    if (this.throwOut(d,dx,dy)) return;
+    this.finish();
+    this.editor.move(d.paths,dx,dy,d.pose);
+    if (d.pick) this.editor.select(d.pick);
+    if (!d.corner && this.inside([x,y])) this.reach(x,y);
+    if (this.lift && !reduced()) this.lift.animate([
+      {transform:'translateY('+(-6/zoom)+'px)',filter:'drop-shadow(0 10px 14px rgb(0 0 0 / 25%))'},
+      {transform:'translateY('+(-2/zoom)+'px)',filter:'drop-shadow(0 4px 4px rgb(0 0 0 / 23%))'},
+    ],{duration:120,easing:'ease-out'});
+  }
+
+  private finish() {
+    clearTimeout(this.settle);
+    document.body.classList.remove('sl-taking');
+    this.editor.carry({end:true});
+    this.drop();
+  }
+
+  private pose({origin,dx,dy,lean,angle,scale}: Carry) {
+    const lift = this.lift;
+    if (!lift) return;
+    if (origin) {
+      lift.style.transformOrigin = origin[0]+'px '+origin[1]+'px';
+      lift.classList.add('is-held');
+      lift.style.setProperty('--rise',-6/this.editor.camera().zoom+'px');
+    }
+    if (dx != null) lift.style.translate = dx+'px '+dy+'px';
+    if (scale != null) lift.style.scale = String(scale);
+    if (angle != null) lift.style.rotate = angle+'deg';
+    if (lean != null) lift.style.rotate = lean+'deg';
+  }
+
+  /** One page owns the press. The others show the same picture in shared points. */
+  carry(move: Carry) {
+    if (move.answer && move.answer.id===this.away?.id) {
+      const {restore,more}=this.away;
+      if (move.answer.all && more) {
+        restore.push(more());
+        this.away.more=undefined;
+      } else if (!move.answer.all) {
+        this.away=undefined;
+        for (const put of restore.reverse()) put();
+      }
+      return;
+    }
+    if (move.offer) {
+      const {point:[u,v],id,all}=move.offer;
+      const {zoom,pan_x,pan_y}=this.editor.camera();
+      const edge:Pair=[u*zoom+pan_x,v*zoom+pan_y];
+      if (!this.inside(edge)) return;
+      this.until=performance.now()+6000;
+      this.last();
+      this.buttons(new DOMRect(),edge,()=>this.editor.carry({answer:{id,all:false}}),
+        all,()=>this.editor.carry({answer:{id,all:true}}));
+      return;
+    }
+    if (move.refs) {
+      this.drop();
+      this.mirror = true;
+      this.raise(new Set(move.refs));
+    }
+    if (!this.mirror) return;
+    if (move.end) {
+      this.mirror = false;
+      this.drop();
+    } else this.pose(move);
+  }
+
+  private handleKey(e: KeyboardEvent) {
+    const arrow = ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].indexOf(e.key);
+    const commit = e.key==='Enter' || e.key===' ';
+    if (!this.selected || !this.corner || (arrow<0 && !commit) || (this.busy && this.drag?.id!==-3)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const corner=this.corner;
+    if (commit) {
+      if (this.drag?.id===-3) this.pull('up',...corner,e.timeStamp,-3);
+      return;
+    }
+    if (!this.drag) this.pull('down',...corner,e.timeStamp,-3,this.selected,corner);
+    const d=this.drag;
+    if (!d || (!d.pulling && !this.begin(d))) return;
+    const {scale=1,angle=0}=d.pose ?? {};
+    this.transform(d,arrow===0 ? scale*1.1 : arrow===1 ? scale/1.1 : scale,
+      angle+(arrow===2 ? -15 : arrow===3 ? 15 : 0));
+  }
+
+  cancel(): boolean {
+    if (!this.busy) return false;
+    this.dismiss();
+    return true;
+  }
+
+  private listen() {
+    this.handle.addEventListener('keydown',e=>this.handleKey(e));
+    this.handle.addEventListener('blur',()=>{ if (this.drag?.id===-3) this.cancel() });
+    this.handle.addEventListener('pointerdown',e=>{
+      if (e.button || !this.selected) return;
+      e.stopPropagation();
+      e.preventDefault();
+      this.pull('down',e.clientX,e.clientY,e.timeStamp,e.pointerId,this.selected,this.corner);
+      try { this.editor.viewport.setPointerCapture(e.pointerId) } catch { /* already up */ }
+    });
+    for (const kind of ['start','change','end']) window.addEventListener('gesture'+kind,e=>{
+      const event=e as Event & {scale:number;rotation:number};
+      if (!this.gesture(kind,event.scale,event.rotation)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    },{capture:true,passive:false});
+    window.addEventListener('wheel',e=>{
+      if (!e.ctrlKey || (!this.timer && !this.gesture('start'))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.wheelScale*=Math.exp(-e.deltaY/300);
+      this.gesture('change',this.wheelScale);
+      clearTimeout(this.timer);
+      this.timer=window.setTimeout(()=>{
+        this.timer=0;
+        this.wheelScale=1;
+        this.gesture('end');
+      },150);
+    },{capture:true,passive:false});
+    window.addEventListener('pointerdown',e => {
+      if (!this.lines.length || !this.editor.atRest() || e.button !== 0 || !e.isPrimary) return;
+      this.pull('down',e.clientX,e.clientY,e.timeStamp,e.pointerId);
+    },true);
+    window.addEventListener('pointermove',e => {
+      if (!this.drag || this.drag.id !== e.pointerId) return;
+      this.pull('move',e.clientX,e.clientY,e.timeStamp,e.pointerId);
+      if (this.drag?.pulling) { e.preventDefault(); e.stopPropagation() }
+    },true);
+    window.addEventListener('pointerup',e => {
+      if (!this.drag) return;
+      this.pull('up',e.clientX,e.clientY,e.timeStamp,e.pointerId);
+    },true);
+    window.addEventListener('pointercancel',e => {
+      if (this.drag?.id === e.pointerId) this.dismiss();
+    },true);
+    window.addEventListener('click',e => {
+      if (this.suppress) { e.preventDefault(); e.stopImmediatePropagation() }
+    },true);
   }
 
   private report() {
@@ -214,23 +575,32 @@ export class DrawingHand {
   moved() {
     if (!this.lines.length) return;
     this.known.clear();
+    this.selection();
     this.boxes = places(this.lines,this.editor.camera());
     this.drop();
   }
 
-  update(lines: Line[], strokes: Stroke[]) {
+  update(lines: Line[], strokes: Stroke[], selected?: string) {
+    this.selected=selected;
+    const present=this.drag && new Set(lines.map(l=>l.path.ref));
+    if (this.drag && this.drag.paths.some(p=>!present!.has(p.ref))) {
+      this.drag=undefined;
+      this.finish();
+      this.showHand();
+    }
     this.returns.clear();
     this.lines = lines;
     if (!lines.length) this.forget();
     this.strokes = strokes;
     this.known.clear();
     this.boxes = places(lines,this.editor.camera());
+    this.selection();
     if (this.held) {
       const line = lines.find(l => l.path.ref === this.held!.ref);
-      if (!line || !this.hit(this.held.x,this.held.y,8,this.held.refs)) {
+      if (!line || (!this.busy && !this.hit(this.held.x,this.held.y,8,this.held.refs))) {
         this.drop();
       } else {
-        this.held.refs = this.together(line);
+        if (!this.busy) this.held.refs = this.together(line);
         this.raise(this.held.refs);
       }
     }
@@ -317,6 +687,7 @@ export class DrawingHand {
 
   /** A pen can reach a pointer that has not moved. */
   progress() {
+    if (this.held && !this.open && !this.busy && !this.leaving) this.offerHand(this.held.x,this.held.y);
     if (this.resting && !this.waiting && !this.held && this.hit(...this.resting,8)) this.point(...this.resting);
   }
 
@@ -328,6 +699,8 @@ export class DrawingHand {
 
   /** The pointer is here. Without a place, it's gone. */
   point(x?: number,y?: number) {
+    if (this.busy || this.mirror) return;
+    if (this.open && (x == null || y == null || !this.hit(x,y,8,this.held?.refs) || this.blocked(x,y))) this.showHand();
     this.forget();
     const here = x != null && y != null;
     if (this.until) {
@@ -342,6 +715,7 @@ export class DrawingHand {
     if (this.held) {
       if (here && this.hit(x,y,8,this.held.refs)) {
         this.stay();
+        this.offerHand(x,y);
         if (Math.hypot(this.held.x-x,this.held.y-y) <= 120) return;
       } else if (!this.leaving) this.leaving = window.setTimeout(() => this.drop(),400);
     }
@@ -366,10 +740,11 @@ export class DrawingHand {
     close.style.left = Math.max(0,Math.min(left,innerWidth-28))+'px';
     close.style.top = Math.max(0,Math.min(top,innerHeight-28))+'px';
     if (isNew) this.controls.append(close);
+    this.offerHand(x,y);
     this.report();
     if (!isNew) return;
     // Let the X paint first when lifting means repainting a collection of brush lines.
-    if (this.lines.filter(l => l.stroke && held.refs.has(l.path.ref)).length > 1) {
+    if (held.refs.size>100 || this.lines.filter(l => l.stroke && held.refs.has(l.path.ref)).length > 1) {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (this.held === held && !this.lift) this.raise(held.refs);
       }));
@@ -396,13 +771,14 @@ export class DrawingHand {
     const painted = new Set(lines.flatMap(l => l.stroke ? [l.stroke] : []));
     this.wipe = this.editor.ink.separate(this.strokes,painted,lift);
     if (!lift.isConnected) {
-      this.editor.world.append(lift);
+      this.editor.world.insertBefore(lift,this.editor.world.querySelector(':scope > .sl-marks-svg'));
       lift.style.setProperty('--rise', -2/this.editor.camera().zoom+'px');
     }
   }
 
   /** It lies down again, and the X goes. */
   private drop() {
+    this.showHand();
     this.forget();
     this.stay();
     this.held = undefined;
@@ -419,6 +795,14 @@ export class DrawingHand {
   }
 
   dismiss(leavingDesktop = false) {
+    if (this.flying) cancelAnimationFrame(this.flying);
+    if (this.drag?.pulling || this.flying) this.finish();
+    this.flying=0;
+    this.drag = undefined;
+    this.mirror = false;
+    clearTimeout(this.timer);
+    this.timer=0;
+    this.wheelScale=1;
     clearTimeout(this.ending);
     this.until = this.ending = 0;
     this.controls.querySelectorAll(leavingDesktop ? 'button' : 'button:enabled').forEach(b => b.remove());
@@ -436,46 +820,61 @@ export class DrawingHand {
     window.setTimeout(() => { button.remove(); this.report() },500);
   }
 
-  private remove(refs: Set<string>): () => void {
+  private remove(refs: Set<string>, flown=false): () => void {
     if (!this.lift && !reduced()) this.raise(refs);
     const {lift,wipe} = this;
+    this.showHand();
     this.held = this.lift = this.wipe = this.close = undefined;
     this.forget();
     this.stay();
     const back = this.editor.remove(this.lines.filter(l => refs.has(l.path.ref)).map(l => l.path));
-    if (reduced()) lift?.remove();
+    if (reduced() || flown) lift?.remove();
     else if (lift) unwind(lift,wipe);
     this.until = performance.now()+6000;
     this.last();
     return back;
   }
 
-  private take() {
+  private take(edge?: Pair) {
     const {held,close} = this, line = this.lines.find(l => l.path.ref === held?.ref);
-    if (!held || !close || !line) return this.drop();
-    const {left,right,top} = close.getBoundingClientRect();
-    this.spend(close);
-    const hasRestorable = (refs: Set<string>) => this.lines.some(l => refs.has(l.path.ref) && !l.path.operation.raw.cover);
-    let canRestore = hasRestorable(held.refs);
-    const restore = [this.remove(held.refs)];
+    if (!held || (!close && !edge) || !line) return this.drop();
+    const rect = close?.getBoundingClientRect() ?? new DOMRect();
+    if (close && !edge) this.spend(close);
+    // A cover that's gone isn't laid down again: what it hid was seen.
+    const canReturn = (refs: Set<string>) => this.lines.some(l => refs.has(l.path.ref) && !l.path.operation.raw.cover);
+    let returns = canReturn(held.refs);
+    const restore = [this.remove(held.refs,!!edge)];
+    const name = this.editor.name(line.path);
+    const rest = () => new Set(this.lines.filter(l => l.path.madeBy === line.path.madeBy && !l.path.operation.raw.cover).map(l => l.path.ref));
+    const all=name && rest().size ? 'Take off everything '+Array.from(name).slice(0,16).join('')+' drew' : undefined;
+    const more=()=>{ const others=rest(); returns ||= canReturn(others); return this.remove(others) };
+    if (edge && !this.inside(edge)) {
+      const {zoom,pan_x,pan_y}=this.editor.camera();
+      const id=line.path.ref+':'+performance.now();
+      this.away={id,restore,more:all ? more : undefined};
+      this.editor.carry({offer:{point:[(edge[0]-pan_x)/zoom,(edge[1]-pan_y)/zoom],id,all}});
+      return;
+    }
+    this.buttons(rect,edge,()=>{for (const put of restore.reverse()) put()},all,()=>restore.push(more()),()=>returns);
+  }
+
+  private inside([x,y]:Pair) {
+    return x>=-0.01 && x<=innerWidth+0.01 && y>=-0.01 && y<=innerHeight+0.01;
+  }
+
+  private buttons({left,right,top}:DOMRect,edge:Pair|undefined,put:()=>void,label:string|undefined,more:()=>void,returns=()=>true) {
     const back = wordButton('Put it back',() => {
       this.spend(back);
       this.dismiss();
-      for (const put of restore.reverse()) put();
+      put();
     });
-    this.offer.replaceChildren();
-    if (canRestore) this.offer.append(back);
-    const name = this.editor.name(line.path);
-    const rest = () => new Set(this.lines.filter(l => l.path.madeBy === line.path.madeBy && !l.path.operation.raw.cover).map(l => l.path.ref));
-    if (name && rest().size) {
-      const all = wordButton('Take off everything '+Array.from(name).slice(0,16).join('')+' drew',() => {
+    this.offer.replaceChildren(...returns() ? [back] : []);
+    if (label) {
+      const all = wordButton(label,() => {
         this.drop();
         this.spend(all);
-        const others = rest();
-        const moreRestorable = hasRestorable(others);
-        restore.push(this.remove(others));
-        if (!canRestore && moreRestorable) {
-          canRestore = true;
+        more();
+        if (returns() && !back.isConnected) {
           this.offer.prepend(back);
           this.report();
         }
@@ -495,6 +894,13 @@ export class DrawingHand {
     style.top = top+'px';
     style.left = fits ? right+8+'px' : 'auto';
     style.right = fits ? 'auto' : innerWidth-left+8+'px';
+    style.flexDirection=edge && edge[0]>innerWidth/2 ? 'row-reverse' : '';
+    if (edge) {
+      const {offsetWidth:w,offsetHeight:h}=this.offer;
+      style.left=Math.max(12,Math.min(edge[0]-w/2,innerWidth-w-12))+'px';
+      style.top=Math.max(12,Math.min(edge[1]-h/2,innerHeight-h-12))+'px';
+      style.right='auto';
+    }
     this.report();
   }
 }

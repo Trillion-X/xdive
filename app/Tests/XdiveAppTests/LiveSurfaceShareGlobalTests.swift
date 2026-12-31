@@ -105,14 +105,14 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurface
         maxEdgePx: Int,
         maxFPS: Int,
         keepOut: ScreenKeepOutInputs,
-        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
         lock.withLock { _startedDisplayCalls += 1 }
         await whileStarting?()
         var buffer: CVPixelBuffer?
         if CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess, let buffer {
-            onBuffer(buffer)
+            onBuffer(buffer, DispatchTime.now().uptimeNanoseconds)
         }
         return ActorSurfaceStreamToken { [weak self] in
             self?.lock.lock()
@@ -126,7 +126,7 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurface
         candidate: ActorSurfaceWindowCandidate,
         maxEdgePx: Int,
         maxFPS: Int,
-        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onBuffer: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
         await startWindowStream(actorID: actorID, candidate: candidate, maxEdgePx: maxEdgePx, maxFPS: maxFPS, onFrame: { _ in }, onEnded: onEnded)

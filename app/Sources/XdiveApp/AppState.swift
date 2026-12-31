@@ -671,6 +671,10 @@ final class AppState: ObservableObject {
     }
     /// Careful lets a window or page open before the next step; Fast doesn't wait.
     var settleMs: Int { speed < 0.25 ? 800 : speed > 0.75 ? 0 : 150 }
+    static let showsScreensInCapturesKey = "showsScreensInCaptures"
+    @Published var showsScreensInCaptures: Bool {
+        didSet { defaults.set(showsScreensInCaptures, forKey: Self.showsScreensInCapturesKey) }
+    }
     @Published var letModelSeeXdive: Bool {
         didSet {
             guard syncWindowPolicy else { return defaults.set(letModelSeeXdive, forKey: "seeXdive") }
@@ -1313,8 +1317,8 @@ final class AppState: ObservableObject {
     }
 
     var controlSocketPath: String {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".xdive/control-\(controlSocketPort).sock").path
+        AIDesktops.defaultSettingsURL.deletingLastPathComponent()
+            .appendingPathComponent("control-\(controlSocketPort).sock").path
     }
 
     private var currentWork: [AIAtWork] = []
@@ -1654,6 +1658,7 @@ final class AppState: ObservableObject {
         showsWhoJoins = d.object(forKey: "showsWhoJoins") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? false
         speed = d.object(forKey: "speed") as? Double ?? 0.5
+        showsScreensInCaptures = d.bool(forKey: Self.showsScreensInCapturesKey)
         syncWindowPolicy = (d === UserDefaults.standard)
         if syncWindowPolicy { WindowPolicyStore.shared.takeOver("seeXdive", from: d, for: Self.ownBundleID) }
         letModelSeeXdive = syncWindowPolicy
@@ -1789,9 +1794,10 @@ final class AppState: ObservableObject {
             .sink { [weak self] in MainActor.assumeIsolated { self?.showWhoHears() } })
         NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return }
+            let keyTime = event.cgEvent?.timestamp
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, !self.overlay.model.isPenOut, !self.overlay.marks.shown.isEmpty else { return }
+                    guard let self, !self.overlay.model.isPenOut, !self.overlay.screenLayer.escapeLeaves(keyTime), !self.overlay.marks.shown.isEmpty else { return }
                     self.overlay.marks.clearAll(butCovers: true)
                 }
             }
@@ -1799,7 +1805,7 @@ final class AppState: ObservableObject {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 {
                 MainActor.assumeIsolated {
-                    guard let self, !self.overlay.model.isPenOut, !self.overlay.marks.shown.isEmpty else { return }
+                    guard let self, !self.overlay.model.isPenOut, !self.overlay.screenLayer.escapeLeaves(event.cgEvent?.timestamp), !self.overlay.marks.shown.isEmpty else { return }
                     self.overlay.marks.clearAll(butCovers: true)
                 }
             }

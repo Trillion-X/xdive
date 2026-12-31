@@ -942,7 +942,7 @@ impl Half {
         let unasked = record["keeps"]["rights"].as_str().and_then(|rights| hands["unasked"][rights].as_str());
         self.unasked = place.as_ref().zip(unasked).map(|(folder, unasked)| PathBuf::from(with(unasked, &[("folder", &folder.to_string_lossy())])));
         let changes = match (hands["page"].as_str(), &place) { (Some(page), Some(folder)) => with(page, &[("folder", &folder.to_string_lossy())]), _ => says("no_hands") };
-        let page = self.named(&with(&lines.join("\n"), &[("changes", &changes)])) + &self.its_tools() + &with(&says("record"), &[("record", &(self.in_words(&record) + "\n" + &call))]);
+        let page = self.named(&with(&lines.join("\n"), &[("changes", &changes)])) + &self.its_tools(&state.data_dir_resolved()) + &with(&says("record"), &[("record", &(self.in_words(&record) + "\n" + &call))]);
         let (folder, name) = (papers_of(state), &crate::state::sha256_hex(self.chat.key.as_bytes())[..12]);
         let is_acp = self.row["talks"] == "acp";
         let kinds: &[&str] = if is_acp { &["alone"] } else { &["page", "sign_in"] };
@@ -988,9 +988,9 @@ impl Half {
     }
 
     /// What each of its tools is, for a model that would have to look that up first.
-    fn its_tools(&self) -> String {
+    fn its_tools(&self, data_dir: &Path) -> String {
         let Some(form) = self.row["its_tools"].as_str() else { return String::new() };
-        let tools = with_words(json!({ "result": { "tools": crate::mcp_stdio::tool_definitions() } }), &self.named(&says("aloud")));
+        let tools = with_words(json!({ "result": { "tools": crate::mcp_stdio::definitions_for_in(false, data_dir) } }), &self.named(&says("aloud")));
         let tools: Vec<String> = tools["result"]["tools"].as_array().into_iter().flatten().map(Value::to_string).collect();
         with(form, &[("tools", &tools.join("\n"))])
     }

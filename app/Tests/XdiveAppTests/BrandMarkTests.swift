@@ -38,7 +38,7 @@ private let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         "app/Sources/XdiveRoomKit/CursorHandoffOverlay.swift": "XdiveBrandMark.draw(",
         "mobile/Shared/Assets.xcassets/AppIcon.appiconset/Contents.json": "AppIcon.png",
         "mobile/project.yml": "make_icon.py\" --mobile",
-        "app/scripts/make_icon.py": "Resources/xdive-mark.png",
+        "app/scripts/make_icon.py": "app/Resources/app-icon.png",
         "app/scripts/bundle.sh": "make_icon.py",
         "tools/share-live-screens-and-surfaces/show/viewer.html": "/assets/xdive-mark.png",
         "tools/share-live-screens-and-surfaces/do-work/signal_server.mjs": "show/xdive-mark.png",
@@ -64,4 +64,43 @@ private let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     for path in ["mac-look-app/xdive-sign.png", "mac-look-app/xdive-sign-one-color.png", "Resources/ProviderLogos/xdive.png"] {
         #expect(!FileManager.default.fileExists(atPath: repo.appendingPathComponent("app/Sources/XdiveClient/\(path)").path))
     }
+}
+
+/// The icon in the Dock, in Finder and on the disk image is the painting itself, edge to edge. It was a small mark on paper before.
+@Test func theAppIconIsTheApprovedPainting() throws {
+    func picture(_ image: NSImage) throws -> NSBitmapImageRep {
+        let side = 256
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+                                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                                   bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        return bitmap
+    }
+    func open(_ path: String) throws -> NSBitmapImageRep {
+        try picture(#require(NSImage(contentsOf: repo.appendingPathComponent(path))))
+    }
+    let painting = try open("app/Resources/app-icon.png"), dock = try open("app/Resources/AppIcon.icns")
+    let phone = try open("mobile/Shared/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
+    // On a Mac the tile is 824 of 1024 wide, in the middle, with round corners.
+    let inset = 100.0 / 1024, wide = 824.0 / 1024
+    var far = 0.0, farOnPhone = 0.0, seen = 0.0
+    for across in stride(from: 0.1, through: 0.9, by: 0.05) {
+        for down in stride(from: 0.1, through: 0.9, by: 0.05) {
+            func colour(_ from: NSBitmapImageRep, _ x: Double, _ y: Double) throws -> NSColor {
+                try #require(from.colorAt(x: Int(x * 256), y: Int(y * 256))?.usingColorSpace(.sRGB))
+            }
+            func apart(_ a: NSColor, _ b: NSColor) -> Double {
+                (abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)) / 3
+            }
+            let wanted = try colour(painting, across, down)
+            far += apart(wanted, try colour(dock, inset + across * wide, inset + down * wide))
+            farOnPhone += apart(wanted, try colour(phone, across, down))
+            seen += 1
+        }
+    }
+    #expect(far / seen < 0.06, "the Mac's icon is \(far / seen) away from the painting")
+    #expect(farOnPhone / seen < 0.03, "the phone's icon is \(farOnPhone / seen) away from the painting")
 }

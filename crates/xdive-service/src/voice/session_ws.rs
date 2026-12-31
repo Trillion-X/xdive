@@ -1279,6 +1279,10 @@ fn rollback_active_speculative_utterances(
     out
 }
 
+/// Every open session looks at one list. Both together are the longest that somebody new waits to be shown: 2.5 seconds.
+const LOOKS_EVERY: Duration = Duration::from_millis(250);
+const LIST_IS_GOOD_FOR: Duration = Duration::from_millis(2250);
+
 /// What the app is told anew for: who is there, what they are called and sound like, and how they are right now. Not what they work on, which
 /// changes every two seconds, so that a face under the pointer never flickers.
 fn what_counts_as_a_change(actors: &Value) -> Value {
@@ -2801,14 +2805,18 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<ServiceState>) {
     let actors_poll_handle = thread::Builder::new()
         .name("xdive-session-actors-poll".to_string())
         .spawn(move || {
-            let mut last_shown = Value::Null;
+            let (mut last, mut last_shown) = (Arc::default(), Value::Null);
             while !stop_actors_poll_bg.load(Ordering::Acquire) {
-                thread::park_timeout(Duration::from_millis(2500)); // the end of the session wakes it
+                thread::park_timeout(LOOKS_EVERY); // the end of the session wakes it
                 if stop_actors_poll_bg.load(Ordering::Acquire) {
                     return;
                 }
-                let actors = state_actors_poll.list_actors(None)["actors"].clone();
-                let shown = what_counts_as_a_change(&actors);
+                let list = state_actors_poll.who_is_there_lately(LIST_IS_GOOD_FOR);
+                if Arc::ptr_eq(&list, &last) {
+                    continue;
+                }
+                let actors = &list["actors"];
+                let shown = what_counts_as_a_change(actors);
                 if shown != last_shown {
                     last_shown = shown;
                     send_envelope(
@@ -2823,9 +2831,10 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<ServiceState>) {
                         "agents.updated",
                         None,
                         started,
-                        json!({ "agents": build_agents_payload(&actors) }),
+                        json!({ "agents": build_agents_payload(actors) }),
                     );
                 }
+                last = list;
             }
         });
 
