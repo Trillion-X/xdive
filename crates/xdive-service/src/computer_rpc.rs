@@ -10,6 +10,7 @@ mod locked;
 mod looks;
 mod marks;
 mod may_i;
+mod live_request;
 mod strikes;
 mod things;
 mod wants;
@@ -82,6 +83,8 @@ static NEXT_CONFIRM_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_QUERY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 struct ActiveSessionSlot {
+    owner: bool,
+    live_request: Option<live_request::Request>,
     session_id: String,
     outbound_tx: mpsc::Sender<String>,
 }
@@ -292,7 +295,7 @@ impl ComputerRpcHub {
             }
             (g.target_app, g.only_app, g.capture_mode) = (None, None, "screen".to_string()); // the last session's
         }
-        self.lock().active_session = Some(ActiveSessionSlot { session_id: session_id.to_string(), outbound_tx });
+        self.lock().active_session = Some(ActiveSessionSlot { owner: is_owner, live_request: None, session_id: session_id.to_string(), outbound_tx });
         self.frame_cv.notify_all();
     }
 
@@ -762,6 +765,11 @@ impl ComputerRpcHub {
         let mut g = self.lock();
         let everybody = whose.is_empty();
         let ends = |its: &str| everybody || its == whose;
+        if let Some(app) = g.active_session.as_mut() {
+            if app.live_request.as_ref().is_some_and(|r| ends(&r.client) && r.waiting()) {
+                app.live_request = None;
+            }
+        }
         let words = if everybody { "stopped by the person" } else { "stopped, as you asked" };
         let steps = g.running.iter().filter(|(its, _)| ends(its)).filter_map(|(_, step)| step.upgrade()?.set(words).ok()).count();
         for (_, (_, tell)) in g.pending_cmd_waiters.extract_if(|_, (its, _)| ends(its)) {

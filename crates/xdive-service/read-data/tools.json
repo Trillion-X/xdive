@@ -1780,7 +1780,7 @@
       "service_action": "call_voice_control",
       "mcp_exposed": true,
       "unasked": true,
-      "description": "Control spoken playback: stop current speech, change a peer's speaking speed (0.5 to 3.0), or switch interruption/capture mode.",
+      "description": "Use request_live to ask the person to start Live for this chat with their current audience. Check live_status until connected. Use request_dictation to ask to dictate a draft, then dictation_status. The person finishes and chooses whether to send. Neither action changes mute, recipients or settings. Also controls playback and interruption.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -1790,12 +1790,16 @@
           "action": {
             "type": "string",
             "enum": [
+              "request_dictation",
+              "dictation_status",
+              "request_live",
+              "live_status",
               "stop_speaking",
               "set_speed",
               "set_interruption_mode",
               "switch_mode"
             ],
-            "description": "Voice playback operation: stop_speaking, set_speed, set_interruption_mode, or switch_mode."
+            "description": "For Live and dictation pass only action. A pending request is not a connection."
           },
           "actor_id": {
             "type": "string",

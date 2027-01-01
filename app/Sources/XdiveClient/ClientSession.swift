@@ -120,6 +120,9 @@ public struct SessionEvents {
     public var modeHeld: (String?) -> Void = { _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var liveRequest: (String, String, Bool, Bool) -> Void = { _, _, _, _ in }
+    public var dictationRequest: (String, Bool) -> Void = { _, _ in }
+    public var captureStopped: () -> Void = {}
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -1009,10 +1012,15 @@ public final class ClientSession {
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil) {
-        stopped = false
-        tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
+    public var canRequestLive: Bool {
+        brainVerified && config.ownerToken != nil && config.desktopID == nil && !stopped && !micPaused
+    }
+
+    public func startLive(provider: String? = nil, requestID: String? = nil) {
+        if requestID == nil { resumeInput() } else if !canRequestLive { return }
+        var start = LiveStart(provider: provider, speak: requestID == nil ? speakLive : nil)
+        start.request_id = requestID
+        send(EventType.liveStart, start)
     }
 
     /// A temporary output restriction must never change the preference sent with live.start.
@@ -1547,6 +1555,15 @@ public final class ClientSession {
             events.modeHeld(by)
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+        case "live.request":
+            guard brainVerified, config.ownerToken != nil, config.desktopID == nil,
+                  let id = env.data["request_id"]?.string, let who = env.data["who"]?.string,
+                  let targeted = env.data["targeted"]?.bool else { return }
+            events.liveRequest(id, who, targeted, env.data["dictate"]?.bool == true)
+        case "dictation.state":
+            if brainVerified, let id = env.data["request_id"]?.string {
+                events.dictationRequest(id, env.data["approved"]?.bool == true)
+            }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
@@ -2234,6 +2251,7 @@ public final class ClientSession {
 
     public func userStop() {
         stopped = true
+        events.captureStopped()
         DirectPlaneRuntime.shared.revokeAllLeases(resetRound: false)
         halt(nack: .escape)
     }

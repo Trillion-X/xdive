@@ -13,6 +13,19 @@ import Testing
         return ClientSession(config: cfg, overlay: OverlayController())
     }
 
+    @Test func aChatNeverClearsStopOrStartsFromAnUnpairedService() {
+        let s = session(sendsMicrophone: true)
+        var asked = false
+        s.events.liveRequest = { _, _, _, _ in asked = true }
+        s.handle(Envelope(type: "live.request", ts: 0, data: ["request_id": "one", "who": "Ada", "targeted": false]))
+        #expect(!asked)
+        s.userStop()
+        s.startLive(requestID: "one")
+        #expect(s.stopped && !s.canRequestLive)
+        s.startLive()
+        #expect(!s.stopped)
+    }
+
     func liveOn(_ s: ClientSession) {
         s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": "fake:x"]))
     }

@@ -4173,6 +4173,20 @@ fn handle_text_frame(
             );
         }
 
+        "dictation.start" if sess.is_owner => {
+            if let Some(id) = data["request_id"].as_str() {
+                let approved = sess.session_open && !sess.session_cancel.is_cancelled()
+                    && !mic_paused.load(Ordering::Acquire) && !any_peer_stream_live_or_pending(&sess.peer_streams)
+                    && sess.screen.approve_live(state, &sess.session_id, id, true);
+                send_envelope(tx, "dictation.state", Some(&sess.session_id), started,
+                    json!({"request_id":id,"approved":approved}));
+            }
+        }
+        "live.reply" if sess.is_owner => {
+            if let (Some(id), Some(status)) = (data["request_id"].as_str(), data["status"].as_str()) {
+                sess.screen.live_reply(&sess.session_id, id, status);
+            }
+        }
         "live.start" => {
             let requested = data
                 .get("adapter")
@@ -4204,14 +4218,22 @@ fn handle_text_frame(
             if !sess.session_open || sess.session_cancel.is_cancelled() {
                 return;
             }
+            // The owner app sends this only after its native confirmation. Never let a delayed
+            // answer replace a call or follow a changed chat, recipient, mute or Stop.
+            let request = data.get("request_id").and_then(Value::as_str);
+            if data.get("request_id").is_some() && !(sess.is_owner && !mic_paused.load(Ordering::Acquire)
+                && !any_peer_stream_live_or_pending(&sess.peer_streams)
+                && request.is_some_and(|id| sess.screen.approve_live(state, &sess.session_id, id, false))) {
+                return refuse("E_LIVE_CANCELLED", "The Live request has ended.");
+            }
             note_genuine_mac_use(state, turn_queue, "mac_live_start");
             let registry = default_transport_registry(catalog);
-            if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()) {
+            if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()).filter(|_| request.is_none()) {
                 let mut patch = Map::new();
                 patch.insert("speak_replies".to_string(), Value::Bool(speak));
                 let _ = state.voice_runtime().voice_settings_set(&patch);
             }
-            let stream_key = stream_key_from_data(data);
+            let stream_key = if request.is_some() { DEFAULT_PEER_STREAM_KEY.to_string() } else { stream_key_from_data(data) };
             let (attempt_gen, prev_transport) = reserve_peer_stream(
                 &sess.peer_streams,
                 state,
@@ -4220,6 +4242,8 @@ fn handle_text_frame(
                 "restarted",
                 sess.session_cancel.child_token(),
             );
+            let live_request = request.map(str::to_owned);
+            if let Some(id) = request { sess.screen.live_connecting(&sess.session_id, id, attempt_gen); }
             // Reserve in frame order, but never wait for a provider on the WS reader.
             // This worker becomes the event pump if its attempt is still current.
             let adapter = adapter.to_owned();
@@ -4288,6 +4312,17 @@ fn handle_text_frame(
                     "stream_generation": attempt_gen,
                     "metrics": t_ev.metrics(),
                 });
+                if let Some(id) = live_request {
+                    let sid = session_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if !t_ev.is_connected() || !state_ev.computer_rpc().still_connecting(&state_ev, &sid, &id, attempt_gen) {
+                        if fail_peer_stream_if_generation(&peer_streams_ev, &state_ev, &stream_key_ev, attempt_gen, "cancelled") {
+                            send_envelope(&tx_ev, "live.state", Some(&sid), started, json!({"on":false, "reason":"cancelled"}));
+                        }
+                        t_ev.close(1000, "cancelled");
+                        return;
+                    }
+                    live_state["request_id"] = json!(id);
+                }
                 if let Some(fb) = fallback_from {
                     live_state["fallback_from"] = Value::String(fb);
                 }

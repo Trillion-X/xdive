@@ -383,6 +383,7 @@ public enum SpeechModelState: Equatable, Sendable {
 }
 
 public struct LiveStart: Codable, Equatable, Sendable {
+    public var request_id: String? = nil
     public var provider: String?
     /// Play the live model's voice. Spoken replies are opt-in: the brain sends
     /// no voice unless this is true.
@@ -394,6 +395,8 @@ public struct LiveStart: Codable, Equatable, Sendable {
 }
 
 public struct LiveState: Codable, Equatable, Sendable {
+    public var request_id: String? = nil
+    public var stream_generation: UInt64? = nil
     public var on: Bool
     public var provider: String?
     public var fps: Double?

@@ -6486,6 +6486,12 @@ impl ServiceState {
     /// Pillar 2 (`xdive_voice_control` / `call_voice_control`):
     /// Stop speaking, adjust per-peer speaking speed, or change live interruption/capture mode.
     pub fn handle_call_voice_control(&self, req: &Map<String, Value>, client: Option<&str>) -> Value {
+        if let Some(action @ ("request_live" | "live_status" | "request_dictation" | "dictation_status")) = req.get("action").and_then(Value::as_str) {
+            if req.keys().any(|k| matches!(k.as_str(), "actor_id" | "name" | "provider" | "peer_id" | "turn_number" | "approved" | "user_intent")) {
+                return json!({"ok":false, "error":"Live uses this chat and the person's own settings."});
+            }
+            return self.computer_rpc().request_live(self, client, action);
+        }
         let requested_turn_number = crate::state::requested_turn_number(req);
         let effective_turn_number = requested_turn_number.or_else(|| client.and_then(|c| self.actor_turn_number(c)));
         if self.is_turn_number_stale(effective_turn_number) {

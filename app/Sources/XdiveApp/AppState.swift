@@ -497,6 +497,8 @@ final class AppState: ObservableObject {
     @MainActor static let shared = AppState(memory: MemoryStore(directory: memoryDirectory))
     let memory: MemoryStore
     private var liveAdapter: String?
+    private var requestedLive: (id: String, dictate: Bool, valid: () -> Bool)?
+    private var requestedDraft: String?
 
     @Published var mode: InputMode {
         didSet {
@@ -926,7 +928,14 @@ final class AppState: ObservableObject {
     var onJoined: ((ActorSeen, Bool) -> Void)?
 
     /// Strict 4-state modality separation: `.idle`, `.liveDuplex` (streaming peers only), `.turnTalk` (everybody), `.turnDictate` (lossless single-turn dictation).
-    @Published var voiceCaptureMode: VoiceCaptureMode = .idle
+    @Published var voiceCaptureMode: VoiceCaptureMode = .idle {
+        didSet {
+            if voiceCaptureMode != .turnDictate, let id = requestedDraft {
+                requestedDraft = nil
+                replyToLive(id, "stopped")
+            }
+        }
+    }
     /// Live streaming preview for `.turnDictate` written straight into the composer draft (zero popover height bounce).
     @Published var dictationDraftText: String = ""
     /// Emitted once when a `.turnDictate` utterance finalizes (`dictation.final`), carrying `autoSend` intent.
@@ -2460,6 +2469,7 @@ final class AppState: ObservableObject {
         s.onMicState = { [weak self, weak s] paused in
             guard let self, let s, self.session === s, paused != self.listeningOff else { return }
             self.listeningOff = paused
+            if paused, self.requestedDraft != nil { self.cancelTurnDictation() }
             self.handsFreeEndpointTracker.reset()
             if paused {
                 self.overlay.model.setMicLevel(0)
@@ -2533,6 +2543,8 @@ final class AppState: ObservableObject {
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.brainNote = nil  // A launch note no longer describes a disconnected session.
             self.status = .unreachable(why)
+            self.requestedLive = nil
+            if self.requestedDraft != nil { self.cancelTurnDictation() }
             self.stopServiceActivityWebSocket()
             if lost { self.triggerSoundCue(.agentError) }
             self.failPending(why)
@@ -2542,8 +2554,38 @@ final class AppState: ObservableObject {
             }
             if lost { self.recover(after: why) }
         }
+        s.events.captureStopped = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.requestedLive = nil
+            if self.voiceCaptureMode == .turnDictate { self.cancelTurnDictation() }
+            if self.live { self.endLive(notify: true, keepsLastWords: false) }
+        }
+        s.events.liveRequest = { [weak self, weak s] id, who, targeted, dictate in
+            guard let self, let s, self.session === s else { return }
+            self.askForLive(id, who: who, targeted: targeted, dictate: dictate, on: s)
+        }
+        s.events.dictationRequest = { [weak self, weak s] id, approved in
+            guard let self, let s, self.session === s, let pending = self.requestedLive, pending.dictate, pending.id == id else { return }
+            self.requestedLive = nil
+            guard approved, pending.valid() else { return self.replyToLive(id, "declined") }
+            self.startTurnDictation(request: id)
+        }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
+            if let id = l.request_id, l.on {
+                guard let pending = self.requestedLive, !pending.dictate, pending.id == id, pending.valid() else {
+                    if let gen = l.stream_generation {
+                        self.sendSessionEnvelope("live.stop", data: .object(["stream_generation": .number(Double(gen))]))
+                    }
+                    self.replyToLive(id, "stopped")
+                    return
+                }
+                self.requestedLive = nil
+                self.setLive(true, connectedRequest: id)
+            } else if !l.on, let pending = self.requestedLive {
+                self.requestedLive = nil
+                self.replyToLive(pending.id, "unavailable")
+            }
             self.liveDetail = l.message ?? l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             guard !l.on, self.live || self.voiceCaptureMode.isLive else { return }
             guard l.reason != "quiet" else { return self.nobodyTalkedForAWhile() }
@@ -4577,7 +4619,45 @@ final class AppState: ObservableObject {
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
+    private func replyToLive(_ id: String, _ status: String) {
+        sendSessionEnvelope("live.reply", data: .object(["request_id": .string(id), "status": .string(status)]))
+    }
+
+    private func askForLive(_ id: String, who: String, targeted: Bool, dictate: Bool, on s: ClientSession) {
+        let generation = audioTransitionGeneration, audience = whoHears, disclosure = disclosureText
+        let valid = { [weak self, weak s] in
+            guard let self, let s, self.session === s, s.canRequestLive, self.status == .connected,
+                  !self.isMicOff, !self.isBehindTheLock, !self.live, !self.listening, !self.isHeardInRoom,
+                  self.voiceCaptureMode == .idle, self.audioTransitionGeneration == generation,
+                  self.disclosureAccepted, self.disclosureText == disclosure, self.whoHears == audience,
+                  targeted == (audience != .everybody) else { return false }
+            return self.checkReadiness(for: dictate ? .heard : self.howTheyTalk) == nil
+        }
+        guard valid(), requestedLive == nil, overlay.model.confirm == nil else {
+            return replyToLive(id, isMicOff || s.micPaused ? "muted" : "unavailable")
+        }
+        let voice = brainGoesTo["voice"] ?? "this Mac"
+        let question = dictate ? "Start dictating a draft for \(who)? You choose whether to send it." : targeted ? "Start Live with \(who)? Your microphone will send sound to \(voice)." :
+            "Start Live for \(who)? Your microphone will send sound to \(voice). Your audience stays set to everyone."
+        overlay.model.requestConfirm(id: id, summary: question, countdown: 15, who: who, patience: 15) { [weak self, weak s] yes in
+            guard let self, let s, self.session === s else { return }
+            guard yes == true, valid() else { return self.replyToLive(id, "declined") }
+            self.requestedLive = (id, dictate, valid)
+            if dictate { self.sendSessionEnvelope("dictation.start", data: .object(["request_id": .string(id)])) }
+            else { s.startLive(provider: self.liveAdapter, requestID: id) }
+        }
+    }
+
     func setLive(_ on: Bool) {
+        if let pending = requestedLive {
+            requestedLive = nil
+            replyToLive(pending.id, "stopped")
+            session?.stopLive()
+        }
+        setLive(on, connectedRequest: nil)
+    }
+
+    private func setLive(_ on: Bool, connectedRequest request: String?) {
         liveWaitsSince = nil
         if !on {
             closedByHand()
@@ -4605,15 +4685,15 @@ final class AppState: ObservableObject {
             return askForDisclosure()
         }
         if stoppedByPermission(howTheyTalk) { return sayWhichPermission() }
-        listeningOff = false
-        if hearsRepliesFromNowOn() { syncVoiceSettings(speakReplies: true) }  // whoever talks wants to hear the answer
+        if request == nil {
+            listeningOff = false
+            if hearsRepliesFromNowOn() { syncVoiceSettings(speakReplies: true) }
+            if session?.micPaused == true { session?.setMicPaused(false) }
+            session?.resumeInput()
+        }
         if listening { stopListening(sounds: false) }  // nothing was sent, another way of listening begins
         somethingWasSaid = false
         whoGotIt = nil
-        if session?.micPaused == true {
-            session?.setMicPaused(false)
-        }
-        session?.resumeInput()
         handsFreeEndpointTracker.reset()
         mic.deviceID = chosenMicrophone
         if status != .connected {
@@ -4630,7 +4710,7 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .listening)
         if let session, status == .connected {
             sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live")]))
-            session.startLive(provider: liveAdapter)
+            if request == nil { session.startLive(provider: liveAdapter) }
         } else if status != .connecting {
             connect()
         }
@@ -4653,13 +4733,16 @@ final class AppState: ObservableObject {
                 self.sayLiveStopped("The microphone didn't open, so nobody can hear you.")
                 return
             }
+            if let request { self.replyToLive(request, "ready") }
             self.session?.updateVqeBackend(self.mic.vqeBackend)
         }
     }
 
     /// Starts lossless single-turn dictation (`VoiceCaptureMode.turnDictate`) from the composer Mic button.
     /// Disables silence auto-endpointing so the user can pause freely and finishes only on explicit Done or Send.
-    func startTurnDictation() {
+    func startTurnDictation() { startTurnDictation(request: nil) }
+
+    private func startTurnDictation(request: String?) {
         guard !isBehindTheLock else { return }
         guard disclosureAccepted else { return askForDisclosure() }  // first, so nothing is heard without the yes
         stopSpeakingNow()
@@ -4670,18 +4753,19 @@ final class AppState: ObservableObject {
             cancelListening()
         }
         if stoppedByPermission(.heard) { return }
-        let off = listeningOff
-        listeningOff = false
-        if session?.micPaused == true {
-            session?.setMicPaused(false)
+        if request == nil {
+            let off = listeningOff
+            listeningOff = false
+            if session?.micPaused == true { session?.setMicPaused(false) }
+            listeningOff = off
+            session?.resumeInput()
         }
-        listeningOff = off  // one dictated message does not switch always-listening back on
-        session?.resumeInput()
         handsFreeEndpointTracker.reset()
         (dictationAutoSendRequested, leftDictating, waitsForWords, dictationFinalEvent) = (false, false, false, nil)
         dictationDraftText = ""
         liveVoicePartialText = ""
         voiceCaptureMode = .turnDictate
+        requestedDraft = request
         sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("turn_dictate")]))
         mic.deviceID = chosenMicrophone
         if status != .connected && session == nil {
@@ -4703,6 +4787,7 @@ final class AppState: ObservableObject {
                 self.overlay.model.showError("Microphone unavailable")
                 return
             }
+            if let request { self.replyToLive(request, "dictating") }
             self.session?.updateVqeBackend(self.mic.vqeBackend)
         }
     }
