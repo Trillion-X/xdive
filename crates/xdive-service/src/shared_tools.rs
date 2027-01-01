@@ -3,7 +3,7 @@
 //! CLI shell, realtime WebSocket sessions, chat-completions HTTP sessions, and in-process helpers).
 //!
 //! Zero vendor, model, voice, or platform proper nouns live here: all tool entries and wire-format
-//! rules come strictly from open DATA (`read-data/tools.json` and `read-data/tool-wire-formats.json`).
+//! rules come strictly from open DATA (`read-data/actions.json` and `read-data/tool-wire-formats.json`).
 
 use crate::endpoint_cfg::{simple_json_request, NoAnswer};
 use crate::mcp_ops::{build_control_request, format_listen_result, unwrap_control_response};
@@ -67,16 +67,7 @@ impl ToolAnnotations {
     }
 
     pub fn to_mcp_value(&self) -> Value {
-        let mut out = Map::new();
-        out.insert("readOnlyHint".to_string(), Value::Bool(self.read_only_hint));
-        out.insert("destructiveHint".to_string(), Value::Bool(self.destructive_hint));
-        if let Some(v) = self.idempotent_hint {
-            out.insert("idempotentHint".to_string(), Value::Bool(v));
-        }
-        if let Some(v) = self.open_world_hint {
-            out.insert("openWorldHint".to_string(), Value::Bool(v));
-        }
-        Value::Object(out)
+        json!(self)
     }
 }
 
@@ -165,9 +156,39 @@ impl ToolsCatalog {
 
 pub fn catalog() -> &'static ToolsCatalog {
     static CATALOG: OnceLock<ToolsCatalog> = OnceLock::new();
+    // Native actions supply the arguments to act. They are never MCP registrations.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Effect { Read, Change, Destructive }
+    #[derive(Deserialize)]
+    struct Action {
+        effect: Effect,
+        properties: Map<String, Value>,
+        #[serde(default)]
+        required: Vec<String>,
+        #[serde(flatten)]
+        entry: ToolEntry,
+    }
+    #[derive(Deserialize)]
+    struct Native {
+        moved: std::collections::BTreeMap<String, String>,
+        actions: Vec<Action>,
+    }
     CATALOG.get_or_init(|| {
-        ToolsCatalog::from_json_str(include_str!("../read-data/tools.json"))
-            .expect("valid embedded tool catalog")
+        let native: Native = serde_json::from_str(include_str!("../read-data/actions.json")).expect("native actions");
+        let tools = native.actions.into_iter().map(|Action { effect, mut properties, required, mut entry }| {
+            assert!(!entry.mcp_exposed, "only the shared pair may be exposed");
+            entry.annotations.read_only_hint = matches!(effect, Effect::Read);
+            entry.annotations.destructive_hint = matches!(effect, Effect::Destructive);
+            // A plain description denotes a text field. More specific inputs keep their full schema.
+            for field in properties.values_mut() {
+                if let Some(words) = field.as_str() { *field = json!({"type":"string", "description":words}); }
+            }
+            entry.input_schema = json!({"type": "object", "properties": properties});
+            if !required.is_empty() { entry.input_schema["required"] = json!(required); }
+            entry
+        }).collect();
+        ToolsCatalog { instructions: vec![], moved: native.moved, tools }
     })
 }
 

@@ -8,7 +8,7 @@
 //!   the compiled `xdive-local-session` binary receives `tools[]` in `openai_chat` format +
 //!   shared instructions, executes multi-hop `tool_calls` over the live control socket (`tool_exec`),
 //!   obeys identical `drive_consent` refusal, and persists multi-turn JSONL history.
-//! - Proof 3: All 48 real `tools.json` schemas pass all 7 wire-lowering formats (Gemini
+//! - Proof 3: All native action schemas pass all 7 wire-lowering formats (Gemini
 //!   zero `type` arrays / zero `additionalProperties` / zero `anyOf` / enum budget <= 4096;
 //!   OpenAI strict `additionalProperties: false` + all keys required; MCP standard `annotations`),
 //!   progressive discovery (`xdive_find_tools` / `xdive_run_tool`, non-recursive) works on a
@@ -723,12 +723,18 @@ fn proof_2_unseen_local_openai_http_model_executes_shared_tools_via_control_sock
     }
 }
 
-/// Proof 3: All 48 real `tools.json` schemas pass all 7 wire formats, progressive
+/// Proof 3: All native action schemas pass all 7 wire formats, progressive
 /// discovery works on a 200-tool catalog, argument coercion & stale turn blocking work,
 /// and L101/L214 code invariants hold.
 #[test]
 fn proof_3_all_48_schemas_lower_cleanly_progressive_discovery_and_l101_invariants() {
-    let cat = catalog();
+    // The production catalog itself must never advertise an individual native action.
+    let native = catalog();
+    assert!(!native.tools.is_empty() && native.tools.iter().all(|a| !a.mcp_exposed));
+    // Also exercise every schema against the generic formatter in isolation.
+    let mut fixture = native.clone();
+    for action in &mut fixture.tools { action.mcp_exposed = true; }
+    let cat = &fixture;
     let caller = ToolCaller {
         client_id: Some("mcp_test_p3".to_string()),
         ..ToolCaller::default()
@@ -745,6 +751,7 @@ fn proof_3_all_48_schemas_lower_cleanly_progressive_discovery_and_l101_invariant
         "compact_json_action",
     ] {
         let fmt = wire_format_by_name(fmt_name);
+        assert!(format_tools(native, &fmt, &caller, None).wire_tools.is_empty());
         let out = format_tools(cat, &fmt, &caller, None);
         assert!(
             out.wire_tools.len() >= 45,

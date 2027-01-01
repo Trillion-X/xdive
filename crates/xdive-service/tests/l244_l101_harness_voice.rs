@@ -3,7 +3,7 @@
 //!     backing harness (`xdive-local-session` / `claude-code` / etc.), preserving multi-turn session
 //!     continuity across real OS process turns, with `turn_number` barge-in fencing rejecting stale replies
 //!     even when `turn_number` is omitted.
-//! (b) Pillar 2: All 6 MCP call/presence/voice/chrome tools exist in `tools.json`; server-held
+//! (b) Pillar 2: All 6 native call actions remain available through the pair; server-held
 //!     user-turn grants prevent unprompted sibling kicks & unprompted AI `call_end`; `call_roster("list")`
 //!     never exposes `turn_number`; `call_mic("mute")` & `call_end` stop live session capture directly;
 //!     `call_mic("unmute")` is hard-blocked; `call_voice_control("set_speed")` updates real playback speed keys.
@@ -545,10 +545,8 @@ fn pillar1_real_local_session_harness_connected_stream_and_barge_in_fencing() {
 fn pillar2_authority_grants_live_capture_stop_and_real_playback_speed() {
     let (dir, state) = make_temp_state("p2");
 
-    // 1. Verify all 6 Pillar 2 tools exist in `tools.json` and `xdive_mic` schema forbids "unmute".
-    let manifest: Value =
-        serde_json::from_str(include_str!("../read-data/tools.json")).expect("valid tools.json");
-    let tools = manifest["tools"].as_array().unwrap();
+    // Call actions remain available without registering separate MCP tools.
+    let tools = &xdive_service::shared_tools::catalog().tools;
     for want_id in [
         "xdive_leave_call",
         "xdive_end_call",
@@ -558,12 +556,12 @@ fn pillar2_authority_grants_live_capture_stop_and_real_playback_speed() {
         "xdive_surface_chrome",
     ] {
         assert!(
-            tools.iter().any(|t| t["id"] == want_id && t["mcp_exposed"] == true),
-            "missing mcp_exposed tool {want_id}"
+            tools.iter().any(|t| t.id == want_id && !t.mcp_exposed),
+            "missing private action {want_id}"
         );
     }
-    let mic_tool = tools.iter().find(|t| t["id"] == "xdive_mic").unwrap();
-    let mic_states = mic_tool["inputSchema"]["properties"]["state"]["enum"].as_array().unwrap();
+    let mic_tool = tools.iter().find(|t| t.id == "xdive_mic").unwrap();
+    let mic_states = mic_tool.input_schema["properties"]["state"]["enum"].as_array().unwrap();
     assert!(mic_states.contains(&json!("mute")));
     assert!(mic_states.contains(&json!("status")));
     assert!(!mic_states.contains(&json!("unmute")), "xdive_mic schema MUST NEVER expose unmute!");
