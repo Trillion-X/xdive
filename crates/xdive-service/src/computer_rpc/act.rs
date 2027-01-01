@@ -112,6 +112,8 @@ struct HeldKey {
 #[derive(Clone, PartialEq)]
 struct Yes {
     question: String,
+    apps: Vec<String>,
+    tier: String,
     /// Role, name, dialog, what it is in and its app, for each thing.
     to: Vec<[String; 5]>,
     window: Option<String>,
@@ -169,11 +171,19 @@ impl ComputerRpcHub {
     }
 
     pub(crate) fn act_on_turn(&self, state: &ServiceState, req: &Map<String, Value>, turn: &crate::state::ActionTurn) -> Result<Value, ServiceError> {
-        let lines = lines(req);
+        let event = req.get("event");
+        let (lines, mut read) = if let Some(event) = event {
+            if req.contains_key("lines") || req.contains_key("line") { return Err(ServiceError::BadRequest("Choose one event.".into())); }
+            let step = super::native::act(event)?;
+            (vec![step.verb.clone()], vec![Ok(step)])
+        } else {
+            let lines = lines(req);
+            let read = lines.iter().map(|line| line::read(line)).collect::<Vec<_>>();
+            (lines, read)
+        };
         if lines.is_empty() {
             return Err(ServiceError::BadRequest("Give at least one line in lines, like click \"Send\".".to_string()));
         }
-        let mut read: Vec<Result<Line, String>> = lines.iter().map(|line| line::read(line)).collect();
         // Where marks have a tool of their own, a line does not draw: it could only say pixels.
         if let Some(tool) = text(req, "marks_by") {
             for line in read.iter_mut().filter(|line| line.as_ref().is_ok_and(Line::is_a_mark)) {
@@ -192,6 +202,9 @@ impl ComputerRpcHub {
             return Ok(stuck);
         }
         let mut call = self.begin(state, req, is_harmless, turn)?;
+        if event.is_some() {
+            call.frame_seq = Some(self.lock().take_observation(req, &call.session, read[0].as_ref().unwrap())?);
+        }
         let mut results: Vec<String> = Vec::with_capacity(lines.len());
         let mut all_ok = true;
         for (at, (line, read)) in lines.iter().zip(read).enumerate() {
@@ -362,7 +375,7 @@ impl Call<'_> {
             }
             match self.hand_over(line, &aim, &id, is_last)? {
                 // It changed between the look and the press. Look again, once.
-                Did { failed: Some(why), .. } if why == "stale_target" && tries > 1 && !line.on.is_empty() => {
+                Did { failed: Some(why), .. } if why == "stale_target" && !self.req.contains_key("event") && tries > 1 && !line.on.is_empty() => {
                     tries -= 1;
                     self.fallbacks.push(json!({ "rung_id": self.via, "reason": "stale_target_retry" }));
                     before = Some(aim);
@@ -517,7 +530,8 @@ impl Call<'_> {
         let mut reason = judged["verdict"]["reason"].as_str().unwrap_or("").to_string();
         let risk = &judged["verdict"]["risk"];
         // What quits or closes something asks whatever else is said, and so does everything while nobody can check it.
-        let always_asks = judged["nobody_checked"] == true || judged["closes_reason"].as_str().is_some_and(|why| !why.is_empty());
+        let closing = judged["closes_reason"].as_str().is_some_and(|why| !why.is_empty());
+        let always_asks = judged["nobody_checked"] == true || closing;
 
         // The things of an app say which app that is. A line without one works in the apps xDive works in.
         let apps: Vec<String> = match aim.on.first().or(pressed).and_then(|el| el.app.clone()) {
@@ -631,12 +645,35 @@ impl Call<'_> {
             let one = |el: &AxElementRecord, of: [Option<&String>; 2]| [el.role.clone(), el.display_name().to_string(), el.dialog.clone().unwrap_or_default(), of[0].cloned().unwrap_or_default(), of[1].cloned().unwrap_or_default()];
             let yes = Yes {
                 question: question.clone(),
+                apps: if closing { apps.clone() } else { Vec::new() },
+                tier: if closing { tier.into() } else { String::new() },
                 // What a held key presses is named by the app alone, so it has no more than that.
                 to: aim.on.iter().map(|el| one(el, [el.inside.as_ref(), el.app.as_ref()])).chain(pressed.map(|el| one(el, [None, None]))).collect(),
                 window: aim.window.clone(),
                 place: aim.place.filter(|_| aim.is_unknown),
             };
-            let answer = if self.allowed.as_ref() == Some(&yes) { Some(true) } else { self.ask(id, &question, tier) };
+            let answer = if self.allowed.as_ref() == Some(&yes) {
+                Some(true)
+            } else if closing {
+                // One prompt for concurrent retries. A duplicate never inherits the original answer.
+                let key = (client(self.req).to_owned(), aim.wire.clone(), apps.clone());
+                {
+                    let mut g = self.hub.lock();
+                    let app = g.active_session.as_mut().filter(|a| a.session_id == self.session)
+                        .ok_or_else(|| ServiceError::Forbidden(MAY_NOT_LOOK.into()))?;
+                    if app.closing.contains_key(&key) {
+                        drop(g);
+                        self.tell("computer.safety.finished", finished("block", "already pending"));
+                        return Ok(Some(Did::not("not done: this request is already waiting for the person".into())));
+                    }
+                    app.closing.insert(key.clone(), id.into());
+                }
+                let answer = self.ask(id, &question, tier);
+                if let Some(app) = self.hub.lock().active_session.as_mut().filter(|a| a.session_id == self.session) {
+                    if app.closing.get(&key).is_some_and(|held| held == id) { app.closing.remove(&key); }
+                }
+                answer
+            } else { self.ask(id, &question, tier) };
             if answer != Some(true) {
                 self.tell("computer.safety.finished", finished("block", if answer.is_some() { DECLINED } else { NOBODY_ANSWERED }));
                 let why = self.stopped.get().map_or_else(|| not_allowed(&short, answer), |why| why.to_string());
@@ -661,6 +698,9 @@ impl Call<'_> {
         let number = |key: &str| self.req.get(key).and_then(Value::as_u64);
         let verify_ms = number("verify_timeout_ms").unwrap_or(self.hub.escalation_policy().verify_timeout_ms).min(15_000);
         let mut command = json!({ "cmd_id": id, "line": aim.wire, "mode": self.mode, "by": shown_as(self.state, &self.who) });
+        if let Some(event) = self.req.get("event") {
+            command["native"] = event.clone();
+        }
         if let Some((list, n)) = &aim.handle {
             command["element"] = json!({ "table": list, "n": n });
             command["action"] = json!(aim.action);

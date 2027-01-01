@@ -90,7 +90,7 @@ public final class LiveScreen: @unchecked Sendable {
         }
         guard let board = fresh ?? board, board.width == w, board.height == h else { return nil }
         var mapping = Self.mapping(width: w, height: h, area: area)
-        mapping.app = app
+        mapping.observe(app)
         let isElsewhere = places.last?.mapping != mapping
         let note = LivePictureNote(shown_at: shownAt, left: area.x, top: area.y, scale: area.scale, source: UInt64(area.id), left_out: 0,
                                    width: UInt32(w), height: UInt32(h), missed: missed, rest: 0)

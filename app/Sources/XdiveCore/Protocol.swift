@@ -1446,6 +1446,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     }
     public var cmd_id: String
     public var line: String
+    public var native: NativeInput?
     public var target: Target?
     public var mode: String?
     public var image: Picture?

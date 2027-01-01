@@ -38,6 +38,8 @@ public struct Mapping: Equatable, Sendable {
     public var display: DisplayGeometry
     /// The running copy of the app whose windows alone the picture shows. Nil: the picture shows a screen.
     public var app: ProcessIdentity?
+    /// Local only. Window numbers and frames never travel with the screenshot.
+    public var windows: [CaptureSource.Window]?
 
     public init(shotW: Int, shotH: Int, display: DisplayGeometry, app: ProcessIdentity? = nil) {
         self.shotW = max(1, shotW)

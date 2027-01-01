@@ -324,7 +324,7 @@ public final class Executor {
             return shown.map(targetAlive) ?? true
         }
         shown = app
-        return targetAlive(app) && targetApp.map(copiesOf)?.contains(app.pid) == true
+        return targetAlive(app) && targetApp.map(copiesOf)?.contains(app.pid) == true && mapping?.stillShows(cmd) != false
     }
 
     /// The frontmost app's pid: where drive-mode key events land.

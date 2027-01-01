@@ -1154,9 +1154,10 @@ public final class ClientSession {
             connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         }
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
-        frames[f.seq] = f.mapping
+        let observed = f.mapping
+        frames[f.seq] = observed
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
-        sees(f.seq, f.mapping)
+        sees(f.seq, observed)
         send(EventType.mediaFrameMeta, f.meta)
         events.frame(f)
     }
@@ -1879,8 +1880,27 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: AIDesktops.personIsIn, via: "none"))
             return
         }
-        // An Insert's `type` line, checked before any backend is picked.
-        if insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
+        let mapping = mapping(of: cmd.frame_seq)
+        let command: Command
+        if let native = cmd.native {
+            guard let seq = cmd.frame_seq, cmd.by?.isEmpty == false, cmd.element == nil, cmd.window_element == nil,
+                  let seen = liveScreen?.mapping(of: seq) ?? frames[seq], let mapping, seen == mapping,
+                  let event = native.command(in: mapping) else {
+                finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                return
+            }
+            command = event
+        } else {
+            let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
+            guard let legacy = parsed?.command else {
+                var reason = "unparsed"
+                if case .rejected(let r)? = parsed?.result { reason = r }
+                finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
+                return
+            }
+            command = legacy
+        }
+        if insertPending, case .type = command {
             insertPending = false
             let mode = cmd.mode.flatMap(InputMode.init(rawValue:)) ?? config.mode
             if let refusal = Self.insertRefusal(mode: mode, targetApp: config.targetApp, targetFrontmost: targetFrontmost()) {
@@ -1893,14 +1913,6 @@ public final class ClientSession {
             return
         }
         let ticket = generation
-        let mapping = mapping(of: cmd.frame_seq)
-        let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
-        guard let p = parsed, let command = p.command else {
-            var reason = "unparsed"
-            if case .rejected(let r)? = parsed?.result { reason = r }
-            finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
-            return
-        }
         if command.element != nil {
             runElement(cmd, command, backend: backend, ticket: ticket)
             return
@@ -2226,7 +2238,7 @@ public final class ClientSession {
             events.log("cmd \(cmd.cmd_id): \(note)")
             if let o = overlay { o.model.showError(o.visibleToCapture ? "Blocked by another app" : note) }
         }
-        if !out.ok, let action = CommandParser.parse(cmd.line)?.command, action.asAMove != nil {
+        if !out.ok, let action = cmd.native == nil ? CommandParser.parse(cmd.line)?.command : mapping(of: cmd.frame_seq).flatMap({ cmd.native?.command(in: $0) }), action.asAMove != nil {
             refused(cmd.by, Self.refusal(out.error))
         }
         events.commandDone(cmd, out)

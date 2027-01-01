@@ -2569,3 +2569,52 @@ fn action_turn_old_session_release_cannot_revoke_a_new_grant_or_revive_a_retired
     state.begin_heard_turn(actor, second);
     refused_turn(&app, &new.connection, other);
 }
+
+#[test]
+fn native_event_spends_only_its_own_observation_and_one_specific_quit_answer() {
+    let app = App::open(vec![]);
+    let hub = app.state.computer_rpc();
+    hub.record_jpeg_frame(7, vec![1; 64]);
+    let look = || hub.op_observe(&app.state, json!({"client":"a","source":"screen"}).as_object().unwrap()).unwrap();
+    let quit = |id: &str| app.call(json!({"client":id,"event":{"kind":"key","combo":"cmd+q"},"confirm_timeout_ms":300}));
+    assert_eq!(look()["seq"], 7);
+    assert!(quit("b").as_str().unwrap().contains("Observe"));
+    app.is().allows = Some(true);
+    quit("a");
+    assert_eq!(app.seen(), ["Press cmd+q (quits or closes)?", "press cmd+q"]);
+    assert!(quit("a").as_str().unwrap().contains("Observe"));
+    assert!(app.seen().is_empty());
+    for answer in [Some(false), None] {
+        look();
+        app.is().allows = answer;
+        quit("a");
+        assert_eq!(app.seen(), ["Press cmd+q (quits or closes)?"]);
+        assert!(quit("a").as_str().unwrap().contains("Observe"));
+    }
+    look();
+    assert!(app.call(json!({"client":"a","event":{"kind":"click","x":65535,"y":0}})).as_str().unwrap().contains("Observe"));
+    for event in [json!({"kind":"text","text":"abc","approved":true}), json!({"kind":"key","combo":"q\nclick"}),json!({"kind":"move","x":-1,"y":0})] {
+        assert!(app.call(json!({"client":"a","event":event})).as_str().unwrap().contains("Invalid"));
+    }
+    assert!(app.seen().is_empty());
+}
+
+#[test]
+fn quit_repeated_while_pending_never_prompts_or_executes_twice() {
+    let app = App::open(vec![]);
+    app.is().is_busy = true;
+    let request = json!({"client":"same","lines":["press cmd+q"],"confirm_timeout_ms":2500});
+    thread::scope(|tasks| {
+        let first = tasks.spawn(|| app.call(request.clone()));
+        let until = Instant::now() + Duration::from_secs(2);
+        while app.is().seen.is_empty() && Instant::now() < until { thread::sleep(Duration::from_millis(5)); }
+        let hub = app.state.computer_rpc();
+        let id = hub.lock().pending_confirm_waiters.keys().next().cloned().unwrap();
+        assert!(app.call(request.clone()).to_string().contains("already waiting"));
+        app.is().is_busy = false;
+        assert!(hub.resolve_confirm_reply(&id, true));
+        first.join().unwrap();
+        assert!(!hub.resolve_confirm_reply(&id, true));
+    });
+    assert_eq!(app.seen(), ["Press cmd+q (quits or closes)?", "press cmd+q"]);
+}

@@ -1392,6 +1392,9 @@ pub fn run_tool_with_catalog(
         }
     }
 
+    if tool.service_action == "act" && raw_args.get("event").is_some() && raw_args.as_object().is_none_or(|a| a.len() != 1) {
+        return error_outcome(tool_name, "Send one event without extra fields.".into(), true, started);
+    }
     let coerce_start = Instant::now();
     let mut ask = coerce_tool_args(raw_args, &tool.input_schema);
     let coerce_us = coerce_start.elapsed().as_micros() as u64;

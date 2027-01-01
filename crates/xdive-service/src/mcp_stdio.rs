@@ -533,11 +533,11 @@ pub(crate) fn tools_for(we_run_it: bool) -> impl Iterator<Item = &'static Servic
 
 pub fn tool_definitions() -> Vec<Value> {
     vec![
-        json!({"name":"observe","description":"Read your identity and available actions. Give an action to see its inputs without performing it.",
-            "inputSchema":{"type":"object","properties":{"action":{"type":"string","minLength":1,"description":"An action listed by observe."}},"additionalProperties":false},
+        json!({"name":"observe","description":"Read identity and actions, inspect an action, or use source screen for a permitted Mac picture before a native event.",
+            "inputSchema":{"type":"object","properties":{"source":{"type":"string","enum":["screen"],"description":"Read the permitted Mac screen for one native event."},"action":{"type":"string","minLength":1,"description":"An action listed by observe."}},"additionalProperties":false},
             "annotations":{"readOnlyHint":true,"destructiveHint":false}}),
-        json!({"name":"act","description":"Perform a listed action with its input and return the result. Permission and confirmation still apply.",
-            "inputSchema":{"type":"object","properties":{"action":{"type":"string","minLength":1,"description":"An action listed by observe."},"input":{"type":"object","description":"Fields for this action, as shown by observe."}},"required":["action","input"],"additionalProperties":false},
+        json!({"name":"act","description":"Send one native event after observing the screen, or perform a listed action with input. Permissions and confirmation still apply.",
+            "inputSchema":{"type":"object","properties":{"event":{"type":"object","description":"Use kind move or click with x,y. drag adds x2,y2. scroll adds dx,dy. key takes combo. text takes text. Top-left pixels."},"action":{"type":"string","minLength":1,"description":"An action listed by observe."},"input":{"type":"object","description":"Fields for this action, as shown by observe."}},"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true}}),
     ]
 }
@@ -581,6 +581,13 @@ pub(crate) fn resolve<'a>(
         "act" => false,
         _ => return Err(format!("Unknown tool {method}. Use observe or act.")),
     };
+    if args.contains_key("source") || args.contains_key("event") {
+        if args.len() != 1 || !(if inspect { args.get("source") == Some(&json!("screen")) } else { args.get("event").is_some_and(Value::is_object) }) {
+            return Err("Choose one screen observation or one native event.".into());
+        }
+        let tool = manifest().tools.iter().find(|t| t.service_action == method && allowed(t)).ok_or("Action unavailable.")?;
+        return Ok(Request::Perform(tool, args));
+    }
     if args.keys().any(|key| key != "action" && (inspect || key != "input")) {
         return Err("Unexpected field. Use observe to check the action.".into());
     }

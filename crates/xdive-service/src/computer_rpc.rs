@@ -6,6 +6,7 @@ mod act;
 mod cursors;
 pub(crate) mod desks;
 mod line;
+mod native;
 mod locked;
 mod looks;
 mod marks;
@@ -85,6 +86,7 @@ static NEXT_QUERY_SEQ: AtomicU64 = AtomicU64::new(1);
 struct ActiveSessionSlot {
     owner: bool,
     live_request: Option<live_request::Request>,
+    closing: HashMap<(String, String, Vec<String>), String>,
     session_id: String,
     outbound_tx: mpsc::Sender<String>,
 }
@@ -106,6 +108,7 @@ struct ComputerRpcInner {
     element_store: ElementTableStore,
     resolved_refs: BTreeMap<String, ResolvedTarget>,
     /// The things each AI was shown, with their numbers.
+    seen_by: HashMap<String, native::Observation>,
     shown: Vec<(String, things::Shown)>,
     next_ref_seq: u64,
     mode: String,
@@ -146,6 +149,7 @@ impl Default for ComputerRpcInner {
             last_act_ts_ms: None,
             element_store: ElementTableStore::new(8),
             resolved_refs: BTreeMap::new(),
+            seen_by: HashMap::new(),
             shown: Vec::new(),
             took_off: Default::default(),
             next_ref_seq: 1,
@@ -200,6 +204,7 @@ impl ComputerRpcInner {
 
     /// What was seen belongs to the session it was seen in: the person may let AIs see less in the next one, or nothing.
     fn forget_what_was_seen(&mut self) {
+        self.seen_by.clear();
         (self.latest_frame, self.prev_frame, self.before_act, self.held_back, self.frontmost_app) = (None, None, None, None, None);
         (self.element_store, self.resolved_refs, self.shown, self.closed_apps) = (ElementTableStore::new(8), BTreeMap::new(), Vec::new(), Vec::new());
         self.strikes.values_mut().for_each(strikes::Strikes::forget_the_screen);
@@ -295,7 +300,7 @@ impl ComputerRpcHub {
             }
             (g.target_app, g.only_app, g.capture_mode) = (None, None, "screen".to_string()); // the last session's
         }
-        self.lock().active_session = Some(ActiveSessionSlot { owner: is_owner, live_request: None, session_id: session_id.to_string(), outbound_tx });
+        self.lock().active_session = Some(ActiveSessionSlot { owner: is_owner, closing: HashMap::new(), live_request: None, session_id: session_id.to_string(), outbound_tx });
         self.frame_cv.notify_all();
     }
 

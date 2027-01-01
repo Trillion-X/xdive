@@ -32,7 +32,11 @@ public struct CapturedFrame: Sendable {
     public var app: ProcessIdentity?
     var screensCaptureTime: UInt64? = nil
 
-    public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display, app: app) }
+    public var mapping: Mapping {
+        var view = Mapping(shotW: width, shotH: height, display: display)
+        view.observe(app)
+        return view
+    }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,

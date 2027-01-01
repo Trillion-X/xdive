@@ -400,7 +400,10 @@ impl ComputerRpcHub {
             Seen::All(all) => (all.seq, (now_unix_ms() - all.ts_ms).max(0)),
             Seen::Only { knows, age_ms, .. } => (knows.number as u32, *age_ms as i64),
         };
-        let g = self.lock();
+        let mut g = self.lock();
+        if matches!(seen, Seen::All(_)) {
+            g.observe(req, number, width, height);
+        }
         let mut answer = json!({
             "seq": number,
             "width": width,
