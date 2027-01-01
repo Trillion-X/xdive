@@ -551,10 +551,12 @@ fn an_action_says_which_chat_it_comes_from() {
     let here = json!({ "kind": "claude", "where": { "CLAUDE_CODE_SESSION_ID": "chat-1" } });
     app.state.register_present("claude-code", here.as_object().unwrap()).unwrap();
     app.act("click Next");
-    assert_eq!(app.is().by, "chat-1");
+    assert_eq!(app.is().by, "claude-code", "the action is attributed to the live connection");
+    let chat = app.state.session_of("claude-code").expect("registered chat");
+    assert_ne!(chat, "chat-1", "a claimed session label is not a chat identity");
     crate::socket::dispatch_op(&app.state, "set_target", json!({ "app": "Mail" }).as_object().unwrap(), Some("claude-code"), None).unwrap();
     app.seen();
-    assert_eq!(app.is().target_session, "chat-1");
+    assert_eq!(app.is().target_session, chat);
 }
 
 #[test]

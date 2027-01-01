@@ -421,7 +421,9 @@ mod tests {
     fn a_chat_has_its_desktop_over_every_connection_and_another_chat_does_not() {
         let (state, _seen) = app(false);
         for (client, chat) in [("mcp_first", "chat-1"), ("mcp_second", "chat-1"), ("mcp_other", "chat-2")] {
-            state.register_present(client, json!({ "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": chat } }).as_object().unwrap()).unwrap();
+            state.identities().identity_of_chat(&[chat.into(), format!("client:{client}")], None, Default::default()).unwrap();
+            state.register_present(client, json!({ "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": "same-label" } }).as_object().unwrap()).unwrap();
+            assert_eq!(state.session_of(client).as_deref(), Some(chat));
         }
         state.computer_rpc().know_desks(&json!({ "desktops": [{ "id": "d1", "of": ["present:mcp_first", "chat-1"] }] }));
         assert_eq!([sees(&state, "mcp_first"), sees(&state, "mcp_second"), sees(&state, "mcp_other")], [Ok(11), Ok(11), Ok(1)]);

@@ -28,7 +28,7 @@ pub fn family(pid: u32, words: &[&str]) -> Vec<Program> {
     std::iter::from_fn(one).take(DEEPEST).collect()
 }
 
-pub use system::{at_the_other_end, folder, started_at};
+pub use system::{at_the_other_end, file, folder, parent, started_at};
 
 /// Is this the person's own app? It started this service, or lies beside it in the same app. Nobody else speaks for the person,
 /// whatever they call themselves. Where a computer doesn't say who calls, this can't be asked.

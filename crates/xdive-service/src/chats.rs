@@ -1,14 +1,10 @@
-//! One chat, however many times it connects: who it is, what it is called and where it runs.
-//!
-//! The programs a connection runs inside say which names they give its chat (`T3CODE_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`,
-//! …), or the program puts one in every call. Which names there are, and whose, are rows in `agent-harnesses.json`.
-//! `identities.rs` keeps who each chat is, so it has the same name after it reconnects, after xdive starts again and after
-//! the computer does.
+//! Connected participants are bound to their transport. Display labels never select a recipient.
 
 use crate::identities::{FavoriteName, ItsVoice, PeerIdentity, ResolveIdentityReq};
 use crate::voice::speaks_with::{best, named, Speaker};
 use crate::programs::{self, Program};
-use crate::state::{now_unix_ms, ServiceState, SERVICE_NAME};
+use crate::state::{now_unix_ms, ServiceState};
+#[cfg(test)] use crate::state::SERVICE_NAME;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,96 +21,14 @@ const FORGOTTEN: Duration = Duration::from_secs(600);
 /// xdive can see a new chat on this computer a little before it connects.
 const NEW_FOR_MS: i64 = 120_000;
 
-/// Where a chat runs: what its connection says, and what this computer says about the programs around it.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Place {
-    /// The names its programs give its chat: `{"T3CODE_THREAD_ID": "…"}`.
-    names: HashMap<String, String>,
-    /// What its program calls itself: "claude-code", "codex-mcp-client".
-    program: Option<String>,
-    folder: Option<String>,
-    /// The programs it runs inside, nearest first.
-    inside: Vec<Program>,
-}
-
-impl Place {
-    /// `kind` is what its program calls itself. `mcp-stdio` is our own, before it knows whose it is.
-    fn said(kind: Option<&str>, names: Option<&Map<String, Value>>) -> Self {
-        let names = names.into_iter().flatten().filter_map(|(word, name)| Some((word.clone(), name.as_str()?.to_string())));
-        Self { names: names.collect(), program: kind.filter(|kind| *kind != "mcp-stdio").map(String::from), ..Self::default() }
-    }
-
-    /// Adds what this computer says. The names nearest to the chat count.
-    fn look(mut self, client: &str, rows: &[Value]) -> Self {
-        let words: Vec<&str> = rows.iter().flat_map(|row| texts(&row["session_env_keys"])).collect();
-        let Some((folder, family)) = around(client, &words) else { return self };
-        for (word, name) in family.iter().flat_map(|program| program.says.clone()) {
-            self.names.entry(word).or_insert(name);
-        }
-        self.folder = folder;
-        self.inside = family.into_iter().skip_while(is_ours).collect();
-        self
-    }
-
-    /// The app its window is in.
-    fn app(&self, rows: &[Value]) -> Option<&str> {
-        self.inside.iter().rev().find_map(|program| app_of(program, rows))
-    }
-
-    /// Did xdive start this AI itself? One that such an AI started for its own work is not meant.
-    fn started_here(&self, rows: &[Value]) -> (bool, Option<String>) {
-        let running = self.inside.iter().enumerate().find_map(|(at, program)| Some((at, crate::wake::started_here(program.pid)?)));
-        let Some((at, who)) = running else { return (false, None) };
-        let mut ais: Vec<Option<&str>> = self.inside[..=at].iter().map(|program| ai_of(program, rows)?["id"].as_str()).collect();
-        ais.dedup();
-        if ais.into_iter().flatten().count() < 2 { (true, who) } else { (false, None) }
-    }
-
-    /// Is this app still around it? Where nobody can tell, it is.
-    fn is_in(&self, row: &Value, rows: &[Value]) -> bool {
-        self.inside.is_empty() || self.inside.iter().any(|program| is_program(program, row) || is_app(program, row, rows))
-    }
-}
-
-/// Is this the program that connects an AI?
-fn is_ours(program: &Program) -> bool {
-    program.names[1] == SERVICE_NAME
-        || program.names[1] == "xdive-daemon" // OP-W5 compatibility for running MCP clients.
-}
-
-/// The folder a connection works in, and its programs: our own, the one that started it, and so on up. An AI that calls from its
-/// shell holds its connection itself (`by_hand.rs`).
-fn around(client: &str, words: &[&str]) -> Option<(Option<String>, Vec<Program>)> {
-    #[cfg(test)]
-    if let Some(told) = held(&tests::TOLD).get(client) {
-        return Some(told.clone());
-    }
-    let family = programs::family(crate::at_work::pid_of_client(client)?, words);
-    // Another program can have the number of one that ended.
-    let holder = family.first().filter(|holder| is_ours(holder) || still_runs(client))?;
-    Some((programs::folder(holder.pid), family))
-}
-
-/// The AI that runs a command: the nearest program around it that has a row, else the nearest that is no shell.
+/// A shell command belongs to its first non-shell parent.
 pub(crate) fn ai_around(command: u32) -> Option<Program> {
-    let (_, rows) = crate::wake::load_runtime_rules_and_catalog(None);
-    let around: Vec<Program> = programs::family(command, &[]).into_iter().skip(1).collect();
-    let has_a_row = around.iter().position(|program| known(program, &rows).is_some());
-    let at = has_a_row.or_else(|| around.iter().position(|program| !programs::is_shell(program)))?;
-    around.into_iter().nth(at)
+    programs::family(command, &[]).into_iter().skip(1).find(|p| !programs::is_shell(p))
 }
 
-/// The connection of the AI that runs this command. Its own program holds it, so it is the same with every command of its chat,
-/// and there is one for each chat of a program that holds many.
-pub(crate) fn connection_of_the_ai_around(command: u32, chat: &Value) -> Option<String> {
+pub(crate) fn connection_of_the_ai_around(command: u32) -> Option<String> {
     let ai = ai_around(command)?;
-    let chat = &crate::state::sha256_hex(chat.to_string().as_bytes())[..8];
-    Some(format!("mcp_rust_{:x}_{chat}_{}", programs::started_at(ai.pid)?, ai.pid))
-}
-
-/// An app that keeps the chats of other programs, such as T3 Code.
-fn is_host(row: &Value) -> bool {
-    row["keeps_chats_of_other_programs"] == true
+    Some(format!("mcp_rust_{:x}_shell_{}", programs::started_at(ai.pid)?, ai.pid))
 }
 
 fn texts(list: &Value) -> impl Iterator<Item = &str> {
@@ -127,109 +41,9 @@ fn key_in(row: &Value, name: &str) -> String {
 
 /// The lasting name of a chat of this app.
 pub(crate) fn name_of_chat(app: &str, chat: &str, rows: &[Value]) -> String {
-    key_in(row_of(app, rows).unwrap_or(&Value::Null), chat)
+    key_in(rows.iter().find(|r| r["id"] == app || texts(&r["aliases"]).any(|alias| alias == app)).unwrap_or(&Value::Null), chat)
 }
 
-/// The row of a program by what it calls itself. "codex-mcp-client" is Codex and "Visual Studio Code" is VS Code: the longest
-/// name in a row that it starts with wins, so "claude-ai" is not taken for Claude Code. "claude" fits two rows: the one that
-/// is called that wins over the one whose app has that name.
-fn row_of<'a>(name: &str, rows: &'a [Value]) -> Option<&'a Value> {
-    let plain = |s: &str| s.trim_end_matches(".app").to_lowercase().replace([' ', '_'], "-");
-    let name = plain(name);
-    let fits = |known: &str| {
-        let known = plain(known);
-        let rest = name.strip_prefix(known.as_str())?;
-        (!known.is_empty() && (rest.is_empty() || rest.starts_with('-'))).then_some(known.len())
-    };
-    let best = |row: &Value| {
-        let single = [&row["id"], &row["name"]].into_iter().filter_map(Value::as_str);
-        let called = single.chain(["aliases", "calls_itself"].into_iter().flat_map(|list| texts(&row[list]))).map(|name| (name, true));
-        called.chain(texts(&row["app_bundles"]).map(|app| (app, false))).filter_map(|(name, is_called)| Some((fits(name)?, is_called))).max()
-    };
-    rows.iter().filter_map(|row| Some((best(row)?, row))).max_by_key(|(fit, _)| *fit).map(|(_, row)| row)
-}
-
-/// Is this the program of that row, by its file?
-fn is_program(program: &Program, row: &Value) -> bool {
-    texts(&row["binaries"]).any(|name| program.names.iter().any(|n| n == name))
-}
-
-/// The row of an AI by the program that runs, not by the app around it.
-fn ai_of<'a>(program: &Program, rows: &'a [Value]) -> Option<&'a Value> {
-    rows.iter().find(|row| !is_host(row) && is_program(program, row))
-}
-
-fn is_named(app: &str, row: &Value) -> bool {
-    app.rsplit('/').next().is_some_and(|app| texts(&row["app_bundles"]).any(|name| name == app))
-}
-
-/// The app a program is. An AI that an app only brings along ("claude" inside T3 Code) is not that app.
-fn app_of<'a>(program: &'a Program, rows: &[Value]) -> Option<&'a str> {
-    let app = program.app.as_deref()?;
-    ai_of(program, rows).is_none_or(|row| is_named(app, row)).then_some(app)
-}
-
-fn is_app(program: &Program, row: &Value, rows: &[Value]) -> bool {
-    app_of(program, rows).is_some_and(|app| is_named(app, row))
-}
-
-/// The row of the AI that this program is, by its file or by its app.
-fn known<'a>(program: &Program, rows: &'a [Value]) -> Option<&'a Value> {
-    ai_of(program, rows).or_else(|| rows.iter().find(|row| !is_host(row) && is_app(program, row, rows)))
-}
-
-/// The row of the AI that talks here: the program that holds the connection, by its file, by what it calls itself or by its
-/// app. One with a name that no row knows is none of the AIs around it. One that hasn't said its name yet is the nearest.
-fn program_of<'a>(place: &Place, rows: &'a [Value]) -> Option<&'a Value> {
-    let holder = place.inside.first();
-    let named = place.program.as_deref();
-    holder
-        .and_then(|program| ai_of(program, rows))
-        .or_else(|| row_of(named?, rows).filter(|row| !is_host(row)))
-        .or_else(|| place.inside.iter().take(if named.is_some() { 1 } else { usize::MAX }).find_map(|program| known(program, rows)))
-}
-
-/// The lasting names of one chat, the one that lasts longest first, and the chat that started it, if one did.
-#[derive(Debug, Default, PartialEq)]
-struct Names {
-    own: Vec<String>,
-    started_in: Option<String>,
-}
-
-/// `chat_of(session)` is the chat that a host app keeps a program's session in, from the app's own store.
-fn names_of_chat(place: &Place, rows: &[Value], chat_of: &dyn Fn(&str) -> Option<String>) -> Names {
-    let said = |row: &Value| texts(&row["session_env_keys"]).find_map(|word| place.names.get(word));
-    let host = rows.iter().filter(|row| is_host(row)).find_map(|row| Some((row, key_in(row, said(row)?))));
-    let sessions: Vec<(&Value, &String)> = rows.iter().filter(|row| !is_host(row)).filter_map(|row| Some((row, said(row)?))).collect();
-    let program = program_of(place, rows);
-    // A session of another program was only handed down by the one that started this one.
-    let ours = match program {
-        Some(row) => sessions.iter().find(|(r, _)| r["id"] == row["id"]),
-        None => sessions.first().filter(|_| sessions.len() == 1 && place.program.is_none()),
-    };
-    let session = ours.map(|(row, name)| key_in(row, name));
-    if let Some(chat) = ours.and_then(|(_, name)| chat_of(name)) {
-        return Names { own: std::iter::once(chat).chain(session).collect(), started_in: None };
-    }
-    // The AIs around it, the nearest first, each run of the same one once. The first can be itself. Any other one started it.
-    let mut around: Vec<Option<&str>> = place.inside.iter().map(|program| ai_of(program, rows)?["id"].as_str()).collect();
-    around.dedup();
-    let mut around = around.into_iter().flatten().peekable();
-    around.next_if_eq(&program.and_then(|row| row["id"].as_str()).unwrap_or(""));
-    let an_ai_started_it = around.next().is_some();
-    // An app's name for its chat goes along to everything that is started in there, also to what stays when the chat is closed.
-    let app_is_gone = host.as_ref().is_some_and(|(row, _)| !place.is_in(row, rows));
-    let host = host.map(|(_, name)| name);
-    if an_ai_started_it || app_is_gone {
-        let outer = sessions.iter().find(|(r, _)| ours.is_none_or(|(o, _)| o["id"] != r["id"])).map(|(row, name)| key_in(row, name));
-        // A person's own app that was once opened from a chat is not that chat's helper.
-        let started_in = host.or(outer).filter(|_| an_ai_started_it || place.app(rows).is_none());
-        return Names { own: session.into_iter().collect(), started_in };
-    }
-    Names { own: host.into_iter().chain(session).collect(), started_in: None }
-}
-
-/// The names of a chat that is only seen at work: the one its host app gives it first, as for one that is connected.
 pub(crate) fn names_of_seen(id: &str, session: Option<&str>, source: &str, thread: Option<&str>) -> Vec<String> {
     // The work row of a host already names its thread, even before the first run has a session.
     let own = id.strip_prefix("session:").filter(|_| source == "t3-code");
@@ -251,13 +65,11 @@ struct Seat {
     who: PeerIdentity,
     /// The lasting names of its chat.
     own: Vec<String>,
-    said: Place,
+    title: Option<String>,
     /// The program that started the connection.
     holder: Option<u32>,
     /// What the rows of the list show of it.
     shows: Map<String, Value>,
-    /// Its first call will say which chat it is. Until then it is nobody's chat, and in no list.
-    waits: bool,
     left: Option<Instant>,
     /// xdive started its program. That one ends after each turn, and is started again when the person writes.
     we_run_it: bool,
@@ -281,8 +93,6 @@ pub struct Chats {
     /// Connections that are being looked up for the first time, and whether they called meanwhile. Nobody sees them before they
     /// have a name.
     coming: Mutex<HashMap<String, bool>>,
-    /// Held while a chat without a name gets its seat, or two that come at once would share one.
-    choosing: Mutex<()>,
     quiet_until: Mutex<Instant>,
     names_here: Mutex<Option<(Instant, Arc<NamesHere>)>>,
     /// The voices of each engine, and when it was asked last.
@@ -311,6 +121,18 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A pipe restart can resume a thread only under the same OS process lifetime.
+/// The socket verifies the caller PID. Never derive authority from the host's thread label.
+fn verified_thread(client: &str) -> Option<String> {
+    let mut parts = client.strip_prefix("mcp_rust_")?.split('_');
+    let (_, "channel", label, pid, None) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()) else { return None };
+    if label.len() != 64 || !label.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let pid = pid.parse().ok()?;
+    if programs::file(pid)?.canonicalize().ok()? != std::env::current_exe().ok()?.canonicalize().ok()? { return None; }
+    let parent = programs::parent(pid)?;
+    Some(format!("pipe:{parent}:{}:{label}", programs::started_at(parent)?))
+}
+
 fn connection(client: &str) -> &str {
     client.split('#').next().unwrap_or(client)
 }
@@ -331,14 +153,11 @@ fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or("")
 }
 
-/// The program an AI is in and the title of its chat, as words; empty when nobody knows.
-pub(crate) fn program_and_chat(row: &Value, programs: &[Value]) -> (String, String) {
-    let program = row_of(text(row, "harness_id"), programs).map(|row| text(row, "name").to_string()).unwrap_or_default();
-    let title: String = text(row, "session_title").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
-    (program, title)
+pub(crate) fn chat_title(row: &Value) -> String {
+    text(row, "session_title").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect()
 }
 
-/// "Juno, in T3 Code, in the chat “Fix the menu”": enough to tell one AI from every other.
+/// "Juno, in the chat “Fix the menu”": enough to tell one AI from every other.
 pub(crate) fn introduced(name: &str, program: &str, chat: &str) -> String {
     let program = if program.is_empty() { String::new() } else { format!(", in {program}") };
     let chat = if chat.is_empty() { String::new() } else { format!(", in the chat “{chat}”") };
@@ -365,28 +184,13 @@ pub fn hears(row: &Value) -> bool {
     row["only_seen"] != true && row["can_hear"] != false
 }
 
-/// Who is here, as an AI reads it: itself, then a line for each one that has a name, those at work first. `doing` says what each
-/// one is at (`at_work.rs`).
-fn in_words(rows: &[Value], doing: &[Value], programs: &[Value], asks: Option<&str>) -> String {
-    let is = |a: &Value, b: &Value| !a.is_null() && a == b;
-    let at = |row: &Value| {
-        let pids = texts(&row["connections"]).filter_map(crate::at_work::pid_of_client).map(|pid| json!(pid)).collect::<Vec<_>>();
-        doing.iter().find(|ai| ["id", "session"].iter().any(|name| is(&ai[*name], &row["thread_id"]) || is(&ai[*name], &row["session_id"])) || pids.contains(&ai["pid"]))
-    };
-    let who = |row: &Value| {
-        let (program, chat) = program_and_chat(row, programs);
-        introduced(text(row, "name"), &program, &chat)
-    };
+/// The participant's own label, title and current activity, without guessing from a shared process.
+fn in_words(rows: &[Value], asks: Option<&str>) -> String {
+    let who = |row: &Value| introduced(text(row, "name"), "", &chat_title(row));
     let me = asks.and_then(|client| who_is(rows, client)).filter(|row| !text(row, "name").is_empty());
     let mut others: Vec<(bool, bool, String)> = Vec::new();
     for row in rows.iter().filter(|row| !text(row, "name").is_empty() && me.is_none_or(|me| me["id"] != row["id"])) {
-        let ai = at(row);
-        let does = match ai.map(|ai| text(ai, "state")) {
-            Some("working") => ai.map(|ai| text(ai, "say").to_string()),
-            Some("needs-you") => Some("Waits for the person".to_string()),
-            Some("failed") => Some("Got stuck".to_string()),
-            _ => None,
-        };
+        let does = row["working_on"].as_str().filter(|s| !s.trim().is_empty()).map(String::from);
         let hears = hears(row);
         let line = format!("{}: {}.{}", who(row), does.as_deref().unwrap_or("Not at work now"), if hears { " Hears you now." } else { "" });
         others.push((does.is_none(), !hears, line));
@@ -403,7 +207,6 @@ impl Chats {
         Self {
             seats: Mutex::default(),
             coming: Mutex::default(),
-            choosing: Mutex::default(),
             quiet_until: Mutex::new(Instant::now() + EVERYBODY_COMES_BACK),
             names_here: Mutex::default(),
             voices: Mutex::default(),
@@ -507,7 +310,7 @@ impl Chats {
             // Nobody asked for a long time: that one is no news any more.
             let is_news = seat.left.is_some_and(|at| at.elapsed() < NEVER_LEFT * 2);
             let key = &seat.who.canonical_key;
-            if is_news && !seat.waits && !here.contains(key) && !left.contains(key) {
+            if is_news && !here.contains(key) && !left.contains(key) {
                 left.push(key.clone());
             }
         }
@@ -538,111 +341,29 @@ impl Chats {
         Arc::clone(&kept.insert((Instant::now(), Arc::new(ask()))).1)
     }
 
-    /// The first free seat of its program in its folder, for a chat that has no name yet: so it is somebody again next time,
-    /// and two at once are two. `seated` are the connections that ever had one. Those that still run keep theirs, also while
-    /// xdive starts again. Some apps start us twice, so two connections of one program are one, unless `tells`: then its calls
-    /// will say which chat each one is.
-    fn free_seat(&self, client: &str, place: &Place, kind: &str, tells: bool, seated: &[(String, String)]) -> String {
-        let holder = place.inside.first().map(|program| program.pid);
-        let seats = held(&self.seats);
-        let runs = |id: &str| seats.get(id).is_some_and(|seat| seat.left.is_none()) || still_runs(id);
-        let others: Vec<(&str, &str)> = seated.iter().filter_map(|(id, seat)| Some((id.strip_prefix("client:")?, seat.as_str()))).filter(|(id, _)| *id != client && runs(id)).collect();
-        let twice = others.iter().find(|(id, _)| !tells && holder.is_some() && seats.get(*id).is_some_and(|seat| seat.holder == holder));
-        if let Some((_, seat)) = twice {
-            return seat.to_string();
-        }
-        (1..).map(|n| format!("{kind}{n}")).find(|key| !others.iter().any(|(_, taken)| taken == key)).expect("there is always a next number")
-    }
 }
 
 impl ServiceState {
-    /// Gives a connection the lasting identity of its chat: when it connects, and when it says more about itself.
     pub(crate) fn seat_chat(&self, client: &str, kind: Option<&str>, names: Option<&Map<String, Value>>, chosen: Option<&str>) {
         let client = connection(client);
-        let mut said = Place::said(kind, names);
-        // Again when it said more in the meantime.
-        while !self.seat_chat_once(client, &mut said, chosen) {}
-    }
-
-    fn seat_chat_once(&self, client: &str, said: &mut Place, chosen: Option<&str>) -> bool {
         let before = self.chats().seat(client);
+        let title = names.and_then(|m| m.get("title")?.as_str()).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>()).filter(|s| !s.is_empty());
         if let Some(seat) = &before {
-            // What it said before still holds.
-            said.program = said.program.take().or(seat.said.program.clone());
-            for (word, name) in &seat.said.names {
-                said.names.entry(word.clone()).or_insert_with(|| name.clone());
-            }
-            if seat.said == *said && !seat.waits && chosen.is_none_or(|name| name == seat.who.call_name) {
-                return true;
+            if title.as_ref().is_none_or(|t| Some(t) == seat.title.as_ref()) && chosen.is_none_or(|n| n == seat.who.call_name) {
+                return;
             }
         }
-        let (_, rows) = crate::wake::load_runtime_rules_and_catalog(None);
-        let place = said.clone().look(client, &rows);
-        self.seat_chat_at(client, before, said.clone(), place, &rows, chosen)
-    }
-
-    /// Nobody says goodbye over the web address, so somebody new can sit where this connection sat. Then it gets a seat of its own.
-    pub(crate) fn leave_a_taken_seat(&self, client: &str) {
+        let pid = crate::at_work::pid_of_client(client);
+        let holder = pid.and_then(programs::parent);
+        #[cfg(test)]
+        let holder = held(&tests::HOLDERS).get(client).copied().or(holder);
+        let launched = holder.and_then(crate::wake::started_here);
         let this = format!("client:{client}");
-        let Some(seat) = self.identities().resolve_alias(&this).filter(|key| key.starts_with("seat:")) else { return };
-        let mut seats = held(&self.chats().seats);
-        if seats.iter().any(|(id, one)| id != client && one.left.is_none() && one.who.canonical_key == seat) {
-            seats.remove(client);
-            self.identities().forget_alias(&this);
-        }
-    }
-
-    /// An app can write down after a chat connected that the chat is one of its own.
-    pub(crate) fn find_the_apps_they_are_in(&self) {
-        let titles = self.title_resolver();
-        let not_in_one: Vec<(String, Seat)> = held(&self.chats().seats).iter().filter(|(_, seat)| seat.shows["thread_id"].is_null() && seat.is_here()).map(|(client, seat)| (client.clone(), seat.clone())).collect();
-        let is_late = |seat: &Seat| seat.own.iter().any(|name| titles.t3_thread_id_for(name).is_some());
-        let late: Vec<(String, Seat)> = not_in_one.into_iter().filter(|(_, seat)| is_late(seat)).collect();
-        if late.is_empty() {
-            return;
-        }
-        let (_, rows) = crate::wake::load_runtime_rules_and_catalog(None);
-        for (client, seat) in late {
-            let said = seat.said.clone();
-            let place = said.clone().look(&client, &rows);
-            self.seat_chat_at(&client, Some(seat), said, place, &rows, None);
-        }
-    }
-
-    /// False when the connection said something else while this was looked up. Then nothing is kept.
-    fn seat_chat_at(&self, client: &str, before: Option<Seat>, said: Place, place: Place, rows: &[Value], chosen: Option<&str>) -> bool {
-        let titles = self.title_resolver();
-        let chat_of = |session: &str| titles.t3_thread_id_for(session).map(|id| format!("t3:{id}"));
-        let Names { mut own, started_in } = names_of_chat(&place, rows, &chat_of);
-        let program = program_of(&place, rows);
-        let id = |row: Option<&Value>| row.and_then(|row| row["id"].as_str()).map(String::from);
-        let tells = program.is_some_and(|row| row["session_call_keys"].is_object());
-        let (started, owner) = place.started_here(rows);
-        if let Some(key) = owner {
-            own.insert(0, key);
-        }
-        let choosing = own.is_empty().then(|| held(&self.chats().choosing));
-        if own.is_empty() {
-            let this = format!("client:{client}");
-            // A connection lives on while xdive starts again, and is who it was.
-            if let Some(key) = self.identities().resolve_alias(&this) {
-                own.push(key);
-            } else if crate::at_work::pid_of_client(client).is_some() || crate::mcp_web::is_one(client) {
-                let name = id(program).or_else(|| place.program.clone()).unwrap_or_else(|| "ai".to_string());
-                let kind = format!("seat:{name}:{}:", crate::identities::avatar_seed_for(place.folder.as_deref().unwrap_or("")));
-                own.push(self.chats().free_seat(client, &place, &kind, tells, &self.identities().connections_at(&kind)));
-            }
-            if own.first() != Some(&this) {
-                own.push(this);
-            }
-            // The app can know the chat by the name it had before.
-            if let Some(chat) = own.iter().find_map(|name| chat_of(name)) {
-                own.insert(0, chat);
-            }
-        }
-        let waits = tells && before.is_none() && own[0].starts_with("seat:");
+        let key = self.identities().resolve_alias(&this).or_else(|| launched.clone().flatten())
+            .or_else(|| verified_thread(client)).unwrap_or_else(|| format!("chat:{client}"));
+        let own = if key == this { vec![key] } else { vec![key, this] };
         let here: HashSet<String> = self.connected_chats().into_iter().map(|(id, _)| id).collect();
-        let maker = program.and_then(|row| row["provider"].as_str()).map(String::from).or_else(|| place.program.clone());
+        let maker = kind.map(String::from);
         let known = self.names_here();
         let who = self.identities().identity_of_chat(
             &own,
@@ -650,7 +371,7 @@ impl ServiceState {
             ResolveIdentityReq {
                 provider: maker.clone(),
                 explicit_name: chosen.map(String::from),
-                session_title: titles.lookup_title(None, None, Some(&place.names)).map(|title| title.title),
+                session_title: title.clone(),
                 favorites: known.0.clone(),
                 people: known.1.clone(),
                 live_keys: here.iter().filter_map(|id| self.chats().key_of(id)).chain(self.all_who_stay()).collect(),
@@ -661,32 +382,19 @@ impl ServiceState {
             Ok(who) => who,
             Err(problem) => {
                 eprintln!("xdive-service: no name for {client}: {problem}");
-                return true;
+                return;
             }
         };
         let key = who.canonical_key.clone();
-        let host = rows.iter().filter(|row| is_host(row)).find_map(|row| {
-            let kept = key_in(row, "");
-            own.iter().find_map(|name| Some((row, name.strip_prefix(&kept)?)))
-        });
-        let started_in = self.starter_of(&own, started_in, &key);
+        let title = title.or_else(|| who.last_session_title.clone());
         let shows = Map::from_iter([
-            ("harness_id".to_string(), json!(id(host.map(|(row, _)| row).or(program)))),
-            ("program".to_string(), json!(id(program))),
-            ("provider".to_string(), json!(maker)),
-            ("app".to_string(), json!(place.app(rows))),
-            ("cwd".to_string(), json!(place.folder)),
-            ("thread_id".to_string(), json!(host.map(|(_, name)| name))),
-            ("parent".to_string(), json!(started_in)),
+            ("session_title".to_string(), json!(title)),
+            ("cwd".to_string(), json!(pid.and_then(programs::folder))),
         ]);
-        let holder = place.inside.first().map(|program| program.pid);
-        let we_run_it = started || before.as_ref().is_some_and(|seat| seat.we_run_it);
+        let we_run_it = launched.is_some() || before.as_ref().is_some_and(|seat| seat.we_run_it);
         let is_new_here = {
             let mut seats = held(&self.chats().seats);
             let now = seats.get(client);
-            if now.map(|seat| &seat.said) != before.as_ref().map(|seat| &seat.said) {
-                return false;
-            }
             // It may have left by now, and may have been given a name since it was looked up.
             let (left, spoke_ms) = now.map_or((None, 0), |seat| (seat.left, seat.spoke_ms));
             let who = self.identities().get_identity(&key).unwrap_or_else(|| who.clone());
@@ -696,17 +404,11 @@ impl ServiceState {
                     seat.who = who.clone();
                 }
             }
-            let was_nobody = before.as_ref().is_none_or(|seat| seat.waits);
-            let is_new = was_nobody && !waits && here.contains(client) && !seats.values().any(|seat| seat.who.canonical_key == key && !seat.waits && seat.is_here());
+            let is_new = before.is_none() && here.contains(client) && !seats.values().any(|seat| seat.who.canonical_key == key && seat.is_here());
             seats.retain(|_, seat| seat.left.is_none_or(|at| at.elapsed() < FORGOTTEN));
-            seats.insert(client.to_string(), Seat { who: who.clone(), own, said, holder, shows, waits, left, we_run_it, spoke_ms, is_told: false });
+            seats.insert(client.to_string(), Seat { who: who.clone(), own, title, holder, shows, left, we_run_it, spoke_ms, is_told: false });
             is_new
         };
-        drop(choosing);
-        if let Some(seat) = before.as_ref().map(|seat| &seat.who.canonical_key).filter(|was| was.starts_with("seat:") && **was != key) {
-            self.lists_follow(seat, &key);
-            self.tours_follow(seat, &key);
-        }
         self.call_them_by_name();
         // One that stays never left.
         if is_new_here && Instant::now() > *held(&self.chats().quiet_until) && self.who_stays(&key).is_none() {
@@ -717,7 +419,6 @@ impl ServiceState {
                 self.broadcast_ws(&json!({ "type": JOINED, "actor": actor.take(), "first_time": is_new }));
             }
         }
-        true
     }
 
     /// The voices an engine offers, as far as they're known. Now and then it's asked again on a thread of its own, so nobody waits for that
@@ -803,15 +504,8 @@ impl ServiceState {
     }
 
     pub(crate) fn who_is_here(&self, asks: Option<&str>) -> String {
-        let (_, programs) = crate::wake::load_runtime_rules_and_catalog(None);
         let listed = self.list_actors(None);
-        in_words(listed["actors"].as_array().map_or(&[], Vec::as_slice), &self.ais_at_work(), &programs, asks)
-    }
-
-    /// The chat that started this one, by the key it goes by now. An app can write it down after the chat came.
-    fn starter_of(&self, own: &[String], started_in: Option<String>, key: &str) -> Option<String> {
-        let name = started_in.or_else(|| own.iter().find_map(|name| self.title_resolver().started_in(name)))?;
-        Some(self.identities().resolve_alias(&name).unwrap_or(name)).filter(|name| name != key)
+        in_words(listed["actors"].as_array().map_or(&[], Vec::as_slice), asks)
     }
 
     /// One row for each chat, with the name and the face of its lasting identity, the app it runs in, the AI that
@@ -822,24 +516,16 @@ impl ServiceState {
         for mut row in rows {
             let id = text(&row, "id").to_string();
             let seat = self.chats().seat(&id);
-            if seat.as_ref().map_or_else(|| held(&self.chats().coming).contains_key(connection(&id)), |seat| seat.waits) {
+            if seat.is_none() && held(&self.chats().coming).contains_key(connection(&id)) {
                 continue;
             }
-            let mut names: Vec<String> = ["canonical_key", "id", "session_id"].iter().map(|field| text(&row, field).to_string()).collect();
-            if let Some(Seat { who, own, shows, .. }) = seat {
-                let key = who.canonical_key.clone();
+            let names: Vec<String> = ["canonical_key", "id", "session_id"].iter().map(|field| text(&row, field).to_string()).collect();
+            if let Some(Seat { who, shows, .. }) = seat {
                 is_who(&mut row, who);
                 for (field, value) in shows.into_iter().filter(|(_, value)| !value.is_null()) {
                     row[field] = value;
                 }
-                if row["parent"].is_null() {
-                    row["parent"] = json!(self.starter_of(&own, None, &key));
-                }
-                row["model_provider"] = json!(own.iter().find_map(|name| self.title_resolver().model_provider_of(name)));
-                names = own;
-            }
-            // Said only when it is known: without the field, nobody can tell.
-            if let Some(at_work) = names.iter().find_map(|name| self.title_resolver().at_work(name)) {
+            } else if let Some(at_work) = names.iter().find_map(|name| self.title_resolver().at_work(name)) {
                 row["at_work"] = json!(at_work);
             }
             row["connections"] = json!([id]);
@@ -857,7 +543,7 @@ impl ServiceState {
         for (id, seat) in held(&self.chats().seats).iter() {
             let key = &seat.who.canonical_key;
             let is_only_a_name = crate::within::is_one(id) || seat.left.is_some_and(|when| when.elapsed() < FORGOTTEN);
-            if seat.waits || key.starts_with("seat:") || !is_only_a_name {
+            if key.starts_with("seat:") || !is_only_a_name {
                 continue;
             }
             if let Some(&i) = at.get(key) {
@@ -919,109 +605,7 @@ mod tests {
     use crate::state::ServiceConfig;
     use std::sync::LazyLock;
 
-    /// What this computer says about the made-up connections of these tests.
-    pub static TOLD: LazyLock<Mutex<HashMap<String, (Option<String>, Vec<Program>)>>> = LazyLock::new(Mutex::default);
-
-    fn rows() -> Vec<Value> {
-        crate::wake::load_runtime_rules_and_catalog(None).1
-    }
-
-    /// Programs nearest first, as "name" or "name in App.app".
-    fn place(names: Value, kind: &str, inside: &[&str]) -> Place {
-        let program = |(n, words): (usize, &&str)| {
-            let (name, app) = words.split_once(" in ").map_or((*words, None), |(name, app)| (name, Some(format!("/Applications/{app}"))));
-            Program { pid: 100 + n as u32, names: [name.to_string(), name.to_string()], app, ..Default::default() }
-        };
-        Place { inside: inside.iter().enumerate().map(program).collect(), ..Place::said(Some(kind), names.as_object()) }
-    }
-
-    fn own(place: &Place, store: &[(&str, &str)]) -> Names {
-        names_of_chat(place, &rows(), &|session| store.iter().find(|(s, _)| *s == session).map(|(_, chat)| chat.to_string()))
-    }
-
-    const T3: &str = "T3 Code (Nightly) in T3 Code (Nightly).app";
-
-    #[test]
-    fn a_program_is_known_by_what_it_calls_itself_or_by_what_runs() {
-        for (says, id) in [
-            ("claude-code", "claude-code"),
-            ("claude", "claude-code"),
-            ("codex-mcp-client", "codex"),
-            ("cursor-vscode", "cursor"),
-            ("Visual Studio Code", "vscode"),
-            ("claude-ai", "claude-desktop"),
-            ("gemini-cli-mcp-client", "gemini-cli"),
-            ("opencode", "opencode"),
-        ] {
-            assert_eq!(row_of(says, &rows()).map(|r| r["id"].clone()), Some(json!(id)), "{says}");
-        }
-        for says in ["", "codexy", "something-new"] {
-            assert_eq!(row_of(says, &rows()), None, "{says}");
-        }
-        for (inside, id) in [
-            (&["claude", "zsh", "login", "Terminal in Terminal.app"][..], Some("claude-code")),
-            (&["Claude in Claude.app"], Some("claude-desktop")),
-            (&["claude", "Claude in Claude.app"], Some("claude-code")),
-            (&["Cursor Helper (Plugin) in Cursor.app", "Cursor in Cursor.app"], Some("cursor")),
-            (&["agy", T3], Some("antigravity")),
-            (&["zed in Zed.app"], Some("zed-acp")),
-            (&["node", T3], None),
-        ] {
-            assert_eq!(program_of(&place(json!({}), "mcp-stdio", inside), &rows()).and_then(|r| r["id"].as_str()), id, "{inside:?}");
-        }
-    }
-
-    #[test]
-    fn a_chat_in_a_host_app_is_that_chat_whatever_session_it_runs() {
-        let names = |session| place(json!({ "T3CODE_THREAD_ID": "thread-1", "CLAUDE_CODE_SESSION_ID": session }), "claude-code", &["claude", T3, T3]);
-        assert_eq!(own(&names("s1"), &[]).own, ["t3:thread-1", "session:s1"]);
-        assert_eq!(own(&names("s2"), &[]).own[0], "t3:thread-1");
-        // Codex runs all its chats in one program, so only the app's own store says which chat a session is.
-        let codex = place(json!({ "CODEX_SESSION_ID": "s3" }), "codex-mcp-client", &["codex", T3]);
-        assert_eq!(own(&codex, &[("s3", "t3:thread-9")]).own, ["t3:thread-9", "session:s3"]);
-    }
-
-    #[test]
-    fn an_ai_that_another_ai_started_is_somebody_else() {
-        // Codex started by the Claude in a T3 chat: every name but its own was handed down.
-        let names = json!({ "T3CODE_THREAD_ID": "thread-1", "CLAUDE_CODE_SESSION_ID": "s1" });
-        let codex = place(names, "codex-mcp-client", &["codex", "zsh", "claude", T3]);
-        assert_eq!(own(&codex, &[("s1", "t3:thread-1")]), Names { own: vec![], started_in: Some("t3:thread-1".into()) });
-        // The same program inside itself replaces the session but keeps the app's name.
-        let names = json!({ "T3CODE_THREAD_ID": "thread-1", "CLAUDE_CODE_SESSION_ID": "s2" });
-        let claude = place(names, "claude-code", &["claude", "zsh", "claude", T3]);
-        assert_eq!(own(&claude, &[("s1", "t3:thread-1")]), Names { own: vec!["session:s2".into()], started_in: Some("t3:thread-1".into()) });
-        // One that the chat's AI runs and that no row knows, such as a script that calls itself "mcp".
-        let names = json!({ "T3CODE_THREAD_ID": "thread-1", "CLAUDE_CODE_SESSION_ID": "s1" });
-        for (kind, holder) in [("mcp", "python3"), ("kimi-cli", "kimi")] {
-            let new = place(names.clone(), kind, &[holder, "zsh", "claude", T3]);
-            assert_eq!(own(&new, &[("s1", "t3:thread-1")]), Names { own: vec![], started_in: Some("t3:thread-1".into()) }, "{kind}");
-            let in_the_app = place(json!({ "T3CODE_THREAD_ID": "thread-2" }), kind, &[holder, T3]);
-            assert_eq!(own(&in_the_app, &[]).own, ["t3:thread-2"], "{kind}");
-        }
-        // A program that starts itself again is still one.
-        let twice = place(json!({ "CLAUDE_CODE_SESSION_ID": "s4" }), "claude-code", &["claude", "claude", "zsh"]);
-        assert_eq!(own(&twice, &[]), Names { own: vec!["session:s4".into()], started_in: None });
-    }
-
-    #[test]
-    fn an_ai_that_outlives_the_chat_it_was_started_in_is_somebody_else() {
-        // `nohup claude -p … &`, or in tmux: the app is gone from around it, but its name for the chat was handed down.
-        let names = json!({ "T3CODE_THREAD_ID": "thread-1", "CLAUDE_CODE_SESSION_ID": "s2" });
-        let bundled = "claude in T3 Code (Nightly).app";
-        for inside in [&["claude"][..], &["claude", "zsh", "tmux"], &[bundled]] {
-            let alone = place(names.clone(), "claude-code", inside);
-            assert_eq!(own(&alone, &[]), Names { own: vec!["session:s2".into()], started_in: Some("t3:thread-1".into()) }, "{inside:?}");
-            assert_eq!(alone.app(&rows()), None, "the app that brings its program along is not around it");
-        }
-        let codex = place(names.clone(), "codex-mcp-client", &["codex"]);
-        assert_eq!(own(&codex, &[]), Names { own: vec![], started_in: Some("t3:thread-1".into()) });
-        // An app of the person's own, opened from a chat once, is nobody's helper.
-        let cursor = place(names.clone(), "cursor-vscode", &["Cursor Helper (Plugin) in Cursor.app", "Cursor in Cursor.app"]);
-        assert_eq!(own(&cursor, &[]), Names::default());
-        // Where this computer says nothing about the programs, the names are all there is.
-        assert_eq!(own(&place(names, "claude-code", &[]), &[]).own, ["t3:thread-1", "session:s2"]);
-    }
+    pub static HOLDERS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Mutex::default);
 
     fn state(name: &str) -> ServiceState {
         let dir = std::env::temp_dir().join(format!("xdive-chats-{name}-{}-{}", std::process::id(), now_unix_ms()));
@@ -1034,6 +618,15 @@ mod tests {
     }
 
     fn connect(state: &ServiceState, client: &str, req: Value) {
+        // Tests of saved contacts supply the verified binding explicitly, independently of display metadata.
+        if let Some(keys) = req["fixture_keys"].as_array() {
+            let mut own: Vec<_> = keys.iter().map(|s| s.as_str().unwrap().to_string()).collect();
+            own.push(format!("client:{client}"));
+            state.identities().identity_of_chat(&own, None, ResolveIdentityReq {
+                live_keys: list(state).iter().filter_map(|r| r["canonical_key"].as_str().map(String::from)).collect(),
+                ..Default::default()
+            }).unwrap();
+        }
         state.register_present(client, req.as_object().unwrap()).unwrap();
     }
 
@@ -1047,7 +640,7 @@ mod tests {
     }
 
     fn t3(thread: &str, session: &str) -> Value {
-        json!({ "kind": "claude-code", "where": { "T3CODE_THREAD_ID": thread, "CLAUDE_CODE_SESSION_ID": session } })
+        json!({ "fixture_keys": [format!("t3:{thread}"), format!("session:{session}")], "kind": "test", "where": { "title": thread, "T3CODE_THREAD_ID": thread, "CLAUDE_CODE_SESSION_ID": session } })
     }
 
     #[test]
@@ -1055,9 +648,8 @@ mod tests {
         let state = state("own-names");
         // Codex, started by the Claude in a T3 chat, brings the names of both along.
         let client = "mcp_rust_1f_900841";
-        held(&TOLD).insert(client.to_string(), (Some("/a".into()), place(json!({}), "codex-mcp-client", &["codex", "claude", T3]).inside));
         connect(&state, client, json!({ "kind": "codex-mcp-client", "where": { "T3CODE_THREAD_ID": "thread-1", "CLAUDE_CODE_SESSION_ID": "s1", "CODEX_SESSION_ID": "s3" } }));
-        assert_eq!(state.chats().own_names(client), Some(vec!["s3".to_string()]));
+        assert_eq!(state.chats().key_of(client), Some(format!("chat:{client}")));
         assert_eq!(state.chats().own_names("nobody"), None);
     }
 
@@ -1071,8 +663,8 @@ mod tests {
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[0]["connections"].as_array().unwrap().len(), 2);
         assert_eq!(rows[0]["id"], "mcp_rust_1b_900502");
-        assert_eq!((&rows[0]["harness_id"], &rows[0]["program"], &rows[0]["provider"]), (&json!("t3-code"), &json!("claude-code"), &json!("claude")));
-        assert_eq!(rows[0]["thread_id"], "thread-1");
+        assert!(rows[0]["program"].is_null());
+        assert_eq!(rows[0]["session_title"], "thread-1");
         let names: HashSet<&str> = rows.iter().map(|r| text(r, "name")).collect();
         assert!(names.len() == 2 && names.iter().all(|n| !n.is_empty() && !n.contains('_')), "{names:?}");
         assert_eq!(state.whoami("mcp_rust_1a_900501")["name"], rows[0]["name"], "it can tell the person its own name");
@@ -1100,7 +692,7 @@ mod tests {
             if let Some(name) = person {
                 state.profile_stateful_op("create", json!({ "name": format!("{name} Rivera") }).as_object().unwrap(), Some("human")).unwrap();
             }
-            connect(&state, "mcp_rust_1a_900501", t3("thread-1", "s1"));
+            connect(&state, "mcp_rust_1a_900501", json!({}));
             list(&state)[0]["name"].as_str().unwrap().to_string()
         };
         let name = first(None);
@@ -1110,28 +702,26 @@ mod tests {
 
     #[test]
     fn an_ai_reads_who_is_here_in_words() {
-        let programs = [json!({ "id": "t3-code", "name": "T3 Code" })];
         let rows = [
             json!({ "id": "c1", "connections": ["c1", "c1b"], "name": "Juno", "harness_id": "t3-code", "session_title": "Fix\n the  menu", "can_hear": true }),
             json!({ "id": "c2", "connections": ["c2"], "name": "Colin", "harness_id": "one-nobody-knows", "only_seen": true }),
             json!({ "id": "c3", "connections": ["c3"], "name": null, "can_hear": true }),
-            json!({ "id": "mcp_rust_1_77", "connections": ["mcp_rust_1_77"], "name": "Vupas", "harness_id": "t3-code", "can_hear": true }),
-            json!({ "id": "c4", "connections": ["c4"], "name": "Beth", "session_id": "s4", "can_hear": false }),
+            json!({ "id": "mcp_rust_1_77", "connections": ["mcp_rust_1_77"], "name": "Vupas", "working_on": "Editing code", "can_hear": true }),
+            json!({ "id": "c4", "connections": ["c4"], "name": "Beth", "working_on": "Waits for the person", "can_hear": false }),
         ];
-        let doing = [json!({ "id": "t9", "pid": 77, "state": "working", "say": "Editing code" }), json!({ "id": "t4", "session": "s4", "pid": null, "state": "needs-you", "say": "Needs you" })];
-        let juno = "You are Juno, in T3 Code, in the chat “Fix the menu”.";
-        let others = "Vupas, in T3 Code: Editing code. Hears you now.\nBeth: Waits for the person.\nColin: Not at work now.";
-        assert_eq!(in_words(&rows, &doing, &programs, Some("c1b")), format!("{juno}\n{others}"));
-        assert_eq!(in_words(&rows[..1], &doing, &programs, Some("c1")), format!("{juno}\nNobody else is here."));
-        assert_eq!(in_words(&[], &doing, &programs, Some("c1")), "Nobody else is here.");
+        let juno = "You are Juno, in the chat “Fix the menu”.";
+        let others = "Vupas: Editing code. Hears you now.\nBeth: Waits for the person.\nColin: Not at work now.";
+        assert_eq!(in_words(&rows, Some("c1b")), format!("{juno}\n{others}"));
+        assert_eq!(in_words(&rows[..1], Some("c1")), format!("{juno}\nNobody else is here."));
+        assert_eq!(in_words(&[], Some("c1")), "Nobody else is here.");
 
         let state = state("words");
         connect(&state, "mcp_rust_1a_900501", t3("thread-1", "s1"));
         connect(&state, "mcp_rust_1c_900503", t3("thread-2", "s2"));
         let ask = |op: &str, ask: Value| crate::socket::dispatch_op(&state, op, ask.as_object().unwrap(), Some("mcp_rust_1a_900501"), None).unwrap();
-        let other = list(&state).into_iter().find(|row| row["thread_id"] == "thread-2").unwrap();
+        let other = list(&state).into_iter().find(|row| row["session_title"] == "thread-2").unwrap();
         let (said, name) = (ask("actors", json!({ "in_words": true })), text(&other, "name"));
-        assert!(said.as_str().is_some_and(|said| said.starts_with("You are ") && said.contains(&format!("\n{name}, in T3 Code"))), "{said}");
+        assert!(said.as_str().is_some_and(|said| said.starts_with("You are ") && said.contains(&format!("\n{name}, in the chat “thread-2”"))), "{said}");
         assert!(ask("actors", json!({}))["actors"].is_array(), "a program still gets the whole list");
         ask("actor_steer", json!({ "text": "hello there", "targeted_actor_ids": [name], "invoke_bridge": false }));
         assert!(state.hear_line(None, Some("mcp_rust_1a_900501"), Duration::ZERO, || false).is_none(), "not for the one that said it");
@@ -1180,20 +770,20 @@ mod tests {
         let worn = |state: &ServiceState| {
             let rows = list(state);
             threads.map(|thread| {
-                let row = rows.iter().find(|row| row["thread_id"] == thread && row["present"] == 1).unwrap_or_else(|| panic!("{thread} in {rows:?}"));
+                let row = rows.iter().find(|row| row["session_title"] == thread && row["present"] == 1).unwrap_or_else(|| panic!("{thread} in {rows:?}"));
                 text(row, "character").to_string()
             })
         };
         come(&state, 1);
         assert!(list(&state).iter().all(|row| row.get("character").is_none()), "nobody has one until it is chosen");
-        let before: HashMap<String, Value> = list(&state).iter().map(|row| (text(row, "thread_id").to_string(), row["name"].clone())).collect();
+        let before: HashMap<String, Value> = list(&state).iter().map(|row| (text(row, "session_title").to_string(), row["name"].clone())).collect();
         for (thread, set) in threads.iter().zip(sets) {
             let rows = list(&state);
-            let key = text(rows.iter().find(|row| row["thread_id"] == *thread).unwrap(), "canonical_key");
+            let key = text(rows.iter().find(|row| row["session_title"] == *thread).unwrap(), "canonical_key");
             assert_eq!(give(&state, key, set, true)["character"], set);
         }
         assert_eq!(worn(&state), sets);
-        assert!(list(&state).iter().all(|row| before[text(row, "thread_id")] == row["name"] && row["named_by_you"] == false), "a face renames nobody");
+        assert!(list(&state).iter().all(|row| before[text(row, "session_title")] == row["name"] && row["named_by_you"] == false), "a face renames nobody");
 
         for (n, _) in threads.iter().enumerate() {
             state.release_present(&format!("mcp_rust_1{n}_90100{n}"));
@@ -1258,7 +848,7 @@ mod tests {
         let ask = json!({ "actor_id": "mcp_rust_1b_900502" });
         state.kick_actor(ask.as_object().unwrap());
         let left = list(&state);
-        assert_eq!((left.len(), &left[0]["thread_id"]), (1, &json!("thread-2")));
+        assert_eq!((left.len(), &left[0]["session_title"]), (1, &json!("thread-2")));
         state.unkick_actor(ask.as_object().unwrap());
         connect(&state, "mcp_rust_1d_900504", t3("thread-1", "s1"));
         assert_eq!(list(&state).len(), 2);
@@ -1271,9 +861,8 @@ mod tests {
     }
 
     fn runs(client: &str, kind: &str, holder: u32) {
-        let mut inside = place(json!({}), kind, &[SERVICE_NAME, "something"]).inside;
-        inside[1].pid = holder;
-        held(&TOLD).insert(client.to_string(), (Some("/a".into()), inside));
+        let _ = kind;
+        held(&HOLDERS).insert(client.to_string(), holder);
     }
 
     #[test]
@@ -1380,16 +969,16 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_gives_its_chats_no_name_gets_the_same_seat_back() {
+    fn anonymous_pipes_do_not_inherit_one_anothers_identity() {
         let state = state("seats");
         sit(&state, "mcp_rust_a1_900501", "cursor-vscode", 10);
         sit(&state, "mcp_rust_a2_900502", "cursor-vscode", 10);
         sit(&state, "mcp_rust_a3_900503", "cursor-vscode", 20);
         let first = names(&list(&state));
-        assert_eq!(first.len(), 2, "one program is one, two programs are two: {first:?}");
+        assert_eq!(first.len(), 3, "anonymous connections are distinct: {first:?}");
         state.release_present("mcp_rust_a3_900503");
         sit(&state, "mcp_rust_a4_900504", "cursor-vscode", 30);
-        assert_eq!(names(&list(&state)), first);
+        assert_ne!(names(&list(&state)), first, "a new anonymous connection cannot inherit another chat");
     }
 
     #[test]
@@ -1435,7 +1024,7 @@ mod tests {
         let state = state("remove-seat");
         sit(&state, "mcp_rust_c1_900701", "cursor-vscode", 10);
         let key = text(&list(&state)[0], "canonical_key").to_string();
-        assert!(key.starts_with("seat:"), "{key}");
+        assert!(key.starts_with("chat:"), "{key}");
         state.kick_actor(json!({ "actor_id": key }).as_object().unwrap());
         assert!(list(&state).is_empty());
         assert!(state.is_kicked_request(Some("mcp_rust_c1_900701"), &Map::new()), "it stays out itself");
@@ -1447,32 +1036,20 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_that_tells_its_name_later_keeps_the_one_it_was_given() {
-        let state = state("later");
-        let (_, heard) = state.subscribe_ws();
-        let joined = || heard.try_iter().filter_map(|m| serde_json::from_str::<Value>(&m).ok()).filter(|m| m["type"] == JOINED).map(|m| text(&m["actor"], "canonical_key").to_string()).collect::<Vec<_>>();
-        *held(&state.chats().quiet_until) = Instant::now();
-        // One Codex program holds many chats, and each says which it is with its first call. Until then nobody can use it.
-        sit(&state, "mcp_rust_d1_900801", "codex-mcp-client", 10);
-        sit(&state, "mcp_rust_d2_900802", "codex-mcp-client", 10);
-        assert!(list(&state).is_empty() && joined().is_empty());
-        let given = state.chats().name_of("mcp_rust_d1_900801").unwrap();
-        let tells = |client: &str, chat: &str| state.touch_client(client, Some("codex-mcp-client"), json!({ "CODEX_SESSION_ID": chat }).as_object());
-        tells("mcp_rust_d1_900801", "chat-1");
-        tells("mcp_rust_d2_900802", "chat-2");
+    fn channels_on_one_pipe_keep_separate_names_and_voices() {
+        let engines = TwoEngines::new("channels");
+        let state = state_in(&engines.dir);
+        let a = "mcp_rust_a1_channel_1_900801";
+        let b = "mcp_rust_a1_channel_2_900801";
+        for id in [a, b] { connect(&state, id, json!({})); }
+        let name = state.chats().name_of(a).unwrap();
+        assert_ne!(state.chats().name_of(b).unwrap(), name);
+        state.rename_peer_identity(a, json!({"voice":"x-bf_dora"}).as_object().unwrap()).unwrap();
+        state.leave_the_list(a);
+        connect(&state, a, json!({}));
+        assert_eq!(state.chats().name_of(a).unwrap(), name);
+        assert_eq!(voice_of(&state, a), "x-bf_dora");
         assert_eq!(names(&list(&state)).len(), 2);
-        assert_eq!(joined(), ["session:chat-1", "session:chat-2"]);
-        assert_eq!(state.identities().get_identity("session:chat-1").unwrap().call_name, given);
-        // Its seat is free again, and the next chat there is somebody else. One that never says which chat it is, is here
-        // from its first call on.
-        state.release_present("mcp_rust_d1_900801");
-        sit(&state, "mcp_rust_d3_900803", "codex-mcp-client", 10);
-        state.touch_client("mcp_rust_d3_900803", None, None);
-        let new = names(&list(&state));
-        assert!(new.len() == 2 && !new.contains(&given), "{new:?}");
-        // The first one comes back as itself.
-        tells("mcp_rust_d3_900803", "chat-1");
-        assert!(names(&list(&state)).contains(&given));
     }
 
     #[test]
@@ -1543,13 +1120,14 @@ mod tests {
 
     #[test]
     fn an_ai_has_its_name_and_voice_connected_seen_or_gone() {
-        let state = state("who");
+        let engines = TwoEngines::new("who");
+        let state = state_in(&engines.dir);
         let client = "mcp_rust_1a_900711";
         connect(&state, client, t3("thread-1", "s1"));
         let name = state.chats().name_of(client).unwrap();
-        state.rename_peer_identity(client, json!({ "voice": "am_puck" }).as_object().unwrap()).unwrap();
+        state.rename_peer_identity(client, json!({ "voice": "x-am_ed" }).as_object().unwrap()).unwrap();
         let who = |id: &str| state.who(id).map(|who| (who.call_name, voice_of(&state, &who.canonical_key)));
-        let itself = Some((name, "am_puck".to_string()));
+        let itself = Some((name, "x-am_ed".to_string()));
         for id in [client, "t3:thread-1", "session:s1"] {
             assert_eq!(who(id), itself, "{id}");
         }
@@ -1824,9 +1402,8 @@ mod tests {
         is_here(handed);
         is_here(older);
         assert_eq!(state.targeted_actor_ids_snapshot(), ["t3:thread-2"], "one name was only handed out, and the other chat is older");
-        held(&TOLD).insert(helper.to_string(), (None, place(json!({}), "claude-code", &[SERVICE_NAME, "claude", "zsh", "claude", T3]).inside));
-        connect(&state, helper, called("thread-2", "s4"));
-        assert_eq!(is_here(helper)["parent"], "t3:thread-2");
+        connect(&state, helper, t3("helper", "s4"));
+        assert_ne!(state.chats().key_of(helper), state.chats().key_of(picked));
         assert_eq!(state.targeted_actor_ids_snapshot(), ["t3:thread-2"], "a helper is somebody else");
         assert!(moved().is_empty(), "the app knows what the person pressed there");
         connect(&state, claims, called("thread-5", "s5"));
@@ -2006,7 +1583,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("xdive-chats-turns-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = ServiceState::new(ServiceConfig { enable_native_engines: false, listener_ttl_s: -1.0, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..Default::default() });
-        let program = |(n, name): (u32, &str)| Program { pid: n, names: [name.to_string(), name.to_string()], ..Default::default() };
         let [ours, theirs, helper] = ["mcp_rust_1a_900721", "mcp_rust_1b_900722", "mcp_rust_1d_900727"];
         let turn = crate::wake::Runs::now(900723, None);
         // One that xdive started, one that the person runs, and one that the first started for its own work.
@@ -2015,7 +1591,7 @@ mod tests {
             (theirs, "s2", vec![(900724, "claude"), (900725, SERVICE_NAME)]),
             (helper, "s3", vec![(900728, "claude"), (900729, "zsh"), (900723, "claude"), (900725, SERVICE_NAME)]),
         ] {
-            held(&TOLD).insert(client.into(), (Some("/workspace/site".into()), inside.into_iter().map(program).collect()));
+            held(&HOLDERS).insert(client.into(), inside[0].0);
             connect(&state, client, json!({ "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": session } }));
         }
         assert_eq!(list(&state).len(), 3);
@@ -2026,13 +1602,14 @@ mod tests {
         let rows = list(&state);
         assert_eq!((rows.len(), &rows[0]["id"], &rows[0]["present"], hears(&rows[0])), (1, &json!(ours), &json!(0), true), "{rows:?}");
         let (id, _, place, folder) = state.resolve_actor_where(ours);
-        assert_eq!((id.as_str(), &place["CLAUDE_CODE_SESSION_ID"], folder), (ours, &json!("s1"), Some("/workspace/site".into())), "it can be written to");
+        assert_eq!((id.as_str(), &place["CLAUDE_CODE_SESSION_ID"], folder), (ours, &json!("s1"), None), "a synthetic process cannot supply a directory");
         // Two minutes later its next turn is a new connection of the same AI, and nobody hears that somebody joined.
         held(&state.chats().seats).get_mut(ours).unwrap().left = Instant::now().checked_sub(Duration::from_secs(120));
         *held(&state.chats().quiet_until) = Instant::now();
         let (_, heard) = state.subscribe_ws();
         let again = "mcp_rust_1c_900726";
-        connect(&state, again, json!({ "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": "s1" } }));
+        state.identities().register_alias(&state.chats().key_of(ours).unwrap(), &format!("client:{again}"), "managed").unwrap();
+        connect(&state, again, json!({}));
         assert_eq!((list(&state).len(), &list(&state)[0]["name"]), (1, &rows[0]["name"]));
         assert!(heard.try_iter().all(|told| !told.contains(JOINED)));
         // The person takes it away.
@@ -2067,15 +1644,13 @@ mod tests {
         let id = "thread:delegated-task:one";
         let seen = names_of_seen(&format!("session:{id}"), Some(id), "t3-code", None);
         let first = come(&seen);
-        let connected = place(json!({ "T3CODE_THREAD_ID": id, "CLAUDE_CODE_SESSION_ID": "run" }), "claude-code", &["claude", T3]);
-        let next = come(&own(&connected, &[]).own);
+        let next = come(&[format!("t3:{id}"), "session:run".into()]);
         assert_eq!(first.call_name, next.call_name);
         assert_eq!(first.canonical_key, format!("t3:{id}"));
         assert_eq!(first.canonical_key, next.canonical_key);
         assert_eq!(store.resolve_alias("session:run"), Some(first.canonical_key.clone()));
         let other = come(&names_of_seen("session:launch:one", Some("launch:one"), "t3-code", None));
-        let child = place(json!({ "T3CODE_THREAD_ID": id, "CLAUDE_CODE_SESSION_ID": "child" }), "claude-code", &["claude", "zsh", "claude", T3]);
-        let helper = come(&own(&child, &[]).own);
+        let helper = come(&["session:child".into()]);
         assert_eq!(other.canonical_key, "t3:launch:one");
         assert_eq!(helper.canonical_key, "session:child");
         assert_eq!(store.resolve_alias(&seen[1]), Some(first.canonical_key));
@@ -2095,6 +1670,7 @@ mod tests {
         organize(&state, "lists_pin", json!({ "row": "ai:t3:work:one", "present": present }));
         organize(&state, "lists_name", json!({ "row": "ai:session:work:one", "name": "Draft", "present": present }));
         state.identities().save_counted_on("picked", &[thread, session].map(|key| json!({ "key": key, "row": null })));
+        state.identities().register_alias(session, thread, "same_chat").unwrap();
         drop(state);
 
         for _ in 0..2 {
@@ -2166,7 +1742,7 @@ mod tests {
         state.title_resolver().says_at_work("s2", false);
         let rows = list(&state);
         let said = |thread: &str| rows.iter().find(|row| row["canonical_key"] == thread).unwrap().get("at_work").cloned();
-        assert_eq!((said("t3:thread-0"), said("t3:thread-1"), said("t3:thread-2")), (Some(json!(true)), Some(json!(false)), None));
+        assert_eq!((said("t3:thread-0"), said("t3:thread-1"), said("t3:thread-2")), (None, None, None), "a local app record cannot claim activity for a connected participant");
         // Also one that was only seen.
         let seen = state.one_row_for_each_chat(vec![json!({ "id": "agy:s1", "only_seen": true }), json!({ "id": "agy:s9", "only_seen": true })]);
         assert_eq!((seen[0].get("at_work"), seen[1].get("at_work")), (Some(&json!(true)), None));
@@ -2215,18 +1791,11 @@ mod tests {
         let state = state("meanwhile");
         let client = "mcp_rust_e1_900901";
         sit(&state, client, "codex-mcp-client", 10);
-        let (before, (_, rows)) = (state.chats().seat(client), crate::wake::load_runtime_rules_and_catalog(None));
-        state.touch_client(client, None, json!({ "CODEX_SESSION_ID": "chat-1" }).as_object());
-        assert_eq!(state.chats().key_of(client).as_deref(), Some("session:chat-1"));
-        // The slower of the two started before its chat was known.
-        let said = before.clone().unwrap().said;
-        assert!(!state.seat_chat_at(client, before, said.clone(), said.look(client, &rows), &rows, None));
-        assert_eq!(state.chats().key_of(client).as_deref(), Some("session:chat-1"));
-        // And one that finishes after the chat left doesn't bring it back.
-        let before = state.chats().seat(client);
+        let first = state.chats().key_of(client);
+        state.touch_client(client, None, json!({"title":"New title", "threadId":"other"}).as_object());
+        assert_eq!(state.chats().key_of(client), first);
+        assert_eq!(list(&state)[0]["session_title"], "New title");
         state.release_present(client);
-        let said = before.clone().unwrap().said;
-        assert!(state.seat_chat_at(client, before, said.clone(), said.look(client, &rows), &rows, None));
         assert!(state.chats().seat(client).unwrap().left.is_some());
         connect(&state, client, json!({}));
         assert!(state.chats().seat(client).unwrap().left.is_none());
@@ -2235,7 +1804,8 @@ mod tests {
     /// The voices were only being loaded when it came, and it kept the voice of everybody who has none.
     #[test]
     fn whoever_came_before_the_voices_has_its_own_once_it_speaks() {
-        let state = state("before-the-voices");
+        let engines = TwoEngines::new("before-the-voices");
+        let state = state_in(&engines.dir);
         let client = "mcp_rust_f7_900970";
         let voices_are = |ids: &[&str]| {
             let voices = ids.iter().map(|id| json!({ "id": id })).collect();
@@ -2245,10 +1815,10 @@ mod tests {
         voices_are(&[]);
         connect(&state, client, json!({ "CLAUDE_CODE_SESSION_ID": "s1" }));
         assert_eq!(voice_of(&state, client), "");
-        voices_are(&["bf_emma"]);
+        voices_are(&["x-bf_dora"]);
         let said = crate::socket::dispatch_op(&state, "say", json!({ "text": "Hello.", "synthesize_only": true }).as_object().unwrap(), Some(client), None);
-        assert_eq!(said.unwrap()["voice"], "bf_emma");
-        assert_eq!(voice_of(&state, client), "bf_emma");
+        assert_eq!(said.unwrap()["voice"], "x-bf_dora");
+        assert_eq!(voice_of(&state, client), "x-bf_dora");
     }
 
     /// Two engines that only this test knows. The second has fewer voices than there are AIs. Both say a voice they don't have with
@@ -2316,7 +1886,7 @@ mod tests {
         let engines = TwoEngines::new("keeps");
         let state = state_in(&engines.dir);
         let clients = ["mcp_rust_1a_900991", "mcp_rust_1b_900992", "mcp_rust_1c_900993"];
-        for (client, name) in clients.iter().zip(["Emma", "Lisa", "Max"]) {
+        for (client, name) in clients.iter().zip(["Emma", "Olivia", "Max"]) {
             connect(&state, client, json!({ "name": name, "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": name } }));
         }
         let say_all = |state: &ServiceState| clients.map(|client| say(state, Some(client), None));
@@ -2336,7 +1906,7 @@ mod tests {
         assert_eq!((say_all(&state), shown(&state)), (first.clone(), first.clone()));
         drop(state);
         let state = state_in(&engines.dir);
-        for (client, name) in clients.iter().zip(["Emma", "Lisa", "Max"]) {
+        for (client, name) in clients.iter().zip(["Emma", "Olivia", "Max"]) {
             connect(&state, client, json!({ "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": name } }));
         }
         assert_eq!(say_all(&state), first, "xdive started again");
@@ -2570,11 +2140,12 @@ mod tests {
 
     #[test]
     fn a_new_voice_is_not_lost_to_a_slower_look_up() {
-        let state = state("slower");
+        let engines = TwoEngines::new("slower");
+        let state = state_in(&engines.dir);
         let client = "mcp_rust_a1_900981";
         connect(&state, client, t3("thread-9", "s9"));
         for n in 0..200 {
-            let voice = format!("am_voice{n}");
+            let voice = ["x-am_ed", "x-bf_dora"][n % 2].to_string();
             std::thread::scope(|both| {
                 both.spawn(|| state.touch_client(client, None, json!({ "CODEX_SESSION_ID": format!("chat-{n}") }).as_object()));
                 both.spawn(|| state.rename_peer_identity(client, json!({ "voice": voice }).as_object().unwrap()).unwrap());
@@ -2593,19 +2164,23 @@ mod tests {
                 both.spawn(|| connect(&state, &client, json!({ "kind": "codex-mcp-client" })));
                 both.spawn(|| state.touch_client(&client, Some("codex-mcp-client"), json!({ "CODEX_SESSION_ID": format!("chat-{n}") }).as_object()));
             });
-            assert_eq!(state.chats().key_of(&client), Some(format!("session:chat-{n}")));
+            assert_eq!(state.chats().key_of(&client), Some(format!("chat:{client}")));
             assert!(list(&state).iter().any(|row| row["id"] == client.as_str()), "{n} is not in the list");
         }
     }
 
     #[test]
-    fn one_that_has_called_is_listed_again_when_xdive_starts_anew() {
-        let state = state("called");
-        sit(&state, "mcp_rust_f1_900951", "codex-mcp-client", 10);
-        assert!(list(&state).is_empty(), "its first call will say which chat it is");
-        sit(&state, "mcp_rust_f2_900952", "codex-mcp-client", 10);
-        connect(&state, "mcp_rust_f2_900952", json!({ "called": true }));
-        assert_eq!(list(&state).len(), 1, "this one has called and said nothing about its chat");
+    fn a_channel_resumes_after_the_service_restarts() {
+        let dir = folder("called");
+        let id = "mcp_rust_a1_channel_1_900951";
+        let first = state_in(&dir);
+        connect(&first, id, json!({}));
+        let name = first.chats().name_of(id).unwrap();
+        drop(first);
+        let next = state_in(&dir);
+        connect(&next, id, json!({}));
+        assert_eq!(next.chats().name_of(id).unwrap(), name);
+        assert_eq!(list(&next).len(), 1);
     }
 
     #[test]
@@ -2621,7 +2196,7 @@ mod tests {
         connect(&state, "mcp_rust_1c_900503", t3("thread-2", "s2"));
         connect(&state, "mcp_rust_1d_900504", t3("thread-2", "s2"));
         let told = joined();
-        assert_eq!((told.len(), &told[0]["actor"]["thread_id"], &told[0]["first_time"]), (1, &json!("thread-2"), &json!(true)));
+        assert_eq!((told.len(), &told[0]["actor"]["session_title"], &told[0]["first_time"]), (1, &json!("thread-2"), &json!(true)));
         state.release_present("mcp_rust_1c_900503");
         state.release_present("mcp_rust_1d_900504");
         connect(&state, "mcp_rust_1e_900505", t3("thread-2", "s3"));

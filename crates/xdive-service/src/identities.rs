@@ -539,19 +539,6 @@ pub(crate) fn is_uuid_like(s: &str) -> bool {
     true
 }
 
-fn extract_uuid_suffix(key: &str) -> Option<String> {
-    let base = key.trim().split('#').next().unwrap_or("");
-    if is_uuid_like(base) {
-        return Some(base.to_ascii_lowercase());
-    }
-    if let Some((_, rhs)) = base.split_once(':') {
-        if is_uuid_like(rhs) {
-            return Some(rhs.to_ascii_lowercase());
-        }
-    }
-    None
-}
-
 /// Made of a beginning and an ending of ordinary names, so that it's heard right when somebody calls it. `free_since` is when a name
 /// was used last, or None while somebody has it. It takes one that nobody ever had, else the one unused for the longest time, else a longer one.
 fn made_up_name(key: &str, free_since: impl Fn(&str) -> Option<i64>) -> String {
@@ -756,9 +743,6 @@ impl IdentityStore {
         if legacy_seats.is_file() {
             let _ = store.migrate_legacy_seats_if_empty(&legacy_seats);
         }
-        if let Err(problem) = store.join_split_threads() {
-            eprintln!("xdive-service: split chats will be joined on the next start: {problem}");
-        }
         Ok(store)
     }
 
@@ -859,22 +843,6 @@ impl IdentityStore {
             stmt.bind_i64(11, if name_locked || pinned { now } else { legacy_seen_ms })?;
             let _ = stmt.step()?;
 
-            if let Some(uuid) = extract_uuid_suffix(canonical_key) {
-                for pfx in ["session", "agy", "t3", "claude", "codex"] {
-                    let alias = format!("{pfx}:{uuid}");
-                    if alias != canonical_key {
-                        let astmt = conn.prepare(
-                            "INSERT OR IGNORE INTO peer_identity_aliases \
-                             (alias_key, canonical_key, alias_kind, created_at_ms) \
-                             VALUES (?1, ?2, 'legacy_seat', ?3)",
-                        )?;
-                        astmt.bind_text(1, &alias)?;
-                        astmt.bind_text(2, canonical_key)?;
-                        astmt.bind_i64(3, now)?;
-                        let _ = astmt.step();
-                    }
-                }
-            }
             count += 1;
         }
         let _ = conn.exec_batch("COMMIT;");
@@ -924,14 +892,9 @@ impl IdentityStore {
 
     /// The lasting key of each of these that has one, by the name it was asked with. However many they are, the store is asked once.
     fn keys_locked(conn: &SqliteConn, names: impl IntoIterator<Item = impl AsRef<str>>) -> Result<HashMap<String, String>, String> {
-        // What each may stand under, and the first that is there counts: its own name, its id with every program, and last with or
-        // without `client:`.
         let ways = |name: &str| {
             let base = Self::without_its_part(name);
             let mut ways = vec![base.to_string()];
-            if let Some(uuid) = extract_uuid_suffix(base) {
-                ways.extend(["t3", "agy", "session", "claude", "codex"].map(|program| format!("{program}:{uuid}")));
-            }
             ways.push(base.strip_prefix("client:").map_or_else(|| format!("client:{base}"), String::from));
             (!base.is_empty()).then(|| (name.to_string(), ways))
         };
@@ -1056,23 +1019,6 @@ impl IdentityStore {
             stmt.bind_text(1, alias_key)?;
             stmt.step().map(drop)
         });
-    }
-
-    /// Before the host was known, a thread at work got a second name under its own id.
-    fn join_split_threads(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
-        Self::together(&conn, || {
-            let mut pairs = Vec::new();
-            let find = conn.prepare("SELECT t.canonical_key, s.canonical_key FROM peer_identities t JOIN peer_identities s \
-                ON s.canonical_key = 'session:' || substr(t.canonical_key, 4) WHERE t.canonical_key GLOB 't3:?*'")?;
-            while find.step()? {
-                pairs.push((find.col_text(0), find.col_text(1)));
-            }
-            for (thread, session) in pairs {
-                Self::merge(&conn, &thread, &session, &[], "same_chat")?;
-            }
-            Ok(())
-        })
     }
 
     fn keep_alias(conn: &SqliteConn, key: &str, alias: &str, kind: &str) -> Result<(), String> {
@@ -2354,13 +2300,13 @@ mod tests {
         // Interrupt after the old row is gone, just before its key is kept.
         let sql = |sql| store.conn.lock().unwrap().exec_batch(sql).unwrap();
         sql("CREATE TEMP TRIGGER stop BEFORE INSERT ON peer_identity_aliases BEGIN SELECT RAISE(ABORT, 'stop'); END");
-        assert!(store.join_split_threads().is_err());
+        assert!(store.register_alias(thread, session, "same_chat").is_err());
         assert_eq!(store.resolve_alias("client:early").as_deref(), Some(session));
         assert!(!store.get_identity(thread).unwrap().pinned);
         sql("DROP TRIGGER stop");
-        store.join_split_threads().unwrap();
+        store.register_alias(thread, session, "same_chat").unwrap();
         let stamp = store.alias_stamp();
-        store.join_split_threads().unwrap();
+        store.register_alias(thread, session, "same_chat").unwrap();
         assert_eq!(store.alias_stamp(), stamp);
         assert_eq!(store.conn.lock().unwrap().query_i64("SELECT count(*) FROM peer_identities").unwrap(), 1);
         for key in [thread, session, "client:early"] {
@@ -2370,6 +2316,19 @@ mod tests {
             let voice = store.voice_to_speak("one", &[], None, key).unwrap().unwrap();
             assert!(voice.by_person && voice.id == "chosen");
         }
+    }
+
+    #[test]
+    fn identical_suffixes_are_not_evidence_of_a_shared_chat() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let uuid = "7540c7ed-33d6-49d5-afe5-806169cb5839";
+        let first = format!("session:{uuid}");
+        let second = format!("other:{uuid}");
+        comes(&store, &first, "Nora");
+        assert_eq!(store.resolve_alias(&second), None);
+        comes(&store, &second, "Mark");
+        assert_eq!(store.resolve_alias(&first), Some(first));
+        assert_eq!(store.resolve_alias(&second), Some(second));
     }
 
     #[test]

@@ -564,9 +564,6 @@
         "CODEX_SESSION_ID",
         "CODEX_THREAD_ID"
       ],
-      "session_call_keys": {
-        "CODEX_SESSION_ID": "threadId"
-      },
       "send_cmd": [
         "codex",
         "exec",
@@ -1053,7 +1050,6 @@
         "T3CODE_THREAD_ID"
       ],
       "chat_key": "t3",
-      "keeps_chats_of_other_programs": true,
       "send_cmd": [
         "t3",
         "thread",
@@ -2022,9 +2018,6 @@
       "default_socket_env": "CLAUDE_DESKTOP_SOCKET",
       "session_env_keys": [
         "CLAUDE_DESKTOP_SESSION_ID"
-      ],
-      "calls_itself": [
-        "claude-ai"
       ],
       "send_cmd": null,
       "spawn_cmd": null,

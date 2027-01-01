@@ -112,7 +112,7 @@ struct UniversalTalkBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
-            if let result { Text(result).font(T.caption).foregroundStyle(P.ink2) }
+            if let result { Text(CompanionNotice.displayLine(result)).font(T.caption).foregroundStyle(P.ink2) }
             if let error = dictation.errorText { Text(error).font(T.caption) }
             if !ready { Text("Choose someone who’s here.").font(T.body) }
             if addresses != audience.ids {
@@ -451,8 +451,8 @@ struct UniversalTalkBar: View {
             seenNames.insert(key)
             let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines)
             let subtitle: String? = {
-                if let work, !work.isEmpty { return work }
-                return ActiveActors.isOnCall(actor) ? "Listening" : PopoverView.peerSubtitle(for: actor)
+                if let work, !work.isEmpty { return CompanionNotice.displayLine(work) }
+                return actor.isOnCall && actor.canHear != false && actor.rests != true ? "Connected" : PopoverView.peerSubtitle(for: actor)
             }()
             options.append(
                 InlineMentionOption(
@@ -507,6 +507,24 @@ struct UniversalTalkBar: View {
         focus.wrappedValue = true
     }
 
+    static func originalChat(in items: [InstalledHarnessItem]) -> InstalledHarnessItem? {
+        items.first { $0.is_host && $0.openPrecision == "exact_thread" }
+    }
+
+    private func openOriginalChat(_ actor: ActorSeen) {
+        Task { @MainActor in
+            let routes = await state.cachedHarnesses(for: actor, forceRefresh: true)
+            guard let host = Self.originalChat(in: routes),
+                  let current = recipients.first(where: { $0.id == actor.id }),
+                  current.canonicalKey == actor.canonicalKey, current.sessionId == actor.sessionId else {
+                result = "This AI hasn’t shared a link to its chat."
+                return
+            }
+            result = nil
+            state.openActor(current, in: host)
+        }
+    }
+
     private func selectMentionOption(_ option: InlineMentionOption) {
         let id = String(option.id.dropFirst("mention:".count))
         selected[id] = option.name
@@ -541,57 +559,65 @@ struct UniversalTalkBar: View {
 
             ForEach(Array(options.prefix(6).enumerated()), id: \.element.id) { index, option in
                 let isHighlighted = index == clampedHighlight || mentionHoveredIndex == index
-                Button {
-                    selectMentionOption(option)
-                } label: {
-                    HStack(spacing: 8) {
-                        ActorIdentityStack(
-                            actorId: option.avatarKey,
-                            size: 20,
-                            status: option.status,
-                            provider: option.provider
-                        )
+                HStack(spacing: Theme.Space.s4) {
+                    Button {
+                        selectMentionOption(option)
+                    } label: {
+                        HStack(spacing: 8) {
+                            ActorIdentityStack(
+                                actorId: option.avatarKey,
+                                size: 20,
+                                status: option.status,
+                                provider: option.provider
+                            )
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(option.name)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(P.ink)
-                                .lineLimit(1)
-                            if let subtitle = option.subtitle, !subtitle.isEmpty {
-                                Text(subtitle)
-                                    .font(.system(size: 10.5, weight: .regular))
-                                    .foregroundStyle(P.ink3)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(CompanionNotice.displayLine(option.name))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(P.ink)
                                     .lineLimit(1)
-                                    .truncationMode(.tail)
+                                if let subtitle = option.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .font(.system(size: 10.5, weight: .regular))
+                                        .foregroundStyle(P.ink3)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if index == clampedHighlight {
+                                Text("↵")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(P.ink3)
+                                    .padding(.horizontal, 4)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        if index == clampedHighlight {
-                            Text("↵")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(P.ink3)
-                                .padding(.horizontal, 4)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
+                                .fill(isHighlighted ? P.glassHover : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        if hovering {
+                            mentionHoveredIndex = index
+                            mentionHighlightedIndex = index
+                        } else if mentionHoveredIndex == index {
+                            mentionHoveredIndex = nil
                         }
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
-                            .fill(isHighlighted ? P.glassHover : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    if hovering {
-                        mentionHoveredIndex = index
-                        mentionHighlightedIndex = index
-                    } else if mentionHoveredIndex == index {
-                        mentionHoveredIndex = nil
+                    .accessibilityLabel("Mention \(CompanionNotice.displayLine(option.name))")
+                    if let actor = recipients.first(where: { "mention:\($0.id)" == option.id }) {
+                        ScreenLookTactileButton(symbol: "arrow.up.right.square", variant: .subtle, tooltip: "Open original chat",
+                                                accessibilityLabelText: "Open original chat for \(CompanionNotice.displayLine(option.name))") {
+                            openOriginalChat(actor)
+                        }
                     }
                 }
-                .accessibilityLabel("Mention \(option.name)")
             }
         }
         .padding(inset)

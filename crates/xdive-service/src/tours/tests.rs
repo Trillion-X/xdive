@@ -422,17 +422,18 @@ fn a_tour_saved_over_mcp_is_in_the_next_list() {
 }
 
 #[test]
-fn a_seat_that_tells_its_name_keeps_its_tours() {
+fn a_later_label_cannot_reassign_a_tour() {
     let folder = folder("seat");
     let state = start(&folder);
     // A program that gives its chat no name sits down and writes a tour. Later it says which chat it is.
     let client = "mcp_rust_e1_900911";
     state.register_present(client, json!({ "kind": "cursor-vscode" }).as_object().unwrap()).unwrap();
     ask(&state, Some(client), json!({ "save": two_steps("Find your AIs") })).unwrap();
-    assert!(text(&read(&state).unwrap()[0], "whose").starts_with("seat:"));
+    let original = state.chats().key_of(client).unwrap();
+    assert_eq!(read(&state).unwrap()[0]["whose"], original);
     state.touch_client(client, Some("cursor-vscode"), json!({ "CURSOR_SESSION_ID": "chat-11" }).as_object());
     let key = state.chats().key_of(client).unwrap();
-    assert!(!key.starts_with("seat:"), "{key}");
+    assert_eq!(key, original);
     assert_eq!(read(&state).unwrap()[0]["whose"], key);
     ask(&state, Some(client), json!({ "remove": "tour:find-your-ais" })).unwrap();
     let _ = std::fs::remove_dir_all(folder);

@@ -862,6 +862,14 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         case canHear = "can_hear"
     }
 
+    private enum Presence: String, CodingKey { case present, held, only_seen, status }
+
+    public static func connection(_ count: Int?, held: Bool?, seenOnly: Bool?, status: String?, fallback: Bool?) -> Bool? {
+        if seenOnly == true { return false }
+        guard let count else { return fallback }
+        return count > 0 || held == true || status == "connected"
+    }
+
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
     public var isOnCall: Bool {
         if let on_call { return on_call || speaking }
@@ -942,7 +950,10 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.working_on = try c.decodeIfPresent(String.self, forKey: .working_on)
         self.speaking = try c.decodeIfPresent(Bool.self, forKey: .speaking) ?? false
         self.provider = try c.decodeIfPresent(String.self, forKey: .provider)
-        self.on_call = try c.decodeIfPresent(Bool.self, forKey: .on_call)
+        let p = try decoder.container(keyedBy: Presence.self)
+        self.on_call = try Self.connection(try? p.decode(Int.self, forKey: .present),
+            held: try? p.decode(Bool.self, forKey: .held), seenOnly: try? p.decode(Bool.self, forKey: .only_seen),
+            status: try? p.decode(String.self, forKey: .status), fallback: c.decodeIfPresent(Bool.self, forKey: .on_call))
         self.is_idle_zombie = try c.decodeIfPresent(Bool.self, forKey: .is_idle_zombie)
         self.harnessKind = try c.decodeIfPresent(String.self, forKey: .harnessKind)
         self.modalities = try c.decodeIfPresent([String].self, forKey: .modalities)

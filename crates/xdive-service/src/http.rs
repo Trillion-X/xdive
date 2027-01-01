@@ -392,7 +392,7 @@ fn answer_web_ai(state: &ServiceState, req: &HttpRequest) -> crate::screen_pages
         (if crate::mcp_web::end(state, its_id) { 204 } else { 404 }, None, None)
     } else {
         match serde_json::from_slice(&req.body) {
-            Ok(msg) => crate::mcp_web::answer(state, its_id, header("user-agent"), &msg),
+            Ok(msg) => crate::mcp_web::answer(state, its_id, &msg),
             Err(e) => failed(400, -32700, &format!("Parse error: {e}")),
         }
     };

@@ -185,7 +185,7 @@ impl ServiceState {
             let names: Vec<_> = people.iter().map(|id| {
                 let row = crate::chats::who_is(rows, id).unwrap_or(&Value::Null);
                 let name = row["name"].as_str().unwrap_or(id);
-                (name, crate::chats::introduced(name, "", &crate::chats::program_and_chat(row, &[]).1))
+                (name, crate::chats::introduced(name, "", &crate::chats::chat_title(row)))
             }).collect();
             let room = self.room();
             for (key, line) in takers.iter().zip(&mut lines) {

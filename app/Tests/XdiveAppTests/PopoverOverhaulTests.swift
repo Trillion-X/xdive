@@ -169,6 +169,102 @@ struct PopoverOverhaulTests {
         }
     }
 
+    @Test func peopleReadbackUsesEvidenceOfPresence() throws {
+        let actors = AppState.parseActors(from: [
+            ["id":"closed", "present":0, "on_call":true, "can_hear":true],
+            ["id":"live", "present":1, "on_call":false, "can_hear":false],
+            ["id":"rest", "rests":true, "on_call":true],
+            ["id":"gone", "is_idle_zombie":true, "on_call":true],
+            ["id":"alias", "room_id":"studio", "connections":["pipe"], "can_hear":true],
+        ])
+        let hearing: Set<String> = ["rest", "live", "pipe"]
+        #expect(PopoverView.withYou(actors, roomID:"main", hearing:hearing).map(\.id) == ["live", "alias"])
+        #expect(!PopoverView.hears(actors[1], in:hearing))
+        let problem = "Request rejected (429): host credentials cooling down, last error: rate_limit_error"
+        #expect(ActiveActors.plainActivity(problem) == "Too many requests. Try again later.")
+        #expect(CompanionNotice.displayLine("Review issue 429") == "Review issue 429")
+        let host = InstalledHarnessItem(id:"app", name:"Local", provider:"any", is_host:true, openPrecision:"exact_thread")
+        var folder = host, another = host
+        folder.openPrecision = "workspace_window"
+        another.is_host = false
+        #expect(UniversalTalkBar.originalChat(in:[folder, another]) == nil)
+        #expect(UniversalTalkBar.originalChat(in:[folder, host]) == host)
+    }
+
+    @Test func peopleReadbackAddsOnlyToTheDisplayedRoom() async throws {
+        let (state, store, suite) = try makeState(actors: [], suiteSuffix: "add")
+        defer { store.removePersistentDomain(forName: suite) }
+        var posts: [String] = []
+        state.peerTransport = { req in
+            let url = try #require(req.url)
+            let reply = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            if url.path == "/api/rooms" {
+                state.activeRoomID = "studio"
+                return (Data(#"{"ok":true,"active_room_id":"main","rooms":[]}"#.utf8), reply)
+            }
+            let request = try JSONDecoder().decode(PeerSpawnRequest.self, from: try #require(req.httpBody))
+            posts.append(request.roomID ?? "")
+            return (Data(#"{"ok":true,"peer":{"id":"join","name":"Example"}}"#.utf8), reply)
+        }
+        await state.refreshRooms()
+        #expect(state.activeRoomID == "studio")
+        let request = PeerSpawnRequest(roomID: "main", name:"Example", harnessKind:"stream")
+        #expect(await state.addToRoom(request, shown:"main") == false)
+        state.showsAllRooms = true
+        #expect(await state.addToRoom(request, shown:"studio") == false)
+        state.showsAllRooms = false
+        #expect(await state.addToRoom(request, shown:"studio"))
+        #expect(posts == ["studio"])
+    }
+
+    @Test func peopleReadbackShowsActionsInHiddenWindows() async throws {
+        let (state, store, suite) = try makeState(actors: syntheticFleet(3), suiteSuffix: "places")
+        defer { store.removePersistentDomain(forName: suite) }
+        let menu = PopoverView(state: state, initialMentionPickerOpen: true, initialInlineChatDraft: "@", initialComposerOpen: true)
+        var stops = 0, opened: [String] = []
+        let sink = state.stopProfileRecording.sink { stops += 1 }
+        defer { sink.cancel() }
+        state.controlSocketSend = { _, request, _ in
+            if request["op"] as? String == "installed_harnesses" {
+                let host = InstalledHarnessItem(id:"demo", name:"Local", provider:"test", is_host:true, openPrecision:"exact_thread")
+                return ["harnesses":try JSONSerialization.jsonObject(with: JSONEncoder().encode([host]))]
+            }
+            if request["op"] as? String == "actor_open_in" { opened.append(request["actor_id"] as? String ?? "") }
+            return ["ok":true]
+        }
+        let probes: [(String, AnyView, String)] = [
+            ("people", AnyView(menu.peoplePanel), "Groups"),
+            ("controls", AnyView(menu.controlsHoverPopoverView), "Stop"),
+            ("mentions", AnyView(menu), "Open original chat for Ada")
+        ]
+        let was = OwnControls.isOpen
+        defer { OwnControls.isOpen = was }
+        for (name, content, label) in probes {
+            let address = "test:xdive/" + name
+            let window = hidden(content.padding(12).background(Color(nsColor: .windowBackgroundColor)).modifier(ScreenMark(address)), size: CGSize(width: 390, height: 680))
+            defer { window.close() }
+            OwnControls.isOpen = { $0 === window }
+            try await withAScreenReader {
+                try await settle(window, 8)
+                let item = OwnControls().find(label, on: address)
+                let action = try #require(item)
+                if let folder = ProcessInfo.processInfo.environment["XDIVE_PEOPLE_PROOFS"],
+                   let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder + "/" + name + ".png"))
+                }
+                action.press()
+                try await settle(window, 6)
+                if name == "controls" { #expect(stops == 1) }
+                if name == "mentions" { #expect(opened == [state.actors[0].id]) }
+                if name == "people" {
+                    #expect(OwnControls().find("People and groups", on: address) != nil)
+                    #expect(OwnControls().find("Done", on: address) != nil)
+                }
+            }
+        }
+    }
+
     @Test func livingPresenceOnlyShowsPeopleWithYouOrWhoHearYou() {
         var actors = syntheticFleet(4)
         actors[1].on_call = false

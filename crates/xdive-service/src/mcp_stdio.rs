@@ -42,25 +42,20 @@ impl McpStdioConfig {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(8765);
         let data_dir = crate::computer_rpc::desks::default_data_dir();
-        let env_map: Map<String, Value> = std::env::vars()
-            .map(|(k, v)| (k, Value::String(v)))
-            .collect();
-        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
-        let where_map = Value::Object(crate::wake::where_of(&env_map, &rules, &catalog));
         Self {
             socket_path: data_dir.join(format!("control-{port}.sock")),
             data_dir: None,
             token: None,
             client_id: format!("mcp_rust_{:x}_{}", now_unix_ms(), std::process::id()),
             hold_present: true,
-            where_map,
+            where_map: json!({}),
         }
     }
 
     /// For a command that an AI runs in its shell (`by_hand.rs`). Nobody around it is known: then the command is who is connected.
     pub fn of_the_ai_around() -> Self {
         let config = Self::default_from_env();
-        let ai = crate::chats::connection_of_the_ai_around(std::process::id(), &config.where_map);
+        let ai = crate::chats::connection_of_the_ai_around(std::process::id());
         Self { hold_present: false, client_id: ai.unwrap_or(config.client_id), ..config }
     }
 }
@@ -69,10 +64,6 @@ impl McpStdioConfig {
 pub struct McpSessionContext {
     pub config: McpStdioConfig,
     pub client_kind: Option<String>,
-    /// How a program that holds many chats says in each call which one is asking: `("CODEX_SESSION_ID", "threadId")`.
-    call_keys: Vec<(String, String)>,
-    /// What the calls said so far. Said again when xdive starts anew.
-    chat: Arc<Mutex<Map<String, Value>>>,
     /// It has called xdive, so it is in the list, also when xdive starts anew.
     pub(crate) called: Arc<AtomicBool>,
     /// xdive is just getting to know it. Its calls wait for that, so whoever makes them has a name.
@@ -82,27 +73,12 @@ pub struct McpSessionContext {
 
 impl McpSessionContext {
     pub fn new(config: McpStdioConfig) -> Self {
-        let (_, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
-        let keys = catalog.iter().filter_map(|row| row["session_call_keys"].as_object()).flatten();
         Self {
             config,
             client_kind: None,
-            call_keys: keys.filter_map(|(word, key)| Some((word.clone(), key.as_str()?.to_string()))).collect(),
-            chat: Arc::default(),
             called: Arc::default(),
             comes: Arc::default(),
             calls: Arc::default(),
-        }
-    }
-
-    /// Tells xdive which chat this is, as soon as a call says so.
-    fn tell_its_chat(&self, meta: &Value) {
-        let chat: Map<String, Value> = self.call_keys.iter().filter_map(|(word, key)| Some((word.clone(), Value::from(meta[key].as_str()?)))).collect();
-        if chat.is_empty() || *self.chat.lock().unwrap_or_else(|e| e.into_inner()) == chat {
-            return;
-        }
-        if self.call_control("whoami", &Map::from_iter([("chat".to_string(), Value::Object(chat.clone()))])).is_ok() {
-            *self.chat.lock().unwrap_or_else(|e| e.into_inner()) = chat;
         }
     }
 
@@ -110,7 +86,6 @@ impl McpSessionContext {
     pub(crate) fn come(&self) -> Result<UnixStream, String> {
         let mut stream = UnixStream::connect(&self.config.socket_path).map_err(|why| out_of_reach(&why))?;
         let said = Map::from_iter([
-            ("chat".to_string(), Value::Object(self.chat.lock().unwrap_or_else(|e| e.into_inner()).clone())),
             ("called".to_string(), Value::Bool(self.called.load(Ordering::Acquire))),
         ]);
         let kind = self.client_kind.as_deref().or(Some("mcp-stdio"));
@@ -267,7 +242,7 @@ pub(crate) fn stay_present(ctx: &McpSessionContext, stop: &Arc<AtomicBool>) -> O
 pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
     crate::live_pictures::somebody_waits(); // all this program does is hand answers to an AI
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let mut present_handle = None;
+    let mut connected = std::collections::HashMap::new();
     let mut ctx = McpSessionContext::new(config);
     let (tell, told) = mpsc::channel::<String>();
     let calls = Arc::clone(&ctx.calls);
@@ -307,18 +282,34 @@ pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
         if !ctx.calls.lock().unwrap_or_else(|e| e.into_inner()).start(&parsed["id"]) {
             continue;
         }
-        if let Some(resp) = handle_jsonrpc_message(&parsed, &mut ctx) {
+        // The service scopes this opaque label to the verified lifetime of the host process.
+        let target = if ctx.config.hold_present && matches!(parsed["method"].as_str(), Some("tools/call" | "resources/read")) {
+            let thread = parsed["params"]["_meta"]["threadId"].as_str().unwrap_or("");
+            if thread.len() > 512 || (connected.len() >= 128 && !connected.contains_key(thread)) {
+                write_jsonrpc_line(&mut out_lock, &jsonrpc_error(parsed["id"].clone(), -32602, "Invalid or excessive chat identifiers"))?;
+                continue;
+            }
+            &mut connected.entry(thread.to_owned()).or_insert_with(|| {
+                let mut channel = ctx.clone();
+                channel.config.client_id = format!("mcp_rust_{:x}_channel_{}_{}", now_unix_ms(), if thread.is_empty() { crate::surfaces_party::random_hex(16) } else { blake3::hash(thread.as_bytes()).to_hex().to_string() }, std::process::id());
+                if let Some(title) = parsed["params"]["_meta"]["title"].as_str() {
+                    channel.config.where_map = json!({"title": title.chars().take(160).collect::<String>()});
+                }
+                channel.called = Arc::default();
+                channel.comes = Arc::default();
+                let handle = stay_present(&channel, &stop_flag);
+                (channel, handle)
+            }).0
+        } else {
+            &mut ctx
+        };
+        if let Some(resp) = handle_jsonrpc_message(&parsed, target) {
             write_jsonrpc_line(&mut out_lock, &resp)?;
         }
-        // Its first message says which program it is.
-        if ctx.config.hold_present && present_handle.is_none() && parsed["method"] == "initialize" {
-            present_handle = stay_present(&ctx, &stop_flag);
-        }
     }
-
     stop_flag.store(true, Ordering::Release);
-    if let Some(h) = present_handle {
-        let _ = h.join();
+    for (_, handle) in connected.into_values() {
+        if let Some(handle) = handle { let _ = handle.join(); }
     }
     Ok(())
 }
@@ -442,7 +433,6 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
-            ctx.tell_its_chat(&params["_meta"]);
             let result = match (tool_name, params.get("arguments")) {
                 (_, Some(value)) if !value.is_object() => tool_error_result("Expected an object."),
                 ("observe" | "act", _) => interact(ctx, tool_name, &args),
@@ -756,17 +746,13 @@ mod tests {
     }
 
     #[test]
-    fn a_program_with_many_chats_says_once_which_one_is_asking() {
+    fn thread_metadata_is_never_forwarded_as_a_claim_on_an_identity() {
         let (mut ctx, told) = connected("chat");
-        let mut call = |chat: Value| {
-            let params = json!({ "name": "observe", "arguments": {"action":"actors"}, "_meta": { "threadId": chat, "progressToken": 1 } });
-            handle_jsonrpc_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }), &mut ctx).unwrap();
-            told.try_iter().filter_map(|m| m["chat"]["CODEX_SESSION_ID"].as_str().map(String::from)).collect::<Vec<_>>()
-        };
-        assert_eq!(call(json!("chat-1")), ["chat-1"]);
-        assert!(call(json!("chat-1")).is_empty(), "it was told already");
-        assert_eq!(call(json!("chat-2")), ["chat-2"]);
-        assert!(call(Value::Null).is_empty() && call(json!(7)).is_empty());
+        let params = json!({ "name": "observe", "arguments": {}, "_meta": { "threadId": "private-thread" } });
+        handle_jsonrpc_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }), &mut ctx).unwrap();
+        let request = told.try_recv().unwrap();
+        assert_eq!(request["client"], ctx.config.client_id);
+        assert!(!request.to_string().contains("private-thread"));
     }
 
     #[test]

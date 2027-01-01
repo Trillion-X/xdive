@@ -3400,7 +3400,8 @@ final class AppState: ObservableObject {
             let workingOn = (row["working_on"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let speaking = (row["speaking"] as? Bool) ?? false
             let provider = (row["provider"] as? String) ?? (row["kind"] as? String)
-            let onCall = row["on_call"] as? Bool
+            let onCall = ActorSeen.connection(row["present"] as? Int, held: row["held"] as? Bool,
+                seenOnly: row["only_seen"] as? Bool, status: row["status"] as? String, fallback: row["on_call"] as? Bool)
             let isIdleZombie = row["is_idle_zombie"] as? Bool
             let harnessKind = (row["harness_kind"] as? String) ?? (row["harnessKind"] as? String)
             let modalities = (row["modalities"] as? [String])?

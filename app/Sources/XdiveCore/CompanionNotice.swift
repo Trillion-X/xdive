@@ -72,6 +72,14 @@ public struct CompanionNotice: Equatable, Sendable {
         return CompanionNotice(short: short, full: withNextStep(msg.isEmpty ? short : msg, code: code))
     }
 
+    /// Keep a provider's rejection out of the roster without changing a person's name or the delivery address.
+    public static func displayLine(_ text: String) -> String {
+        guard text.contains("429"),
+              text.range(of: #"\b(request rejected|HTTP(?:/\d(?:\.\d)?)?|status(?: code)?|error)\D{0,12}429\b|^\s*429\b.*(?:rate.limit|too many requests)"#, options: [.regularExpression, .caseInsensitive]) != nil
+        else { return text }
+        return "Too many requests. Try again later."
+    }
+
     /// The next step for each model failure, in the words the brain uses
     /// (providers/base.py `next_step`).
     static let keyStep = "Paste the key again in Settings, \"Who answers you, and AI keys\"."

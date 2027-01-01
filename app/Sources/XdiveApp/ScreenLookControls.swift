@@ -122,7 +122,7 @@ struct ScreenLookAudioMixerPanel: View {
 
     private func line(_ peer: ActorSeen) -> some View {
         let isQuiet = mutedActorIDs.contains(peer.id) || mutedActorIDs.contains(peer.name.lowercased())
-        let short = ActiveActors.shortName(for: peer.name), name = short.isEmpty ? peer.name : short
+        let short = ActiveActors.shortName(for: peer.name), name = CompanionNotice.displayLine(short.isEmpty ? peer.name : short)
         return ScreenLookMenuRow(label: name, mark: AnyView(LivingActorAvatar(actorId: peer.id, size: Self.face)),
                                  trailingSymbol: isQuiet ? "speaker.slash.fill" : "speaker.wave.2.fill") { onTogglePeerMute(peer.id) }
             .accessibilityLabel(isQuiet ? "Let \(name) speak" : "Mute \(name)")

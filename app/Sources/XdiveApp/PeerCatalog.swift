@@ -1034,6 +1034,17 @@ extension AppState {
         }
     }
 
+    /// The room on the button must still be the selected destination when the request leaves.
+    @MainActor func addToRoom(_ request: PeerSpawnRequest, shown: String) async -> Bool {
+        guard !showsAllRooms, !shown.isEmpty, activeRoomID == shown else {
+            showOpenInToast("Choose a room in Controls, then add the AI.")
+            return false
+        }
+        var addressed = request
+        addressed.roomID = shown
+        return await spawnPeer(addressed) != nil
+    }
+
     /// Spawns a peer from open catalog DATA or a custom endpoint via `POST /api/peers/spawn`.
     @MainActor
     @discardableResult
@@ -1161,6 +1172,7 @@ extension AppState {
     /// Loads room summaries and the service's active room via `GET /api/rooms`.
     @MainActor
     func refreshRooms() async {
+        let selected = activeRoomID
         var req = URLRequest(url: makePeerURL(path: "api/rooms"))
         req.httpMethod = "GET"
         req.timeoutInterval = 2.0
@@ -1173,7 +1185,7 @@ extension AppState {
             if rooms != decoded.rooms {
                 rooms = decoded.rooms
             }
-            if !decoded.activeRoomID.isEmpty && activeRoomID != decoded.activeRoomID {
+            if activeRoomID == selected, !decoded.activeRoomID.isEmpty, activeRoomID != decoded.activeRoomID {
                 activeRoomID = decoded.activeRoomID
             }
         } catch {

@@ -804,7 +804,7 @@ struct PopoverView: View {
             if state.peerDispatchError == AppState.noService {
                 if !isCutOff { brainProblem }
             } else if let problem = state.peerDispatchError, !problem.isEmpty {
-                NoticeLine(problem, symbol: "exclamationmark.circle", isProblem: true, press: problem == AppState.turnedOff ? "Turn it on" : nil,
+                NoticeLine(CompanionNotice.displayLine(problem), symbol: "exclamationmark.circle", isProblem: true, press: problem == AppState.turnedOff ? "Turn it on" : nil,
                            act: { if !state.isReplayedInput() { state.turnMicrophoneOn() } }) { state.peerDispatchError = nil }
             }
             if let note = state.talkMovedNote ?? state.shortcutNote {
@@ -1313,6 +1313,10 @@ struct PopoverView: View {
         MenuCard("Controls") {
             MenuCardLines {
                 if !isCutOff {
+                    ScreenLookMenuRow(label: "Stop", symbol: "stop.fill", trailingText: "Esc ×2") {
+                        state.stop()
+                        hoverPopoverGroup.dismissAll()
+                    }
                     branch("People", "person.2", "people") { peopleHoverPanel(in: tools.submenu) }
                     branch("Rooms", "rectangle.3.group", "rooms") {
                         ScreenOpener.open("screen:xdive/room-switcher") { roomsHoverPopoverView }
@@ -1480,7 +1484,7 @@ struct PopoverView: View {
         if actor.speaking { return "Speaking" }
         if hasPendingDecision { return "Waiting on you" }
         if let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines), !work.isEmpty {
-            return "Active · \(work)"
+            return "Active · \(CompanionNotice.displayLine(work))"
         }
         if ActiveActors.isOnCall(actor, connectedNames: connectedNames) {
             return "Listening"
@@ -1594,30 +1598,34 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var addPeerLauncherPanel: some View {
-        ScreenOpener.open("screen:xdive/add-peer") {
-            AddPeerLauncherView(
-                catalog: state.peerCatalog,
-                activeRoomName: state.activeRoomDisplayName,
-                mcpCommand: Self.mcpSetupCommand,
-                initialTabKind: initialAddPeerTab,
-                initialSelectedItemID: initialSelectedCatalogItemID,
-                onOpenCustomSettings: { kind in
-                    (openHarnessesSettings ?? { _ in openSettings() })(kind)
-                },
-                onSpawn: { req in
-                    let spawned = await state.spawnPeer(req)
-                    return spawned != nil
-                },
-                onClose: {
-                    withAnimation(Theme.Motion.snappy) {
-                        tools.dismiss(id: "add")
-                        showAddPeerLauncher = false
-                        state.addPeerLauncherOpen = false
+        let destination = state.activeRoomID
+        if state.showsAllRooms {
+            roomsHoverPopoverView
+        } else {
+            ScreenOpener.open("screen:xdive/add-peer") {
+                AddPeerLauncherView(
+                    catalog: state.peerCatalog,
+                    activeRoomName: state.activeRoomDisplayName,
+                    mcpCommand: Self.mcpSetupCommand,
+                    initialTabKind: initialAddPeerTab,
+                    initialSelectedItemID: initialSelectedCatalogItemID,
+                    onOpenCustomSettings: { kind in
+                        (openHarnessesSettings ?? { _ in openSettings() })(kind)
+                    },
+                    onSpawn: { req in
+                        await state.addToRoom(req, shown: destination)
+                    },
+                    onClose: {
+                        withAnimation(Theme.Motion.snappy) {
+                            tools.dismiss(id: "add")
+                            showAddPeerLauncher = false
+                            state.addPeerLauncherOpen = false
+                        }
                     }
-                }
-            )
+                )
+            }
+            .transition(.opacity)
         }
-        .transition(.opacity)
     }
 
     var kindFilterList: some View {
@@ -1694,8 +1702,9 @@ struct PopoverView: View {
     private func join(_ item: PeerCatalogItem) {
         guard joining == nil else { return }
         joining = item.id
+        let destination = state.activeRoomID
         Task { @MainActor in
-            _ = await state.spawnPeer(PeerSpawnRequest(item))
+            _ = await state.addToRoom(PeerSpawnRequest(item), shown: destination)
             joining = nil
         }
     }
@@ -1707,26 +1716,33 @@ struct PopoverView: View {
     }
 
     private func peopleHoverPanel(in group: ScreenLookHoverPopoverGroup) -> some View {
-        PeoplePanelContent(state: state, hub: state.actorSurfaceHub) { hub in
-            peopleDirectory(friends: hub.friends, shared: hub.shared)
+        PeoplePanelContent(state: state, hub: state.actorSurfaceHub) { hub, groups in
+            peopleDirectory(friends: hub.friends, shared: hub.shared, groups: groups)
                 .environment(\.peopleCascade, group)
         }
         .padding(Theme.Space.s16)
     }
 
     var peoplePanel: some View {
-        PeoplePanelContent(state: state, hub: state.actorSurfaceHub) { hub in
-            peopleDirectory(friends: hub.friends, shared: hub.shared)
+        PeoplePanelContent(state: state, hub: state.actorSurfaceHub) { hub, groups in
+            peopleDirectory(friends: hub.friends, shared: hub.shared, groups: groups)
         }
     }
 
     static func withYou(_ actors: [ActorSeen], roomID: String, hearing: Set<String>) -> [ActorSeen] {
         actors.filter { actor in
-            hearing.contains(actor.id) || (actor.roomID ?? "main") == roomID && actor.isOnCall
+            guard actor.rests != true, actor.is_idle_zombie != true else { return false }
+            return hears(actor, in: hearing) || (actor.roomID ?? "main") == roomID && actor.isOnCall
         }
     }
 
-    private func peopleDirectory(friends: [RoomFriend], shared: [SharedScreen]) -> some View {
+    static func hears(_ actor: ActorSeen, in hearing: Set<String>) -> Bool {
+        actor.canHear != false && actor.rests != true &&
+            (hearing.contains(actor.id) || actor.connections?.contains(where: hearing.contains) == true)
+    }
+
+    private func peopleDirectory(friends: [RoomFriend], shared: [SharedScreen], groups: Binding<Bool>) -> some View {
+        let showsGroups = groups.wrappedValue
         let visible = RoomKindFilter.orderedForVoiceMode(available, mode: state.voiceCaptureMode)
         let hearing = state.overlay.model.hears.flatMap { $0.isOpen && $0.reach != .soon && $0.reach != .later ? Set($0.who) : nil } ?? []
         let present = Self.withYou(OrganizedActorsView.available(state.displayedActors, resting: true),
@@ -1756,7 +1772,7 @@ struct PopoverView: View {
                         VStack(spacing: 0) {
                             ForEach(friends) { friend in friendInRoom(friend, shared: shared) }
                             ForEach(present) { actor in
-                                actorInRoom(actor, face: faces[actor.id] ?? actor.id, hears: hearing.contains(actor.id))
+                                actorInRoom(actor, face: faces[actor.id] ?? actor.id, hears: Self.hears(actor, in: hearing))
                             }
                         }
                     }
@@ -1773,13 +1789,19 @@ struct PopoverView: View {
                 return true
             }
 
-            presenceHeading("Bring into this moment")
-            if availableToBring.isEmpty {
+            HStack {
+                presenceHeading(showsGroups ? "People and groups" : "Bring into this moment")
+                Spacer()
+                ScreenLookTactileButton(title: showsGroups ? "Done" : "Groups", symbol: "folder", variant: .subtle) {
+                    groups.wrappedValue.toggle()
+                }
+            }
+            if !showsGroups && availableToBring.isEmpty {
                 Text(visible.isEmpty ? "Invite a friend or add an AI to get started." : "Everyone is already with you.")
                     .font(Theme.Typography.callout).foregroundStyle(P.ink2)
             }
             OrganizedActorsView(
-                actors: availableToBring,
+                actors: showsGroups ? roomAudience : availableToBring,
                 list: aiList,
                 audienceActors: roomAudience,
                 needing: waiting,
@@ -1843,7 +1865,7 @@ struct PopoverView: View {
                     dropTargetActor = actor
                 }
             )
-            .environment(\.peoplePresence, presence)
+            .environment(\.peoplePresence, showsGroups ? nil : presence)
         }
         .padding(.bottom, 16)
         .frame(width: activeWidth - 32)
@@ -1876,7 +1898,7 @@ struct PopoverView: View {
         let screen = { openSurfaceViewer([actor]) }
         let actions = [("Talk", focus), ("Step out", { state.leaveCall(for: actor) })]
             + (hasLiveScreen(actor) ? [("Screen", screen)] : [])
-        let name = AIInList.name(for: actor)
+        let name = CompanionNotice.displayLine(AIInList.name(for: actor))
         let activity = actor.speaking ? "Speaking" : hears ? "Hears you" : "In \(state.activeRoomDisplayName)"
         return PresenceActionRow(isSelected: aiList.isLit(key), actions: actions) {
             Button(action: focus) {
@@ -2496,16 +2518,17 @@ private struct PeoplePanelContent<Content: View>: View {
     @ObservedObject var state: AppState
     @ObservedObject var hub: ActorSurfaceStreamHub
     @ObservedObject var share: LiveSurfaceShareController
-    let content: (ActorSurfaceStreamHub) -> Content
+    @ViewState private var groups = false
+    let content: (ActorSurfaceStreamHub, Binding<Bool>) -> Content
 
-    init(state: AppState, hub: ActorSurfaceStreamHub, @ViewBuilder content: @escaping (ActorSurfaceStreamHub) -> Content) {
+    init(state: AppState, hub: ActorSurfaceStreamHub, @ViewBuilder content: @escaping (ActorSurfaceStreamHub, Binding<Bool>) -> Content) {
         self.state = state
         self.hub = hub
         self.share = state.surfaceShare
         self.content = content
     }
 
-    var body: some View { content(hub) }
+    var body: some View { content(hub, $groups) }
 }
 
 /// Opens the invitation controls while the share link is being prepared.

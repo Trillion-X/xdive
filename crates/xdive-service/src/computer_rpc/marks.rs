@@ -4,7 +4,7 @@
 
 use super::line::{error, on, On};
 use super::things::Asking;
-use super::{client, shown_as, signs, text, who, yes, ComputerRpcHub, NEXT_CMD_SEQ};
+use super::{client, signs, text, who, yes, ComputerRpcHub, NEXT_CMD_SEQ};
 use crate::element_store::AxSnapshotTable;
 use crate::look_up::{said, thing_at, For};
 use crate::state::{ServiceError, ServiceState};
@@ -291,7 +291,7 @@ impl ComputerRpcHub {
     pub fn op_mark(&self, state: &ServiceState, req: &Map<String, Value>) -> Result<Value, ServiceError> {
         // A room uses the connected pen even when a worker is named.
         let actor = who(req);
-        let maker = shown_as(state, if req.contains_key("surface_id") { client(req) } else { &actor });
+        let maker = if req.contains_key("surface_id") { client(req).to_string() } else { actor.clone() };
         let mut reply = self.mark_reply(state, req, &maker)?;
         if self.lock().took_off.remove(&maker) {
             let note = "They took off what you drew before.";
@@ -439,7 +439,7 @@ impl ComputerRpcHub {
         let question = if edit["action"] == "read" { "Read the visible drawings" } else { "Change the visible drawings" };
         self.check_layer_access(state, req, &self.apps_in_use(), question)?;
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
-        let data = json!({"cmd_id": id, "by": shown_as(state, &who(req)), "marks": [], "edit": edit});
+        let data = json!({"cmd_id": id, "by": who(req), "marks": [], "edit": edit});
         let answer = self.ask_app(client(req), "mark.show", &id, data, MAY_TAKE);
         if answer["ok"] != true || answer["observed"]["drawing"].is_null() {
             return Err(ServiceError::BadRequest("That drawing is unavailable or hidden. Check the visible layer and its permissions.".into()));
@@ -525,7 +525,7 @@ impl ComputerRpcHub {
                 .get("clear")
                 .and_then(Value::as_str)
                 .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "all" | "*"));
-        let by = if clear_all { String::new() } else { shown_as(state, &who(req)) };
+        let by = if clear_all { String::new() } else { who(req) };
         let mut data = json!({ "cmd_id": id, "by": by, "ids": ids });
         if let Some(place) = place {
             data["in"] = json!(place);

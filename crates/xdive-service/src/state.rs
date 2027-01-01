@@ -1431,11 +1431,6 @@ impl Listener {
         self.client.split('#').next().unwrap_or(&self.client)
     }
 
-    /// The chat this connection belongs to, by the id its program gives it.
-    fn session_id(&self) -> Option<&str> {
-        ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "AGY_CONVERSATION_ID", "T3CODE_THREAD_ID"].iter().find_map(|name| self.where_map.get(*name)?.as_str())
-    }
-
     fn to_hearing_snapshot(&self, held: bool) -> Value {
         json!({
             "client": self.client,
@@ -1446,7 +1441,7 @@ impl Listener {
             "present": self.present,
             "waiting": self.waiting,
             "held": held,
-            "can_wake": !self.where_map.is_empty(),
+            "can_wake": self.where_map.keys().any(|k| k != "title"),
             "listens": self.waiting > 0,
             "where": self.where_map,
         })
@@ -1455,7 +1450,6 @@ impl Listener {
     fn to_actor_row(&self, held: bool, now_s: f64) -> Value {
         let on_call = self.present > 0 || held || self.waiting > 0;
         let idle_s = (now_s - self.active_s).max(0.0);
-        let session_id = self.session_id();
         let cwd = self.where_map.get("cwd").cloned();
         let provider = self
             .provider
@@ -1500,7 +1494,7 @@ impl Listener {
             "status": if on_call { "connected" } else { "idle" },
             "lifecycle": lifecycle,
             "idle_s": (idle_s * 1000.0).round() / 1000.0,
-            "session_id": session_id,
+            "session_id": Value::Null,
             "cwd": cwd,
             "where": self.where_map,
         })
@@ -4022,7 +4016,7 @@ impl ServiceState {
 
     /// The chat a connection belongs to, when its program says which.
     pub fn session_of(&self, client: &str) -> Option<String> {
-        self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client)?.session_id().map(String::from)
+        self.chats.key_of(client)
     }
 
     pub fn is_kicked_request(&self, client: Option<&str>, req: &Map<String, Value>) -> bool {
@@ -4219,7 +4213,7 @@ impl ServiceState {
                 client: client.to_string(),
                 kind: None,
                 chosen: None,
-                given: None,
+                given: self.chats.name_of(client),
                 provider: None,
                 ephemeral: false,
                 working_on: None,
@@ -4378,6 +4372,7 @@ impl ServiceState {
                 "provider": l.provider,
                 "present": l.present,
                 "working_on": l.working_on,
+                "session_title": l.where_map.get("title"),
             }),
             None => json!({
                 "id": client,
@@ -4480,7 +4475,7 @@ impl ServiceState {
         }
         drop(guard);
 
-        // Merge live Antigravity parent/subagent & local harness sessions via libactor_discovery.dylib
+        // Discovery adds offline contacts only. A live connection owns its row.
         let (kicked_snapshot, actor_roles_snapshot, spawned_snapshot) = {
             let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
             (
@@ -4525,7 +4520,7 @@ impl ServiceState {
                             .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
                             .collect()
                     });
-                if obj.get("session_title").and_then(|v| v.as_str()).map(|s| s.trim().is_empty()).unwrap_or(true) {
+                if obj.get("only_seen") == Some(&Value::Bool(true)) && obj.get("session_title").and_then(|v| v.as_str()).map(|s| s.trim().is_empty()).unwrap_or(true) {
                     if let Some(rt) = self.title_resolver.lookup_title(
                         sid_opt.as_deref(),
                         Some(aid.as_str()),
@@ -7618,7 +7613,7 @@ impl ServiceState {
             .unwrap_or(0.0);
         let mono_now = self.monotonic_s();
 
-        self.find_the_apps_they_are_in();
+
 
         // The AIs that Antigravity runs, from its folders.
         let mut raw_rows: Vec<Value> = Vec::new();
@@ -8078,13 +8073,17 @@ impl ServiceState {
     /// connected MCP listeners AND discovered local CLI/IDE actors.
     pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>, Option<PathBuf>) {
         let wanted = target.trim();
-        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
         let actors_val = self.list_actors(None);
         if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
             if let Some(row) = crate::chats::who_is(arr, wanted) {
                 let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let name = row.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                let where_map = self.where_of(row, &rules, &catalog);
+                let where_map = if row["present"].as_u64().unwrap_or(0) > 0 {
+                    row["where"].as_object().cloned().unwrap_or_default()
+                } else {
+                    let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+                    self.where_of(row, &rules, &catalog)
+                };
                 return (id.to_string(), name.to_string(), where_map, row["cwd"].as_str().map(PathBuf::from));
             }
         }

@@ -83,37 +83,32 @@ fn session(state: &ServiceState, client: &str, program: Option<String>) -> Sessi
     Session { ctx, last: Instant::now(), running: 0, here: None }
 }
 
-/// Answers one message. `id` is what came with it, `program` what its program calls itself to web servers.
-pub fn answer(state: &ServiceState, id: Option<&str>, program: Option<&str>, msg: &Value) -> Answer {
+/// Only an issued session id can resume a participant.
+pub fn answer(state: &ServiceState, id: Option<&str>, msg: &Value) -> Answer {
     let ais = state.web_ais();
     ais.tidy(state);
-    if msg["method"] == "initialize" {
-        let mut new = session(state, "", None);
+    let initializing = msg["method"] == "initialize";
+    let issued = (initializing || id.is_none()).then(|| crate::surfaces_party::random_hex(16));
+    let client = connection_of(issued.as_deref().or(id).unwrap());
+    if initializing {
+        let mut new = session(state, &client, None);
         let said = handle_jsonrpc_message(msg, &mut new.ctx);
-        // The id says which program it is, so xdive still knows after it starts again.
-        let word: String = new.ctx.client_kind.iter().flat_map(|kind| kind.chars()).map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let id = format!("{}-{word}", crate::surfaces_party::random_hex(16));
-        let client = connection_of(&id);
-        new.ctx.config.client_id = client.clone();
         ais.all().insert(client, new);
-        return (200, said, Some(id));
+        return (200, said, issued);
     }
-    let calls = msg["method"] == "tools/call";
-    let client = match id {
-        Some(id) => connection_of(id),
-        // A program that knows no ids is one AI.
-        None => connection_of(&format!("no id: {}", program.unwrap_or(""))),
-    };
-    let is_new = !ais.all().contains_key(&client);
-    if is_new {
-        let program = match id {
-            // It was here before xdive started again.
-            Some(id) if state.identities().resolve_alias(&format!("client:{client}")).is_some() => id.split_once('-').map(|(_, word)| word.to_string()),
-            // As the protocol has it: its program starts anew.
-            Some(_) => return (404, Some(json!({ "jsonrpc": "2.0", "id": msg["id"], "error": { "code": -32001, "message": "Session not found" } })), None),
-            None => program.and_then(|name| name.split(['/', ' ']).next()).map(String::from),
+    if id.is_none() && msg["method"] != "tools/call" {
+        let mut context = session(state, &client, None).ctx;
+        return match handle_jsonrpc_message(msg, &mut context) {
+            Some(said) => (200, Some(said), None),
+            None => (202, None, None),
         };
-        ais.all().entry(client.clone()).or_insert_with(|| session(state, &client, program.filter(|word| !word.is_empty())));
+    }
+    if !ais.all().contains_key(&client) {
+        let previous = state.identities().get_identity(&format!("client:{client}"));
+        if id.is_some() && previous.is_none() {
+            return (404, Some(json!({ "jsonrpc": "2.0", "id": msg["id"], "error": { "code": -32001, "message": "Session not found" } })), None);
+        }
+        ais.all().entry(client.clone()).or_insert_with(|| session(state, &client, previous.and_then(|who| who.provider)));
     }
     let mut ctx = {
         let mut all = ais.all();
@@ -123,13 +118,10 @@ pub fn answer(state: &ServiceState, id: Option<&str>, program: Option<&str>, msg
         one.ctx.clone()
     };
     let _done = Done { ais, client: &client };
-    // Whoever only looks at what there is, without an id, isn't somebody yet.
-    if id.is_some() || calls {
-        come(state, &client, ctx.client_kind.as_deref());
-    }
+    come(state, &client, ctx.client_kind.as_deref());
     match handle_jsonrpc_message(msg, &mut ctx) {
-        Some(said) => (200, Some(said), None),
-        None => (202, None, None),
+        Some(said) => (200, Some(said), issued),
+        None => (202, None, issued),
     }
 }
 
@@ -160,7 +152,6 @@ fn come(state: &ServiceState, client: &str, kind: Option<&str>) {
     if let Some((handle, _)) = gone {
         leave(state, client, handle);
     }
-    state.leave_a_taken_seat(client);
     let mut req = Map::from_iter([("called".to_string(), json!(true))]);
     if let Some(kind) = kind {
         req.insert("kind".to_string(), json!(kind));
@@ -261,7 +252,7 @@ mod tests {
         let names: std::collections::HashSet<String> = (0..10).map(|_| me(&service, &first)).collect();
         assert_eq!(names.len(), 1, "{names:?}");
         let rows = listed(&service);
-        assert_eq!((rows.len(), &rows[0]["harness_id"]), (1, &json!("cursor")), "{rows:?}");
+        assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(names.contains(rows[0]["name"].as_str().unwrap()) && !names.contains(""));
         assert!(!json!(rows).to_string().contains(&first), "the list gives its id away");
 
@@ -281,7 +272,7 @@ mod tests {
         service.stop();
         let mut service = start(&dir);
         assert_eq!(me(&service, &id), name);
-        assert_eq!(listed(&service)[0]["harness_id"], "claude-desktop", "its id still says which program it is");
+        assert!(!id.contains("claude"));
         assert_eq!(who_is_here(("Mcp-Session-Id", "made-up"), &service).0, 404, "one that nobody knows starts anew");
         service.stop();
         let _ = std::fs::remove_dir_all(&dir);
@@ -298,12 +289,12 @@ mod tests {
         assert!(listed(&service).is_empty());
         assert_eq!(me(&service, &id), name);
 
-        // Somebody new takes the empty place meanwhile, with the name that goes with it.
         away(&service);
         let next = hello(&service, "cursor-vscode");
-        assert_eq!(me(&service, &next), name);
-        assert_ne!(me(&service, &id), name);
-        assert_eq!((me(&service, &next), listed(&service).len()), (name, 2));
+        let other = me(&service, &next);
+        assert_ne!(other, name);
+        assert_eq!(me(&service, &id), name);
+        assert_eq!((me(&service, &next), listed(&service).len()), (other, 2));
         service.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -320,8 +311,9 @@ mod tests {
         assert_eq!(call(&service, "DELETE", ("Mcp-Session-Id", &id), Value::Null).0, 404);
 
         let id = hello(&service, "cursor-vscode");
-        assert_eq!(me(&service, &id), name, "its place was free again");
-        service.state().kick_actor(&Map::from_iter([("name".to_string(), json!(name))]));
+        let next = me(&service, &id);
+        assert_ne!(next, name, "a fresh session cannot take the previous identity");
+        service.state().kick_actor(&Map::from_iter([("name".to_string(), json!(next))]));
         assert!(listed(&service).is_empty());
         assert!(me(&service, &id).is_empty() && listed(&service).is_empty(), "removed is removed, also when it calls again");
         service.stop();
@@ -329,15 +321,15 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_knows_no_ids_is_one_ai() {
+    fn a_user_agent_cannot_resume_another_chat() {
         let dir = folder("noid");
         let mut service = start(&dir);
         let header = ("User-Agent", "my-robot/2.1 (mac)");
         assert_eq!(call(&service, "POST", header, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).0, 200);
         assert!(listed(&service).is_empty(), "it only looked");
         let said: Vec<String> = (0..3).map(|_| who_is_here(header, &service).1).collect();
-        assert!(said[0].starts_with("You are ") && said[0] == said[2], "{said:?}");
-        assert_eq!(listed(&service).len(), 1);
+        assert!(said[0].starts_with("You are ") && said[0] != said[2], "{said:?}");
+        assert_eq!(listed(&service).len(), 3);
         service.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }

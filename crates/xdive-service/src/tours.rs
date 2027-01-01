@@ -340,22 +340,6 @@ fn id_for(title: &str) -> String {
     format!("tour:{}", name.chars().take(60).collect::<String>())
 }
 
-impl ServiceState {
-    /// A chat that had only a seat told its name: the tours it wrote stay its own.
-    pub(crate) fn tours_follow(&self, seat: &str, key: &str) {
-        let _alone = held(self);
-        let mut rows = read(self).unwrap_or_default();
-        let own: Vec<&mut Value> = rows.iter_mut().filter(|row| row["whose"] == seat).collect();
-        if own.is_empty() {
-            return;
-        }
-        own.into_iter().for_each(|row| row["whose"] = json!(key));
-        if let Err(why) = write(self, &rows) {
-            eprintln!("xdive-service: the tours didn't follow {seat}: {}", why.message());
-        }
-    }
-}
-
 // The tour that runs
 
 /// What the app says is true now. It says everything each time: what is left out isn't known, so a step that waits for it waits.

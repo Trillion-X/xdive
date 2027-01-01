@@ -281,6 +281,8 @@ public enum ActiveActors {
     /// into plain human words per `generic-naming.md`, while preserving already-plain human activity text.
     public static func plainActivity(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        let shown = CompanionNotice.displayLine(trimmed)
+        if shown != trimmed { return shown }
         let lower = trimmed.lowercased()
         let candidate: String
         if lower.hasPrefix("running ") {

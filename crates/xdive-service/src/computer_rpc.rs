@@ -967,7 +967,7 @@ impl ComputerRpcHub {
             let _ = tx.send(make_rpc_envelope(
                 "computer.label.updated",
                 Some(sid),
-                json!({ "label": "Thinking", "by": shown_as(state, &who(req)) }),
+                json!({ "label": "Thinking", "by": who(req) }),
             ));
         }
 
@@ -1267,11 +1267,6 @@ fn who(req: &Map<String, Value>) -> String {
 /// The connection an AI asks over. Empty when the person asks, or xDive for them.
 fn client(req: &Map<String, Value>) -> &str {
     text(req, "client").unwrap_or_default()
-}
-
-/// The AI as the app knows it, so its own cursor does what it does: its chat, else its connection.
-fn shown_as(state: &ServiceState, who: &str) -> String {
-    state.session_of(who).unwrap_or_else(|| who.to_string())
 }
 
 pub(crate) fn make_rpc_envelope(msg_type: &str, session_id: Option<&str>, data: Value) -> String {

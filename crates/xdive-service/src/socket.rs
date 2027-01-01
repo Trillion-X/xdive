@@ -149,6 +149,11 @@ fn handle_connection(mut stream: UnixStream, state: Arc<ServiceState>, shutdown:
     // command that this AI runs in its shell.
     let named = client.as_deref().and_then(|name| if crate::within::is_one(name) { Some(std::process::id()) } else { crate::at_work::pid_of_client(name) });
     let caller = crate::programs::at_the_other_end(&stream);
+    if client.as_deref().is_some_and(|id| id.starts_with("mcp_rust_") && id.contains("_channel_"))
+        && (caller.is_none() || named != caller) {
+        write_json_line(&mut stream, &json!({"error":"Could not verify the connection."}));
+        return;
+    }
     if let (Some(named), Some(caller)) = (named, caller) {
         if named != caller && !crate::chats::ai_around(caller).is_some_and(|ai| ai.pid == named) {
             write_json_line(&mut stream, &json!({ "error": "That is the connection of another AI." }));
@@ -1745,7 +1750,7 @@ mod tests {
     use crate::state::ServiceConfig;
 
     fn temp_state(tag: &str) -> (Arc<ServiceState>, PathBuf) {
-        let short_tag: String = tag.chars().take(3).collect();
+        let short_tag = tag;
         let dir = PathBuf::from("/tmp").join(format!(
             "xdk-{short_tag}-{}-{}",
             std::process::id(),
@@ -2369,13 +2374,10 @@ mod tests {
     #[test]
     fn a_chat_connected_twice_is_one_peer_and_hears_a_room_message_once() {
         let (state, dir) = temp_state("twice-connected");
-        for id in ["mcp_rust_1a_1", "mcp_rust_1a_2"] {
-            state
-                .register_present(
-                    id,
-                    json!({ "kind": "claude", "provider": "claude", "session_id": "chat-1", "where": { "CLAUDE_CODE_SESSION_ID": "chat-1" } }).as_object().unwrap(),
-                )
-                .unwrap();
+        let clients = ["mcp_rust_1a_1", "mcp_rust_1a_2"];
+        state.identities().identity_of_chat(&["chat:shared".into(), "client:mcp_rust_1a_1".into(), "client:mcp_rust_1a_2".into()], None, Default::default()).unwrap();
+        for id in clients {
+            state.register_present(id, &Map::new()).unwrap();
         }
         state
             .register_present("bot-other", json!({ "name": "Other" }).as_object().unwrap())

@@ -6,7 +6,7 @@ use super::desks::LONGEST_QUESTION;
 use super::line::{self, Key, Line, On};
 use super::things::{Asking, NoThing, MAY_TAKE};
 use super::{
-    client, held_by_the_person, make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, HOW_THE_PERSON_ENDS_IT, MAY_NOT_LOOK, NEXT_CMD_SEQ,
+    client, held_by_the_person, make_rpc_envelope, signs, text, who, yes, ComputerRpcHub, FailedStep, HOW_THE_PERSON_ENDS_IT, MAY_NOT_LOOK, NEXT_CMD_SEQ,
     ONLY_THE_PERSON_ALLOWS_DRIVE,
 };
 use crate::element_store::{AxElementRecord, AxSnapshotTable};
@@ -504,7 +504,7 @@ impl Call<'_> {
     /// Whether it may be done: xDive's own check first, then the person's rules, which nothing loosens. None: go ahead.
     fn judge(&mut self, line: &Line, aim: &Aim, id: &str) -> Result<Option<Did>, ServiceError> {
         // Preview only. A table reference names the same snapshot the app will recheck before acting.
-        let by = shown_as(self.state, &self.who);
+        let by = &self.who;
         let mut started = json!({ "cmd_id": id, "frame_seq": self.frame_seq, "by": by });
         if let Some((table, n)) = &aim.handle {
             started["element"] = json!({ "table": table, "n": n });
@@ -697,7 +697,7 @@ impl Call<'_> {
         let expected = text(self.req, "expected_text").filter(|_| is_last);
         let number = |key: &str| self.req.get(key).and_then(Value::as_u64);
         let verify_ms = number("verify_timeout_ms").unwrap_or(self.hub.escalation_policy().verify_timeout_ms).min(15_000);
-        let mut command = json!({ "cmd_id": id, "line": aim.wire, "mode": self.mode, "by": shown_as(self.state, &self.who) });
+        let mut command = json!({ "cmd_id": id, "line": aim.wire, "mode": self.mode, "by": self.who });
         if let Some(event) = self.req.get("event") {
             command["native"] = event.clone();
         }

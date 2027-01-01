@@ -162,10 +162,10 @@ struct People {
 
 impl People {
     fn of(here: &[There], me: &str) -> People {
-        let (_, programs) = crate::wake::load_runtime_rules_and_catalog(None);
         let ais = here.iter().filter_map(|there| {
             let name = there.row["name"].as_str().filter(|name| !name.is_empty())?.to_string();
-            let (program, chat) = crate::chats::program_and_chat(&there.row, &programs);
+            let program = there.row["provider"].as_str().unwrap_or_default().to_string();
+            let chat = crate::chats::chat_title(&there.row);
             let room = there.row["room_id"].as_str().unwrap_or("").to_string();
             Some(Ai { key: there.key.clone(), name, program, chat, room })
         }).collect();
@@ -964,10 +964,10 @@ mod tests {
         }
 
         // A second Juno, in another program.
-        state.register_present("mcp_9", json!({ "name": "Juno", "kind": "codex-mcp-client", "where": { "CODEX_SESSION_ID": "c9" } }).as_object().unwrap()).unwrap();
+        state.register_present("mcp_9", json!({ "name": "Juno", "kind": "Codex", "where": { "title": "Review" } }).as_object().unwrap()).unwrap();
         state.touch_client("mcp_9", None, None);
         let which = say(&state, "mcp_1", json!({ "pin": ["Juno"] })).unwrap_err();
-        assert!(which.contains("Two are called Juno: Juno, in T3 Code") && which.contains("\"Juno (Codex)\""), "{which}");
+        assert!(which.contains("Two are called Juno: Juno, in claude-code") && which.contains("\"Juno (Codex)\""), "{which}");
         let done = say(&state, "mcp_1", json!({ "pin": ["Juno (Codex)"] })).unwrap();
         assert!(done.starts_with("Vupas pinned Juno."), "{done}");
         assert_eq!(list(&done)[0], "Juno (Codex) (pinned)", "{done}");
